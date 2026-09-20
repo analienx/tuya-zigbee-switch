@@ -16,6 +16,11 @@ typedef struct {
     uint8_t              physical_relay_mode;
     uint8_t              binding_intent_state;
     uint8_t              current_level;
+    // Runtime-only guards; the legacy four-byte NVM record is unchanged.
+    bool                 restoring_from_nv;
+    bool                 relay_nv_read_error;
+    bool                 relay_nv_loaded;
+    uint8_t              stored_on_off;
     hal_zigbee_attribute level_attr_infos[1];
 #ifdef BSEED_RELAY_SCHEDULE
     hal_zigbee_attribute attr_infos[8];
