@@ -98,6 +98,23 @@ void relay_cluster_add_to_endpoint(zigbee_relay_cluster *cluster,
         ZCL_ONOFF_PHYSICAL_RELAY_MODE_DETACHED_ON) {
         initial_physical_state = 1;
     }
+#ifdef DEVICE_CONFIG_GUARD_BSEED_TS0726_3GANG
+    // Target-specific RIGHT channel (index 2) only: when the persisted
+    // physical policy is ATTACHED and the validated startup policy will
+    // restore ON, initialize the ordinary non-latching output HIGH at its
+    // FIRST enable. Do not pre-energize on unreadable/missing NVM, OFF,
+    // TOGGLE, latching relays or electrically detached operation.
+    // The MCU reset interval may still interrupt power; this only prevents
+    // the avoidable software-driven OFF->ON transition at GPIO enable.
+    if (cluster->relay_idx == 2 && !cluster->relay->is_latching &&
+        cluster->physical_relay_mode == ZCL_ONOFF_PHYSICAL_RELAY_MODE_ATTACHED &&
+        cluster->relay_nv_loaded &&
+        (cluster->startup_mode == ZCL_START_UP_ONOFF_SET_ONOFF_TO_ON ||
+         (cluster->startup_mode == ZCL_START_UP_ONOFF_SET_ONOFF_TO_PREVIOUS &&
+          cluster->stored_on_off == 1))) {
+        initial_physical_state = 1;
+    }
+#endif
     relay_init(cluster->relay, initial_physical_state);
 
     cluster->relay->callback_param = cluster;
