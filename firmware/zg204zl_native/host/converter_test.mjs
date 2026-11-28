@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {Zcl} from 'zigbee-herdsman';
+import {addExternalDefinition, findByDevice, removeExternalDefinitions} from 'zigbee-herdsman-converters';
+import definition from '../../../zigbee2mqtt/converters/zg204zl_native.mjs';
+
+const vectors = JSON.parse(fs.readFileSync(new URL('../vectors.json', import.meta.url)));
+const setter = definition.toZigbee.find(c => c.key.includes('native_lighting'));
+const base = Buffer.from(vectors.configurations[0].hex, 'hex');
+let current, registered, frames, rejectReadback;
+const device = {addCustomCluster: (name, cluster) => { registered = cluster; }};
+const entity = {
+    ID: 1,
+    read: async (cluster) => {
+        if (cluster === 0x0401) return {16: 13000};
+        return {configuration: rejectReadback ? base : current};
+    },
+    command: async (name, command, payload, options) => {
+        assert.equal(name, 'nativeControl'); assert.equal(command, 'setConfig');
+        assert.equal(options.manufacturerCode, 0x1141); assert.equal(options.disableDefaultResponse, false);
+        const frame = Zcl.Frame.create(1, 0, false, options.manufacturerCode, 0, command,
+            registered, payload, {}).toBuffer();
+        frames.push(frame); current = frame.subarray(5);
+    },
+};
+for (const vector of vectors.configurations) {
+    current = base; frames = []; rejectReadback = false;
+    const result = await setter.convertSet(entity, 'native_lighting', vector.ui, {device});
+    assert.equal(frames[0].subarray(5).toString('hex'), vector.hex);
+    assert.deepEqual(result.state.native_lighting, {...vector.ui,
+        brightness_percent: Math.round(Buffer.from(vector.hex, 'hex')[2] * 1000 / 254) / 10});
+}
+current = base; frames = []; rejectReadback = false;
+await setter.convertSet(entity, 'native_lighting', {time_enabled: true}, {device});
+assert.equal(frames[0].subarray(5).toString('hex'), vectors.configurations[1].hex.replace('0103', '0101'));
+for (const value of [{start:'25:00'}, {brightness_percent:NaN}, {fade_in:120.1},
+    {fade_out:0.05}, {time_enabled:'true'}, {unexpected:1},
+    {time_enabled:true,start:'00:00',end:'00:00'}]) {
+    frames = []; current = base;
+    await assert.rejects(setter.convertSet(entity, 'native_lighting', value, {device}));
+    assert.equal(frames.length, 0);
+}
+current = base; frames = []; rejectReadback = true;
+await assert.rejects(setter.convertSet(entity, 'native_lighting', {fade_in:2}, {device}), /readback/);
+assert.equal(frames.length, 1);
+assert.equal(definition.ota, true);
+const converterName = 'zg204zl_native.mjs';
+const sensor = {type: 'EndDevice', modelID: 'ZG-204ZL-z'};
+const properties = (definition) => Array.isArray(definition.exposes)
+    ? definition.exposes : definition.exposes({isDummyDevice: true}, {});
+addExternalDefinition({...definition, externalConverterName: converterName});
+try {
+    for (const softwareBuildID of ['3001-0149', '3001-0156']) {
+        const selected = await findByDevice({...sensor, softwareBuildID});
+        assert.equal(selected?.externalConverterName, converterName);
+        const supported = properties(selected);
+        const lighting = supported.find(expose => expose.property === 'native_lighting');
+        assert.equal(lighting?.type, 'composite');
+        assert.deepEqual(lighting.features.map(feature => feature.property),
+            ['time_enabled', 'lux_enabled', 'start', 'end', 'brightness_percent', 'fade_in', 'fade_out']);
+        for (const property of ['illuminance_threshold', 'remote_on_off', 'native_diagnostics', 'occupancy']) {
+            assert.ok(supported.some(expose => expose.property === property), property);
+        }
+    }
+    for (const softwareBuildID of ['3001-0148', '3001-0157', undefined]) {
+        const fallback = await findByDevice({...sensor, softwareBuildID});
+        assert.ok(fallback);
+        assert.notEqual(fallback.externalConverterName, converterName);
+        assert.ok(!properties(fallback).some(expose => expose.property === 'native_lighting'));
+    }
+} finally {
+    removeExternalDefinitions(converterName);
+}
+console.log('Converter: wire frames, validation, readback, and Zigbee2MQTT definition selection passed');

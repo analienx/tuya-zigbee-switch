@@ -1,6 +1,6 @@
 # Documentation
 
-**The guide to building, installing and verifying BSEED Zigbee firmware.**
+**Build, install and verify BSEED and ZG-204ZL firmware.**
 
 [Project overview](../README.md) · [Firmware availability](bseed_socket_release_status.md) · [Latest candidate notes](releases/2026-11-02-link-policy-candidates.md) · [Release history](changelog_fw.md)
 
@@ -11,6 +11,7 @@
 
 | Your task | Start here | Then read |
 | --- | --- | --- |
+| Configure motion-triggered lights on ZG-204ZL | [Native lighting setup](../firmware/zg204zl_native/README.md) | [Wired flash guide](flashing/zg204zl_launcher.md) |
 | Identify a socket or dimmer | [Exact BSEED device identities](bseed_unified_v8.md) | [Firmware availability](bseed_socket_release_status.md) |
 | Install an offered public image | [Installation and OTA precautions](updating.md) | [Known issues](known_issues.md) |
 | Evaluate the newest firmware | [Candidate release notes](releases/2026-11-02-link-policy-candidates.md) | [Acceptance and rollout gates](bseed_socket_release_status.md#promotion-gates-in-order) |
