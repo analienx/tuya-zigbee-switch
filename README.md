@@ -1,37 +1,14 @@
-# Tuya Zigbee Custom Firmware
+# BSEED Zigbee Firmware
 
-Firmware for specific Zigbee boards, from BSEED plugs and switches to the
-battery-powered ZG-204ZL motion and light sensor.
+**Reliable, hardware-specific firmware for BSEED sockets and switches—built on [Romasku's Tuya Zigbee Switch](https://github.com/romasku/tuya-zigbee-switch).**
 
-[Hardware and firmware](#choose-your-device) · [Documentation](docs/README.md) · [Releases](https://github.com/analienx/tuya-zigbee-switch/releases) · [Contributing](CONTRIBUTING.md)
+Exact device identity. Independent relay control. PM telemetry. Router and mains-Client recovery. Reproducible firmware releases, with hardware acceptance kept distinct from a successful build or OTA transfer.
 
-[![Tests](https://github.com/analienx/tuya-zigbee-switch/actions/workflows/test.yml/badge.svg)](https://github.com/analienx/tuya-zigbee-switch/actions/workflows/test.yml)
-[![PM role matrix](https://github.com/analienx/tuya-zigbee-switch/actions/workflows/pm-reproducibility.yml/badge.svg)](https://github.com/analienx/tuya-zigbee-switch/actions/workflows/pm-reproducibility.yml)
-[![Telink Router TC32](https://github.com/analienx/tuya-zigbee-switch/actions/workflows/telink-router-ci.yml/badge.svg)](https://github.com/analienx/tuya-zigbee-switch/actions/workflows/telink-router-ci.yml)
+[**Get started**](#getting-started) · [**Firmware availability**](docs/bseed_socket_release_status.md) · [**Release notes**](docs/releases/README.md) · [**Documentation**](docs/README.md) · [**Contribute**](CONTRIBUTING.md)
 
-## Choose your device
-
-| Hardware | What the custom firmware adds | Start here |
-| --- | --- | --- |
-| **ZG-204ZL-3.0** motion and light sensor | Motion directly controls bound Zigbee lights. Enable time and lux gates independently, set an overnight schedule, and choose brightness and separate on/off fades. | [Native lighting setup](firmware/zg204zl_native/README.md) · [Wired flash](docs/flashing/zg204zl_launcher.md) |
-| **BSEED TS011F-BS-PM** metering socket | Voltage, current, power and energy reporting, independent relay control, and Router / mains-Client builds. | [BSEED firmware availability](docs/bseed_socket_release_status.md) |
-| **BSEED TS011F-BS** socket | Independent relay control and Router / mains-Client recovery. | [BSEED firmware availability](docs/bseed_socket_release_status.md) |
-| **BSEED TS0726** three-gang switch/dimmer | Three-gang control with a board-specific Router build. | [Zigbee2MQTT update guide](docs/updating.md) |
-
-## ZG-204ZL native lighting
-
-**v0156** runs the lighting rules on the sensor. When motion meets the
-configured conditions, it sends Zigbee commands directly to the bound light.
-A dimmable light handles the fade locally. Zigbee2MQTT exposes the controls
-and diagnostics, and the optional time rule uses the coordinator's clock.
-Occupancy, illuminance and battery reporting remain available.
-
-[Download v0156 for SWire](https://github.com/analienx/tuya-zigbee-switch/releases/tag/zg204zl-v0156) · [Configure time, lux and fades](firmware/zg204zl_native/README.md#configure-native-lighting)
-
-> [!CAUTION]
-> **Mains-powered hardware and potentially irreversible firmware changes.** Never identify a device by its enclosure or generic `TS011F` label. Check the exact manufacturer/model, board and OTA image type. An image that compiles—or even transfers successfully—can still leave a device unusable. Read [update and recovery guidance](docs/updating.md) before attempting an OTA.
-
-> **BSEED operator automation:** Device-loss risk is warned about here and is covered by the current operator's [standing, device-wide acknowledgement](docs/bseed_ota_operator_authorization.md). Automation must **not repeatedly demand the same risk sentence** before each OTA. This does not waive firmware integrity, electrical safety, Zigbee health or exact hardware checks, and it does not mean other repository users have consented.
+[![Tests](https://github.com/analienx/tuya-zigbee-switch/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/analienx/tuya-zigbee-switch/actions/workflows/test.yml)
+[![PM role matrix](https://github.com/analienx/tuya-zigbee-switch/actions/workflows/bseed-pm-matrix.yml/badge.svg?branch=main)](https://github.com/analienx/tuya-zigbee-switch/actions/workflows/bseed-pm-matrix.yml)
+[![Telink Router TC32](https://github.com/analienx/tuya-zigbee-switch/actions/workflows/telink-router-ci.yml/badge.svg?branch=main)](https://github.com/analienx/tuya-zigbee-switch/actions/workflows/telink-router-ci.yml)
 
 ## Start with the right guide
 
@@ -44,17 +21,18 @@ Occupancy, illuminance and battery reporting remain available.
 | Recover a Telink device by wire with an agent | [SWire agent runbook](docs/flashing/swire/AGENTS.md) and [operator guide](docs/flashing/swire_recovery.md) |
 | Understand the firmware and release architecture | [Documentation hub](docs/README.md) |
 
-## BSEED firmware availability
+## Firmware availability
 
-**Snapshot: 2026-11-14.** The public BSEED OTA index contains accepted **Router** images and matching stock-conversion wrappers. The newer shared-recovery candidates are **sealed, not public**. The PM mains Client `cli25` has been installed and is [operator-confirmed operational on KitchenSocketLeft](docs/bseed_kitchenleft_cli25_canary_20261114.md); full hardware acceptance and fleet publication remain separate. Each device family has its own native OTA identity.
+The public BSEED OTA index offers **Router** firmware and matching stock-conversion images. Sealed Router and mains-Client candidates are tracked alongside them.
 
-| Hardware family | Zigbee manufacturer / model | Published Router | Sealed Router / mains Client candidates |
+| Hardware family | Zigbee manufacturer / model | Published firmware | Sealed BSEED Router / mains Client candidates |
 | --- | --- | --- | --- |
 | TS011F-BS-PM · power monitoring | `b28wrpvx` / `TS011F-BS-PM` | `1.2.5-bseedv8u4` | sealed `1.2.5-bseedr22` / `1.2.5-bseedcli25`; sealed `1.2.5-bseedr23` / `1.2.5-bseedcli26` (2026-11-17); sealed `1.2.5-bseedr24` / `1.2.5-bseedcli27` (2026-11-19) |
 | TS011F-BS · no metering | `o1jzcxou` / `TS011F-BS` | `1.1.3-bseedv8` | sealed `1.1.3-bseedr19` / `1.1.3-bseedc17`; sealed `1.1.3-bseedr20` / `1.1.3-bseedc18` (2026-11-17); sealed `1.1.3-bseedr21` / `1.1.3-bseedc19` (2026-11-19) |
 | TS0726 · three-gang switch/dimmer | `iedhxgyi` / `TS0726-3-BS` | `1.1.8-bseedv8` | Separately controlled TS0726 candidate train |
+| ZG-204ZL-3.0 · [motion binding, time and lux conditions, brightness and fades](firmware/zg204zl_native/README.md) | `ZG-204ZL-z` | [v0156 · SWire](https://github.com/analienx/tuya-zigbee-switch/releases/tag/zg204zl-v0156) | — |
 
-**Do not mistake the rightmost column for an upgrade offer.** These newer images are sealed candidate artifacts, not published fleet updates. One successful `cli25` device canary does not authorize broader Client rollout; role changes and hardware acceptance remain separately gated. Client images and role-transition wrappers are not in the public index. [See full identities, hex versions and acceptance status](docs/bseed_socket_release_status.md).
+[All BSEED builds, OTA identities and validation results](docs/bseed_socket_release_status.md).
 
 ## What this fork adds
 
@@ -66,12 +44,12 @@ Occupancy, illuminance and battery reporting remain available.
 | **Mains-Client recovery** | Failure-driven parent rejoin and rescan logic; no generic factory reset or forced reboot on every lost message |
 | **Safe maintenance** | Unique OTA image types, immutable firmware identity, GitHub-hosted builds and gated single-target update tools |
 
-The newest parent/route policy uses measured failure and cooldowns rather than changing parents at every weak signal. [Read the design](docs/bseed_link_policy.md). A green CI run never substitutes for on-device testing.
+The newest parent/route policy uses measured failure and cooldowns rather than changing parents at every weak signal. [Read the design](docs/bseed_link_policy.md).
 
-## Getting started with BSEED
+## Getting started
 
 1. **Identify your exact device.** Match its Zigbee manufacturer, model, board and intended Router/Client role in the [firmware status table](docs/bseed_socket_release_status.md).
-2. **Review the risks.** Stock-to-custom conversion may not be reversible without an exact-board firmware backup and tested recovery method. Read [updating](docs/updating.md) and [known issues](docs/known_issues.md).
+2. **Choose an installation path.** The [Zigbee2MQTT guide](docs/updating.md) covers stock conversion and updates.
 3. **For an explicitly supported public image**, configure Zigbee2MQTT with the BSEED override index:
 
    ```yaml
@@ -80,8 +58,8 @@ The newest parent/route policy uses measured failure and cooldowns rather than c
        https://raw.githubusercontent.com/analienx/tuya-zigbee-switch/main/zigbee2mqtt/ota/index_bseed.json
    ```
 
-4. **Check the offered image before transfer.** The normal index contains accepted Router/stock-conversion entries only; do not use it to infer Client availability. Apply configuration changes and restart Zigbee2MQTT only when no OTA or coordinator maintenance is in progress.
-5. **Verify after updating.** Reinterview and confirm the actual build, role, relay policy, metering, bindings and mesh behavior. OTA `status: ok` is not final hardware acceptance.
+4. **Check the offered image.** Match its version to the Router or stock-conversion entry for your device.
+5. **Verify after updating.** Reinterview and confirm the actual build, role, relay policy, metering, bindings and mesh behavior.
 
 [Full installation instructions](docs/updating.md) · [Targeted canary runbook](docs/bseed_targeted_ota_runner.md)
 
@@ -89,7 +67,7 @@ The newest parent/route policy uses measured failure and cooldowns rather than c
 
 **Source → exact-SHA GitHub-hosted CI → sealed artifact → one-device canary → hardware acceptance → public OTA publication.**
 
-A native PM Router image cannot be substituted for the Client image, even when both share the same numerical version. Identical-looking TS011F enclosures may contain different boards. Every promotion must preserve the firmware identity registry and use verified artifact bytes; historical seals are immutable.
+Releases record the exact board and role, the source commit, the hosted build, and the verified artifact hash.
 
 [Release-process guide](docs/contribute/release.md) · [Evidence-led release notes](docs/releases/README.md) · [PM role matrix](docs/bseed_pm_variant_matrix.md)
 
