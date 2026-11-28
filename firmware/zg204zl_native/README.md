@@ -45,6 +45,35 @@ herdsman 10.10.0 Time responses, and a seeded independent controller model.
 The firmware build, source guards and final image integrity are separate gates.
 An artifact named `UNQUALIFIED` is developer evidence, not deployment approval.
 
+## Maintain the Zigbee2MQTT converter
+
+The [tracked converter](../../zigbee2mqtt/converters/zg204zl_native.mjs) is the
+source of truth. Use the same `zg204zl_native.mjs` filename for each update to
+avoid registering two definitions for the same firmware. Add a build ID only
+when the firmware implements the same native-control protocol. When updating
+firmware support or upgrading Zigbee2MQTT, run the [converter test](host/converter_test.mjs)
+against the Zigbee2MQTT release's herdsman and converter versions on GitHub
+Actions. The test checks definition selection for compatible and incompatible
+builds and verifies the exposed controls.
+
+1. Record the reviewed source commit and the SHA-256 of the Git blob. Retrieve
+   the currently loaded converter from `<base>/bridge/converters` and keep its
+   source privately for rollback.
+2. Load the reviewed blob with the [runtime save API](https://www.zigbee2mqtt.io/advanced/more/external_converters.html#save-converter)
+   on `<base>/bridge/request/converter/save`. Check for `status: ok` on the
+   corresponding response topic and compare the published converter source in
+   `<base>/bridge/converters` with the reviewed blob.
+3. Check the sensor's entry in `<base>/bridge/devices` for its expected firmware
+   build, `definition.source: external`, and the four Exposes listed below.
+   Zigbee2MQTT 2.14.2 can keep the old retained device list after a successful
+   save. A device announcement or a successful read of an existing reporting
+   configuration (`<base>/bridge/request/device/reporting/read`) republishes it. Refresh the Exposes page once the device list
+   is current. A re-interview is useful when the recorded firmware or endpoint
+   descriptors are stale.
+4. If rollback is needed, save the previous source under the same filename. For
+   a first installation, remove the file with `<base>/bridge/request/converter/remove`.
+   Confirm the response and check the resolved device definition again.
+
 ## Configure a qualified canary
 
 These are setup instructions for a separately authorized canary after firmware
