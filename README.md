@@ -1,14 +1,32 @@
-# BSEED Zigbee Firmware
+# Tuya Zigbee Custom Firmware
 
-**Reliable, hardware-specific firmware for BSEED sockets and switches—built on [Romasku's Tuya Zigbee Switch](https://github.com/romasku/tuya-zigbee-switch).**
+Firmware for specific Zigbee boards, from BSEED plugs and switches to the
+battery-powered ZG-204ZL motion and light sensor.
 
-Exact device identity. Independent relay control. PM telemetry. Router and mains-Client recovery. Reproducible firmware releases, with hardware acceptance kept distinct from a successful build or OTA transfer.
-
-[**Get started**](#getting-started) · [**Firmware availability**](docs/bseed_socket_release_status.md) · [**Release notes**](docs/releases/README.md) · [**Documentation**](docs/README.md) · [**Contribute**](CONTRIBUTING.md)
+[Hardware and firmware](#choose-your-device) · [Documentation](docs/README.md) · [Releases](https://github.com/analienx/tuya-zigbee-switch/releases) · [Contributing](CONTRIBUTING.md)
 
 [![Tests](https://github.com/analienx/tuya-zigbee-switch/actions/workflows/test.yml/badge.svg)](https://github.com/analienx/tuya-zigbee-switch/actions/workflows/test.yml)
 [![PM role matrix](https://github.com/analienx/tuya-zigbee-switch/actions/workflows/pm-reproducibility.yml/badge.svg)](https://github.com/analienx/tuya-zigbee-switch/actions/workflows/pm-reproducibility.yml)
 [![Telink Router TC32](https://github.com/analienx/tuya-zigbee-switch/actions/workflows/telink-router-ci.yml/badge.svg)](https://github.com/analienx/tuya-zigbee-switch/actions/workflows/telink-router-ci.yml)
+
+## Choose your device
+
+| Hardware | What the custom firmware adds | Start here |
+| --- | --- | --- |
+| **ZG-204ZL-3.0** motion and light sensor | Motion directly controls bound Zigbee lights. Enable time and lux gates independently, set an overnight schedule, and choose brightness and separate on/off fades. | [Native lighting setup](firmware/zg204zl_native/README.md) · [Wired flash](docs/flashing/zg204zl_launcher.md) |
+| **BSEED TS011F-BS-PM** metering socket | Voltage, current, power and energy reporting, independent relay control, and Router / mains-Client builds. | [BSEED firmware availability](docs/bseed_socket_release_status.md) |
+| **BSEED TS011F-BS** socket | Independent relay control and Router / mains-Client recovery. | [BSEED firmware availability](docs/bseed_socket_release_status.md) |
+| **BSEED TS0726** three-gang switch/dimmer | Three-gang control with a board-specific Router build. | [Zigbee2MQTT update guide](docs/updating.md) |
+
+## ZG-204ZL native lighting
+
+**v0156** runs the lighting rules on the sensor. When motion meets the
+configured conditions, it sends Zigbee commands directly to the bound light.
+A dimmable light handles the fade locally. Zigbee2MQTT exposes the controls
+and diagnostics, and the optional time rule uses the coordinator's clock.
+Occupancy, illuminance and battery reporting remain available.
+
+[Download v0156 for SWire](https://github.com/analienx/tuya-zigbee-switch/releases/tag/zg204zl-v0156) · [Configure time, lux and fades](firmware/zg204zl_native/README.md#configure-native-lighting)
 
 > [!CAUTION]
 > **Mains-powered hardware and potentially irreversible firmware changes.** Never identify a device by its enclosure or generic `TS011F` label. Check the exact manufacturer/model, board and OTA image type. An image that compiles—or even transfers successfully—can still leave a device unusable. Read [update and recovery guidance](docs/updating.md) before attempting an OTA.
@@ -26,7 +44,7 @@ Exact device identity. Independent relay control. PM telemetry. Router and mains
 | Recover a Telink device by wire with an agent | [SWire agent runbook](docs/flashing/swire/AGENTS.md) and [operator guide](docs/flashing/swire_recovery.md) |
 | Understand the firmware and release architecture | [Documentation hub](docs/README.md) |
 
-## Firmware availability
+## BSEED firmware availability
 
 **Snapshot: 2026-11-14.** The public BSEED OTA index contains accepted **Router** images and matching stock-conversion wrappers. The newer shared-recovery candidates are **sealed, not public**. The PM mains Client `cli25` has been installed and is [operator-confirmed operational on KitchenSocketLeft](docs/bseed_kitchenleft_cli25_canary_20261114.md); full hardware acceptance and fleet publication remain separate. Each device family has its own native OTA identity.
 
@@ -50,7 +68,7 @@ Exact device identity. Independent relay control. PM telemetry. Router and mains
 
 The newest parent/route policy uses measured failure and cooldowns rather than changing parents at every weak signal. [Read the design](docs/bseed_link_policy.md). A green CI run never substitutes for on-device testing.
 
-## Getting started
+## Getting started with BSEED
 
 1. **Identify your exact device.** Match its Zigbee manufacturer, model, board and intended Router/Client role in the [firmware status table](docs/bseed_socket_release_status.md).
 2. **Review the risks.** Stock-to-custom conversion may not be reversible without an exact-board firmware backup and tested recovery method. Read [updating](docs/updating.md) and [known issues](docs/known_issues.md).
