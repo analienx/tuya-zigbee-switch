@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {Zcl} from 'zigbee-herdsman';
+import {addExternalDefinition, findByDevice, removeExternalDefinitions} from 'zigbee-herdsman-converters';
 import definition from '../../../zigbee2mqtt/converters/zg204zl_native.mjs';
 
 const vectors = JSON.parse(fs.readFileSync(new URL('../vectors.json', import.meta.url)));
@@ -43,6 +44,31 @@ current = base; frames = []; rejectReadback = true;
 await assert.rejects(setter.convertSet(entity, 'native_lighting', {fade_in:2}, {device}), /readback/);
 assert.equal(frames.length, 1);
 assert.equal(definition.ota, true);
-assert.deepEqual(definition.fingerprint, [{modelID:'ZG-204ZL-z', softwareBuildID:'3001-0149'}]);
-assert.ok(definition.extend.length >= 7);
-console.log('Converter: shared wire vectors, real herdsman framing, validation and readback passed');
+const converterName = 'zg204zl_native.mjs';
+const sensor = {type: 'EndDevice', modelID: 'ZG-204ZL-z'};
+const properties = (definition) => Array.isArray(definition.exposes)
+    ? definition.exposes : definition.exposes({isDummyDevice: true}, {});
+addExternalDefinition({...definition, externalConverterName: converterName});
+try {
+    for (const softwareBuildID of ['3001-0149', '3001-0156']) {
+        const selected = await findByDevice({...sensor, softwareBuildID});
+        assert.equal(selected?.externalConverterName, converterName);
+        const supported = properties(selected);
+        const lighting = supported.find(expose => expose.property === 'native_lighting');
+        assert.equal(lighting?.type, 'composite');
+        assert.deepEqual(lighting.features.map(feature => feature.property),
+            ['time_enabled', 'lux_enabled', 'start', 'end', 'brightness_percent', 'fade_in', 'fade_out']);
+        for (const property of ['illuminance_threshold', 'remote_on_off', 'native_diagnostics', 'occupancy']) {
+            assert.ok(supported.some(expose => expose.property === property), property);
+        }
+    }
+    for (const softwareBuildID of ['3001-0148', '3001-0157', undefined]) {
+        const fallback = await findByDevice({...sensor, softwareBuildID});
+        assert.ok(fallback);
+        assert.notEqual(fallback.externalConverterName, converterName);
+        assert.ok(!properties(fallback).some(expose => expose.property === 'native_lighting'));
+    }
+} finally {
+    removeExternalDefinitions(converterName);
+}
+console.log('Converter: wire frames, validation, readback, and Zigbee2MQTT definition selection passed');

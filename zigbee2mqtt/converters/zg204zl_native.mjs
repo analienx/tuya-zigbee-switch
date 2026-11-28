@@ -126,9 +126,12 @@ const remote = {
 };
 
 export default {
-    // Scope the external converter to this qualified protocol/firmware identity.
-    // Older sensors continue matching the built-in definition unchanged.
-    fingerprint: [{modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0149'}],
+    // These exact builds share the native-control wire format. Other builds
+    // continue to use the built-in device definition.
+    fingerprint: [
+        {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0149'},
+        {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0156'},
+    ],
     model: 'ZG-204ZL-z', vendor: 'Custom devices (DiY)',
     description: 'Luminance motion sensor with native conditional binding and fades',
     ota: true,

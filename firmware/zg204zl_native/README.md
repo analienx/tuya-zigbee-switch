@@ -52,12 +52,18 @@ and rollback readiness are reviewed. This implementation does not install a
 converter, flash a sensor, alter bindings or enable joining automatically.
 
 1. Load [`zg204zl_native.mjs`](../../zigbee2mqtt/converters/zg204zl_native.mjs) as a
-   Zigbee2MQTT external converter. It matches only `ZG-204ZL-z` / `3001-0149`;
-   older firmware keeps its built-in definition. The converter retains battery,
+   Zigbee2MQTT external converter. It matches `ZG-204ZL-z` with build
+   `3001-0156` (startup fix) or `3001-0149` (original development image).
+   Other builds keep their built-in definition. The converter retains battery,
    occupancy, illuminance, PIR timeout, power-on behavior and OTA support.
    It is exercised with herdsman **10.10.0** and converters **26.115.1**.
-2. Re-interview after installing v0149. The simple descriptor has new
-   `genLevelCtrl` (`0x0008`) and `genTime` (`0x000A`) output clusters.
+2. Under **Exposes**, look for **Native lighting**, **Illuminance threshold**,
+   **Remote on off**, and **Native diagnostics**. **Settings (specific)** holds
+   Zigbee2MQTT options for calibration, raw illuminance, and occupancy messages.
+   Those options do not change the sensor's on-device lighting rules.
+   If the interview still shows the previous build or omits the endpoint 1
+   `genLevelCtrl` (`0x0008`) and `genTime` (`0x000A`) outputs, re-interview
+   the sensor while it is awake.
 3. Briefly press the sensor button to open its existing **30-second fast-poll
    setup window**. Configure and read back while awake; repeat the brief press
    if needed. Holding the button is a different operation.
