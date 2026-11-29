@@ -4,7 +4,9 @@ on:
   push:
     paths:
       - 'helper_scripts/flash_zg204zl.py'
+      - 'helper_scripts/zg204zl_z2m_refresh.py'
       - 'tests/test_zg204zl_launcher.py'
+      - 'tests/test_zg204zl_z2m_refresh.py'
       - '.github/workflows/zg204zl-launcher.yml'
 permissions:
   contents: read
@@ -21,8 +23,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install pytest pyserial
-      - run: python -m pytest --noconftest tests/test_zg204zl_launcher.py -v
+      - run: python -m pip install pytest pyserial 'paho-mqtt>=2' PyYAML
+      - run: python -m pytest --noconftest tests/test_zg204zl_launcher.py tests/test_zg204zl_z2m_refresh.py -v
       - name: Check original upstream firmware pin without hardware
         shell: python
         run: |

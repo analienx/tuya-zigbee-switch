@@ -494,6 +494,8 @@ def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False):
             report('SUCCESS: application and erased tail verified. CPU is still stopped.' if skip_backup else
                    'SUCCESS: firmware and preserved data verified. CPU is still stopped.')
             report('Power-cycle the sensor to boot; then check pairing and motion in Zigbee2MQTT.')
+            if version == NATIVE_VERSION:
+                report('After boot, run --refresh-z2m to update the Zigbee2MQTT identity and binding endpoints.')
         except BaseException as error:
             state['failedPhase'] = state['phase']
             state['lastError'] = str(error)
@@ -506,6 +508,37 @@ def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False):
             raise
         finally:
             report('Receipt and logs: ' + str(folder))
+
+
+
+def refresh_zigbee2mqtt(port, mqtt_config):
+    """Use the latest verified write and factory identity for the post-boot step."""
+    from zg204zl_z2m_refresh import ieee_from_factory, refresh
+
+    state_path = swire.STATE_ROOT / 'zg204zl' / (swire.port_key(port) + '.json')
+    with swire.PortGuard(port):
+        state = swire.read_json(state_path)
+        if (state.get('device'), state.get('port'), state.get('phase'), state.get('imageVersion'),
+                state.get('imageSha256'), state.get('writeAttempted')) != (
+                'ZG-204ZL', port, 'VERIFIED', NATIVE_VERSION, firmware_profiles()[NATIVE_VERSION].sha256, True):
+            raise RuntimeError('An exact verified v0156 flash receipt is required.')
+        folder = swire.private_output(state['folder'])
+        if swire.read_json(folder / 'summary.json') != state:
+            raise RuntimeError('Flash receipts disagree. Inspect before refreshing.')
+        if state.get('verificationScope') == 'application':
+            preflight = (folder / 'preflight.json').read_bytes()
+            factory = (folder / 'identity.bin').read_bytes()
+            if (digest(preflight) != state.get('preflightSha256')
+                    or digest(factory) != json.loads(preflight).get('identitySha256')):
+                raise RuntimeError('Saved factory identity evidence changed.')
+        else:
+            before = (folder / 'before.bin').read_bytes()
+            if len(before) != FLASH_BYTES or digest(before) != state.get('backupSha256'):
+                raise RuntimeError('Saved flash backup evidence changed.')
+            factory = before[IDENTITY_ADDRESS:IDENTITY_ADDRESS + 8]
+        ieee = ieee_from_factory(factory)
+    print(f'Zigbee2MQTT target from verified flash receipt: {ieee}', flush=True)
+    refresh(mqtt_config, ieee, report=lambda message: print(message, flush=True))
 
 
 def main():
@@ -521,6 +554,9 @@ def main():
                       help='resume the last complete backup stopped before writing; then verify once')
     mode.add_argument('--skip-backup', action='store_true',
                       help='v0156 only: inspect 104 bytes of layout and identity, flash, then verify the application')
+    mode.add_argument('--refresh-z2m', action='store_true',
+                      help='after power-cycle, verify the last v0156 device and refresh its Zigbee2MQTT interview')
+    parser.add_argument('--mqtt-config', type=Path, help='private broker YAML for --refresh-z2m')
     args = parser.parse_args()
     if not 1 <= args.seconds <= 900 or not re.fullmatch(r'COM\d+', args.port, re.I):
         parser.error('use a COM port and --seconds 1..900')
@@ -530,8 +566,15 @@ def main():
         parser.error('--write-saved uses the saved operation. Omit --verify-only, --version and --image.')
     if args.skip_backup and args.version != NATIVE_VERSION:
         parser.error(f'--skip-backup requires --version {NATIVE_VERSION}.')
+    if args.refresh_z2m:
+        if args.mqtt_config is None or args.version is not None or args.image is not None:
+            parser.error('--refresh-z2m requires --mqtt-config and uses the saved v0156 flash receipt.')
+    elif args.mqtt_config is not None:
+        parser.error('--mqtt-config is used with --refresh-z2m.')
     try:
-        if args.write_saved:
+        if args.refresh_z2m:
+            refresh_zigbee2mqtt(args.port.upper(), args.mqtt_config)
+        elif args.write_saved:
             write_saved(args.port.upper())
         elif args.verify_only:
             verify_only(args.port.upper())

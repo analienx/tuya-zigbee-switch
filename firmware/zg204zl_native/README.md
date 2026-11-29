@@ -76,9 +76,10 @@ in Zigbee2MQTT. Configure each dimmable target by unicast before using groups.
    **Remote on off**, and **Native diagnostics**. **Settings (specific)** holds
    Zigbee2MQTT options for calibration, raw illuminance, and occupancy messages.
    Those options do not change the sensor's on-device lighting rules.
-   If the interview still shows the previous build or omits the endpoint 1
-   `genLevelCtrl` (`0x0008`) and `genTime` (`0x000A`) outputs, re-interview
-   the sensor while it is awake.
+   If the interview shows the previous build or omits the endpoint 1
+   `genLevelCtrl` (`0x0008`) and `genTime` (`0x000A`) outputs, use the
+   [post-flash refresh](../../docs/flashing/zg204zl_launcher.md#finish-and-recover)
+   while the sensor is awake.
 3. Briefly press the sensor button to open its existing **30-second fast-poll
    setup window**. Configure and read back while awake; repeat the brief press
    if needed. Holding the button is a different operation.
