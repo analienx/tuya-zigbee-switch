@@ -25,10 +25,8 @@
 #endif
 
 #ifdef BSEED_MAINS_CLIENT
-#ifndef AVATTO_NATIVE_OTA
 extern zigbee_switch_cluster switch_clusters[];
 extern uint8_t switch_clusters_cnt;
-#endif
 
 #define CLIENT_ROLE_RETRY_LIMIT    3u
 #define CLIENT_ROLE_RETRY_MS       5000u
@@ -37,8 +35,8 @@ static uint8_t    client_role_retries;
 static hal_task_t client_role_retry_task;
 static bool defer_client_role_init(void);
 
-#ifndef AVATTO_NATIVE_OTA
 static void apply_mains_client_defaults(void) {
+#ifndef AVATTO_NATIVE_OTA
     zigbee_switch_cluster_config stored_config;
 
     for (uint8_t i = 0; i < switch_clusters_cnt; i++) {
@@ -56,8 +54,8 @@ static void apply_mains_client_defaults(void) {
             ZCL_ONOFF_CONFIGURATION_BINDED_MODE_RISE;
         printf("Mains client: switch %d default binding mode -> RISE\r\n", i);
     }
-}
 #endif
+}
 
 #endif
 
@@ -200,7 +198,7 @@ void app_init(void) {
 
     device_config_enable_parser_preflight();
     parse_config();
-#if defined(BSEED_MAINS_CLIENT) && !defined(AVATTO_NATIVE_OTA)
+#ifdef BSEED_MAINS_CLIENT
     apply_mains_client_defaults();
 #endif
     hal_zigbee_init_ota();

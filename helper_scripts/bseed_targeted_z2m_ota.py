@@ -278,6 +278,7 @@ def arguments():
     p.add_argument('--file-version', type=lambda x: int(x, 0), required=True)
     p.add_argument('--native-image')
     p.add_argument('--campaign-profile', help='Canonical private profile required for check/flash')
+    p.add_argument('--confirm-ieee', help='AVATTO flash requires the exact target IEEE')
     p.add_argument('--index-url', help='Single-entry OTA JSON index URL; required for read-only --mode check')
     p.add_argument('--expect-relay', choices=['ON', 'OFF'], required=True)
     p.add_argument('--relay-get-key', choices=['state','state_relay'], default='state')
@@ -326,6 +327,7 @@ def needs_canonical_campaign(mode, profile_path):
 def main():
     args = arguments()
     campaign = None
+    avatto = None
     if needs_canonical_campaign(args.mode, args.campaign_profile):
         if not args.campaign_profile:
             raise ValueError('Use the canonical campaign with a private profile for check/flash')
@@ -360,6 +362,18 @@ def main():
         if args.non_pm and getattr(args, 'ts0726', False):
             raise ValueError('Runner metering exceptions are mutually exclusive')
         require_increasing(campaign)
+        if 'avatto_variant' in campaign:
+            from avatto_ota import validate_profile, verify_recovery, verify_served_index
+            avatto = validate_profile(campaign)
+            if (args.broker, Path(args.mqtt_config).resolve()) != (
+                    campaign['broker'], Path(campaign['mqtt_config']).resolve()):
+                raise ValueError('AVATTO runner MQTT settings differ from the private profile')
+            if args.mode == 'flash':
+                if args.confirm_ieee != args.ieee:
+                    raise ValueError('AVATTO flash requires the exact target IEEE confirmation')
+                verify_recovery(campaign, avatto)
+            if args.mode in ('check', 'flash'):
+                verify_served_index(campaign)
         from bseed_pm_meter_waiver import validate as validate_meter_waiver
         if args.waive_preflash_pm != validate_meter_waiver(campaign):
             raise ValueError('PM waiver command/profile mismatch')
@@ -367,7 +381,9 @@ def main():
         raise ValueError('PM waiver requires canonical campaign profile')
     require_physical_preflight_board(args, campaign)
     load_confirmed = load_confirmation(args, campaign)
-    if args.mode == 'flash':
+    if getattr(args, 'confirm_ieee', None) and (not avatto or args.mode != 'flash'):
+        raise ValueError('--confirm-ieee is only used for an AVATTO flash')
+    if args.mode == 'flash' and not avatto:
         from bseed_operator_load_policy import require_preserve_state_for_flash
         require_preserve_state_for_flash(campaign)
     if (args.mode == 'flash' and getattr(args, 'pm_preflash_physical_unloaded', False)
@@ -509,6 +525,8 @@ def main():
         elif topic == resp and state['sent']:
             if not matches_response(data, token, args.device, args.ieee):
                 log('ignored_foreign_response', {'target': (data.get('data') or {}).get('id'), 'transaction': data.get('transaction')}); return
+            if avatto and (data.get('transaction') != token or (data.get('data') or {}).get('id') != args.ieee):
+                return
             state['result'] = data; log('target_response', data); answered.set()
         elif topic == base + '/bridge/logging' and state['sent']:
             text = str(data.get('message', ''))
@@ -547,12 +565,18 @@ def main():
         if not (state['info'].get('permit_join') is False):
             raise AssertionError('Permit join unexpectedly open')
         log('inventory_ok', {k: d.get(k) for k in ('friendly_name', 'ieee_address', 'manufacturer', 'model_id', 'type', 'software_build_id')})
+        avatto_observation = None
+        if avatto:
+            from avatto_ota import live_snapshot
+            avatto_observation = live_snapshot(campaign, avatto)
+            log('avatto_live_source_verified', {'ieee': args.ieee, 'role': avatto['role'],
+                                               'relays': avatto_observation['relays']})
         # Read-only relay GET. Clear the freshness flag first: an earlier
         # non-retained message must not end the wait with no relay value. A
         # weak route can drop one GET, so re-send it (at most 3, within 20 s).
         state['relay'] = None
         fresh_relay.clear()
-        for _ in range(RELAY_GET_ATTEMPTS):
+        for _ in range(0 if avatto else RELAY_GET_ATTEMPTS):
             client.publish(base + '/' + args.device + '/get', json.dumps({args.relay_get_key: ''}), qos=1).wait_for_publish(5)
             until = time.monotonic() + RELAY_GET_WAIT_SECONDS
             while time.monotonic() < until and not (fresh_relay.is_set() and
@@ -565,7 +589,9 @@ def main():
         # Owner rule (2026-11-21): an unanswered relay GET does not block the
         # update; the PM load proof and the automatic relay-OFF step stand on
         # their own. A relay that answers in the wrong state still refuses.
-        if args.relay_get_key not in relay:
+        if avatto:
+            pass  # The raw observation above read every relay endpoint.
+        elif args.relay_get_key not in relay:
             log('relay_get_unverified', {'key': args.relay_get_key, 'expected': args.expect_relay})
         elif relay.get(args.relay_get_key) != args.expect_relay:
             raise AssertionError('Relay state not verified by read-only GET')
@@ -576,7 +602,7 @@ def main():
                     raise AssertionError('Exact v8 Router legacy-null relay policy not verified')
             elif not (relay.get('relay_physical_mode') == args.preflash_relay_physical_mode):
                 raise AssertionError('Non-PM relay policy changed')
-        if not ((relay.get('device') or {}).get('ieeeAddr') == args.ieee):
+        if not avatto and not ((relay.get('device') or {}).get('ieeeAddr') == args.ieee):
             raise AssertionError('Fresh MQTT response IEEE mismatch')
         if historical_stale_basic:
             from bseed_zdo_live import read_node_descriptor
@@ -660,6 +686,8 @@ def main():
                 raise AssertionError('Deferred check must return exact transaction and IEEE')
             record = {'device': args.device, 'ieee': args.ieee, 'sha256': args.sha256,
                       'timestamp': time.time(), 'transaction': token, 'response': result}
+            if avatto:
+                record.update(avatto_observation=avatto_observation, index_url=args.index_url)
             (work / 'LAST_CHECK.json').write_text(json.dumps(record, indent=2), encoding='utf-8')
             log('check_passed_no_flash', {'status': result['status'], 'data': result.get('data')})
             return
@@ -670,6 +698,10 @@ def main():
             raise AssertionError('OTA check is older than 30 minutes')
         if not (record['response'].get('status') == 'ok'):
             raise AssertionError('Previous OTA check did not succeed')
+        if avatto and (record.get('avatto_observation') != avatto_observation or
+                       record.get('index_url') != args.index_url or
+                       (record['response'].get('data') or {}).get('source') != args.url):
+            raise AssertionError('AVATTO source state or single-entry index changed since check')
         if old.get('phase') == 'source_unchanged_reconciled':
             reconciled_at = old.get('reconciled_at')
             if (not reconciled_at or record['timestamp'] <=
@@ -733,13 +765,16 @@ def main():
                     'network_lock': str(network_lock_path),
                     'preflash_state': {k:relay.get(k) for k in ('state','state_relay','energy','relay_physical_mode')},
                     'relay_get_key':args.relay_get_key}
+        if avatto:
+            campaign['avatto_preflash'] = avatto_observation
         if old:
             (work / ('LOCK_ARCHIVE_' + token + '.json')).write_text(json.dumps(old, indent=2), encoding='utf-8')
         with lock.open('x' if not lock.exists() else 'w', encoding='utf-8') as handle:
             json.dump(campaign, handle, indent=2)
         campaign['phase'] = 'ota_running'; lock.write_text(json.dumps(campaign, indent=2), encoding='utf-8')
         update_network_lock(network_lock_path, token, 'ota_running')
-        payload = update_payload(args.ieee, args.url, token, args.max_block_bytes, response_delay_ms, request_timeout_ms)
+        payload = update_payload(args.ieee, args.index_url if avatto else args.url, token,
+                                 args.max_block_bytes, response_delay_ms, request_timeout_ms)
         state['sent'] = True
         pub = client.publish(req, json.dumps(payload), qos=1)
         if not (pub.rc == mqtt.MQTT_ERR_SUCCESS):

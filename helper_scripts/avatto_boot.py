@@ -5,13 +5,13 @@ from bseed_pm_boot import BOOT_SLOTS, BootFailure, read_payload, read_symbols, t
 
 
 CONFIG_ITEM = 2
-CONFIG_BYTES = 130  # device_config_str_t: little-endian length and 128 data bytes.
+CONFIG_BYTES = 132  # device_config_str_t, including the TC32 ABI's trailing padding.
 
 
 def verify_startup(ota, symbols_path, ota_hash, target):
     payload, symbols = read_payload(ota, ota_hash), read_symbols(symbols_path)
     config = (target['config'] + f"i{target['legacy_type']};").encode('ascii')
-    record = struct.pack('<H128s', len(config), config)
+    record = struct.pack('<H128s2x', len(config), config)
     expected = (target['manufacturer_code'], target['type'], target['version'])
 
     def run(slot, persisted=None):
