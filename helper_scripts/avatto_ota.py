@@ -15,7 +15,8 @@ from bseed_ota_identity import IdentityError
 from bseed_socket_version_policy import number
 
 
-BASIC_ATTRS = (4, 5, 6, 0x4000, 0xff00)
+BASIC_ATTRS = (4, 5, 6, 0x4000)
+DEVICE_CONFIG_ATTR = 0xff00
 SWITCH_ATTRS = (0, 0x10, 0xff00, 0xff01, 0xff02, 0xff03, 0xff04, 0xff05)
 COMMON_MODES = {'prepare', 'preflight', 'check', 'flash', 'status', 'reinterview',
                 'postflash', 'accept-hardware'}
@@ -235,7 +236,8 @@ def observe(bridge, profile, target, *, postflash=False):
     nwk = device['network_address']
     zdo = parse_node_descriptor(raw_request(bridge, device, profile_id=0, cluster_key=2,
                                             zdo_params=[nwk]), nwk)
-    if zdo['role'] != target['role'] or zdo['rx_on_when_idle'] is not True:
+    rx_on = zdo['rx_on_when_idle']
+    if zdo['role'] != target['role'] or not (rx_on is True or (type(rx_on) is int and rx_on == 1)):
         raise IdentityError('AVATTO live role/receiver capability differs from this profile')
     basic = live_read(bridge, device, 1, 0, BASIC_ATTRS)
     build = target['build'] if postflash else profile['preflash_build']
@@ -243,7 +245,10 @@ def observe(bridge, profile, target, *, postflash=False):
         raise IdentityError('AVATTO live Basic manufacturer, model or build mismatch')
     if postflash and basic[6] != target['date']:
         raise IdentityError('AVATTO live build date mismatch')
-    pin_topology(basic[0xff00], target)
+    # Legacy firmware cannot fit its long configuration and all identity attributes
+    # in a single Basic response. Request the configuration on its own.
+    config = live_read(bridge, device, 1, 0, (DEVICE_CONFIG_ATTR,))[DEVICE_CONFIG_ATTR]
+    pin_topology(config, target)
 
     endpoints = target['relay_endpoints']
     relay, switches, reports = {}, {}, {}
@@ -260,7 +265,7 @@ def observe(bridge, profile, target, *, postflash=False):
             raise IdentityError(f'AVATTO relay EP{ep} differs from the preserved state')
         relay[str(ep)] = {'state': state, 'startup': values[0x4003], 'groups': bridge.membership(device, ep)}
         reports[str(ep)] = reporting(bridge, device, ep, 'genOnOff', 'onOff')
-    return {'ieee': device['ieee_address'], 'nwk': nwk, 'role': zdo['role'], 'basic': basic[0xff00],
+    return {'ieee': device['ieee_address'], 'nwk': nwk, 'role': zdo['role'], 'basic': config,
             'relays': relay, 'switches': switches, 'bindings': read_bindings(bridge, device),
             'reporting': reports}
 
