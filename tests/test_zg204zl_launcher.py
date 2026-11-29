@@ -302,7 +302,7 @@ def test_verification_reuses_exact_divider_without_reset_flags(tmp_path, monkeyp
     def child(command, **kwargs):
         commands.append(command)
         kwargs['log_path'].write_text('SWire speed for CLK 24.0 MHz... ok.\n' if fallback
-                                     else 'SWire speed for CLK 25.0 MHz... ok.\n')
+                                     else launcher.clock_marker(54) + '\n')
         return subprocess.CompletedProcess(command, 0)
     monkeypatch.setattr(launcher.swire, '_read_flash', read)
     monkeypatch.setattr(launcher.swire, 'run_reader_with_progress', child)
@@ -314,7 +314,8 @@ def test_verification_reuses_exact_divider_without_reset_flags(tmp_path, monkeyp
     else:
         launcher.readback(*arguments)
     assert commands[0] == ('COM3', 54)
-    assert commands[1][2:4] == ['-c', '25']
+    assert commands[1][1:4] == ['-u', '-c', launcher.EXACT_CLOCK_CHILD]
+    assert commands[1][5] == '54'
     assert not {'-t', '-r', 'wf', 'we', 'es', 'ea'} & set(commands[1])
 
 
@@ -370,6 +371,10 @@ def application_only(bench, monkeypatch):
     events, before, expected, _ = bench
     monkeypatch.setattr(launcher.swire, 'await_cpu_halted',
                         lambda *_, **kwargs: {'cpuControls': [5, 5], 'divider': 52})
+    # Clock can change between preflight, writing and verification.
+    clocks = iter([53, 50])
+    monkeypatch.setattr(launcher, 'qualify_stopped',
+                        lambda port: {'cpuControls': [5, 5], 'divider': next(clocks)})
 
     def readback(port, output, reader, receipt, report, *, address=0, size=launcher.FLASH_BYTES):
         events.append((address, size))
@@ -379,7 +384,7 @@ def application_only(bench, monkeypatch):
     original_write = launcher.writer
 
     def write(*args, divider):
-        assert divider == 52
+        assert divider == 53
         original_write(*args)
 
     monkeypatch.setattr(launcher, 'readback', readback)
@@ -391,12 +396,15 @@ def application_only(bench, monkeypatch):
 def test_skip_backup_reads_only_layout_then_verifies_app_once(application_only):
     launcher.run('COM3', 20, 'v0156', launcher.IMAGE, skip_backup=True)
     assert application_only == [(0, 32), (0x20000, 32), (0x40000, 32), (0x76000, 8),
-                                'write', (0, 0x20000)]
+                                (0x76000, 8), 'write', (0x76000, 8),
+                                (0, 0x20000), (0x76000, 8)]
     summary = next(launcher.RUNS.glob('*/summary.json'))
     assert not (summary.parent / 'before.bin').exists()
     result = launcher.swire.read_json(summary)
     assert result['phase'] == 'VERIFIED'
     assert result['verificationScope'] == 'application'
+    assert result['preWriteHaltCheck']['divider'] == 53
+    assert result['postWriteHaltCheck']['divider'] == 50
     assert not result['preservationVerified'] and not result['bootVerified']
 
 
@@ -457,6 +465,8 @@ def failed_native(bench, monkeypatch):
     events, before, expected, image = bench
     monkeypatch.setattr(launcher.swire, 'await_cpu_halted',
                         lambda *_, **kwargs: {'cpuControls': [5, 5], 'divider': 50})
+    monkeypatch.setattr(launcher, 'qualify_stopped',
+                        lambda port: {'cpuControls': [5, 5], 'divider': 50, 'haltVerified': True})
     def preflight_read(port, output, reader, receipt, report, *, address=0, size=launcher.FLASH_BYTES):
         output.write_bytes(before[address:address+size])
     monkeypatch.setattr(launcher, 'readback', preflight_read)
@@ -558,3 +568,36 @@ def test_exact_clock_child_gates_destructive_operation(tmp_path, monkeypatch, mo
     assert (result.returncode == 0) == (mode == 'success')
     assert sentinel.exists() == (mode == 'success')
     assert (launcher.clock_marker(53) in result.stdout) == (mode == 'success')
+
+
+@pytest.mark.parametrize('bench', ['v0156'], indirect=True)
+def test_native_verify_cli_uses_fresh_clock_and_explicit_reacquisition(failed_native, monkeypatch):
+    summary, _, events, _ = failed_native
+    calls = []
+    def activate(port, reader, *, retry_seconds, out):
+        calls.append((port, retry_seconds))
+        return {'divider': 53, 'cpuControls': [5, 5], 'haltVerified': True}
+    monkeypatch.setattr(launcher.swire, 'await_cpu_halted', activate)
+    monkeypatch.setenv('ZG204ZL_MQTT_CONFIG', 'must-not-open-in-verify.json')
+    monkeypatch.setattr(sys, 'argv', ['flash_zg204zl.py', '--native', 'COM3',
+                                     '--verify-only', '--reacquire', '--seconds', '42'])
+    assert launcher.main() == 0
+    assert calls == [('COM3', 42)]
+    assert 'recovery-write' not in events
+    state = launcher.swire.read_json(summary)
+    assert state['phase'] == 'VERIFIED'
+    assert state['recoveryAttempts'][-1]['activationRequested']
+
+
+@pytest.mark.parametrize('bench', ['v0156'], indirect=True)
+def test_verify_recovers_crash_in_write_phase(failed_native, monkeypatch):
+    summary, _, events, _ = failed_native
+    state = launcher.swire.read_json(summary)
+    state['phase'] = 'WRITING'
+    launcher.swire.atomic_json(summary, state)
+    launcher.swire.atomic_json(launcher.swire.STATE_ROOT / 'zg204zl' /
+                              (launcher.swire.port_key('COM3') + '.json'), state)
+    monkeypatch.setattr(sys, 'argv', ['flash_zg204zl.py', '--native', 'COM3', '--verify-only'])
+    assert launcher.main() == 0
+    assert 'recovery-write' not in events
+    assert launcher.swire.read_json(summary)['phase'] == 'VERIFIED'
