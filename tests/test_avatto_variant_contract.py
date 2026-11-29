@@ -223,8 +223,9 @@ def test_postflash_interview_evidence_is_bound_to_the_transfer(tmp_path):
     assert avatto_ota.require_interview(tmp_path, lock, target) == path.name
 
 
-def test_operator_receipt_releases_only_the_matching_hardware_campaign(router_campaign, tmp_path):
-    from bseed_network_campaign_lock import SCHEMA
+@pytest.mark.parametrize('auto_retired', (False, True))
+def test_operator_receipt_releases_only_the_matching_hardware_campaign(router_campaign, tmp_path, auto_retired):
+    from bseed_network_campaign_lock import SCHEMA, retired_postflash_path
     from bseed_ota_campaign import network_lock_path
 
     registry, profile = router_campaign
@@ -239,7 +240,11 @@ def test_operator_receipt_releases_only_the_matching_hardware_campaign(router_ca
             'phase': phase, 'token': token}
     release.write_json(work / 'ACTIVE_LOCK.json', lock)
     network = network_lock_path(profile, required=True)
-    release.write_json(network, {**lock, 'schema': SCHEMA, 'image_sha256': profile['sha256']})
+    owned = network
+    if auto_retired:
+        owned = retired_postflash_path(network, profile['ieee'])
+        owned.parent.mkdir()
+    release.write_json(owned, {**lock, 'schema': SCHEMA, 'image_sha256': profile['sha256']})
     proof = work / ('avatto_postflash_' + 'a' * 32 + '.json')
     release.write_json(proof, {**lock, 'software_candidate': True})
     receipt = tmp_path / 'acceptance.json'
@@ -250,12 +255,12 @@ def test_operator_receipt_releases_only_the_matching_hardware_campaign(router_ca
     release.write_json(receipt, {**evidence, 'physical_relay_verified': False})
     with pytest.raises(IdentityError, match='hardware evidence'):
         avatto_ota.accept_hardware(profile, receipt)
-    assert network.is_file()
+    assert owned.is_file()
     release.write_json(receipt, evidence)
     avatto_ota.accept_hardware(profile, receipt)
     avatto_ota.accept_hardware(profile, receipt)
     assert release.read_json(work / 'ACTIVE_LOCK.json')['phase'] == 'postflash_accepted'
-    assert not network.exists()
+    assert not owned.exists()
 
 
 def test_native_client_campaign_uses_its_own_earlier_seal(router_campaign):

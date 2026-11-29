@@ -825,6 +825,11 @@ def main():
         )
         if campaign['phase'] != 'ota_transfer_ok_postflash_unverified':
             raise RuntimeError('OTA not confirmed; inspect log/lock before any retry')
+        from bseed_ota_lease_retirement import start as start_lease_retirement
+        try:
+            log('postflash_lease_watch', start_lease_retirement(source_profile, token))
+        except (OSError, ValueError, KeyError, RuntimeError) as error:
+            log('postflash_lease_watch_failed_keep_ownership', repr(error))
         log('postflash_pending', 'OTA service returned OK; verify firmware build, interview, role, relay and meter separately')
     except BaseException as error:
         if args.mode == 'flash' and 'campaign' in locals() and campaign.get('phase') == 'ota_running':

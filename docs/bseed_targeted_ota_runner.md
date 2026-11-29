@@ -6,6 +6,8 @@ Requires Python 3, `paho-mqtt`, PyYAML, local access to an independently verifie
 
 ## Process
 
+The runner starts one hidden lease watcher after a transaction-matched completed OTA. After five minutes it retires the shared lease if verification is still pending, the exact device and coordinator answer, joining is closed, and no transfer or verification is active. The watcher stores its log and retirement receipt in the private campaign directory. An archived hold continues to block another OTA to the same IEEE until its own acceptance or reconciliation. A timed-out transfer or an unknown network retains its lease.
+
 1. Save the Zigbee2MQTT configuration, database and coordinator backup privately. Verify the physical relay/load and recovery procedure. Ensure another OTA campaign is not in progress, including outside the local scratch lock.
 2. For direct stock conversion, independently check the exact board, stock OTA manufacturer/image type and payload compatibility. Do not assume one successful custom Client on another socket proves stock compatibility.
 3. Prepare a **private, one-entry OTA JSON index** matching the stock device's manufacturer, image type and wrapper image, with the correct `fileSize`, `sha512`, URL and version. Serve it alongside the image; do not modify `index_bseed.json` or use a general fleet index for a Client experiment.

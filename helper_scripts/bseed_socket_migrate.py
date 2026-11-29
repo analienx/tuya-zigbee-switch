@@ -255,12 +255,14 @@ def resume_allowed(history, resumes_done, max_resumes):
     return gate['allow_retry'] and resumes_done < max_resumes, gate
 
 
-def release_request(lease, lock, profile, authority):
+def release_request(lease, lock, profile, authority, *, retired=False):
     """Mutation-broker request retiring an accepted candidate's lease, or Refused."""
     if not authority or len(authority.strip()) < 8:
         raise Refused("release needs the owner's acceptance words (--authority)")
+    from bseed_network_campaign_lock import PENDING_POSTFLASH
     for name, record in (('network lease', lease), ('campaign lock', lock)):
-        if (record.get('ieee'), record.get('phase')) != (profile['ieee'], 'postflash_candidate'):
+        allowed = PENDING_POSTFLASH if retired and name == 'network lease' else {'postflash_candidate'}
+        if record.get('ieee') != profile['ieee'] or record.get('phase') not in allowed:
             raise Refused('%s is not this device at postflash_candidate: %r' % (name, record.get('phase')))
     if lease.get('token') != lock.get('token'):
         raise Refused('network lease token differs from the campaign lock')
@@ -268,7 +270,7 @@ def release_request(lease, lock, profile, authority):
     if relay.is_file() and json.loads(relay.read_text(encoding='utf8')).get('restored') is not True:
         raise Refused('relay auto-OFF record not restored yet')
     return {'schema': 1, 'operation': 'quarantine', 'target': str(lease['_path']),
-            'reason': 'Retire completed %s %s -> %s lease (token %s); postflash_candidate; '
+            'reason': 'Retire completed %s %s -> %s device hold or lease (token %s); postflash_candidate; '
                       'this action does not start OTA' % (profile['device'], profile.get('preflash_build', 'stock'),
                                                          profile['postflash_build'], lock['token']),
             'authority': authority.strip(),
@@ -597,10 +599,17 @@ def cmd_release(site, args, *, work=None):
     profile = json.loads((work / 'profile.json').read_text(encoding='utf8'))
     lock = read_json(work / 'ACTIVE_LOCK.json') or {}
     leases = [p for p in active_leases(site) if (read_json(p) or {}).get('ieee') == profile['ieee']]
+    retired = False
+    if not leases:
+        from bseed_network_campaign_lock import require_profile_authority, retired_postflash_path
+        hold = retired_postflash_path(require_profile_authority(profile), profile['ieee'])
+        if hold.is_file():
+            leases = [hold]
+            retired = True
     if len(leases) != 1:
         raise Refused('No single network lease held by this device')
     lease = dict(read_json(leases[0]), _path=leases[0])
-    request = release_request(lease, lock, profile, args.authority)
+    request = release_request(lease, lock, profile, args.authority, retired=retired)
     broker = site['mutation_broker']
     stem = Path(site['network_lock_dir']) / ('release-%s-%s' % (args.device, lock['token'][-12:]))
     stem.with_suffix('.request.json').write_text(json.dumps(request, indent=1) + '\n', encoding='utf8')

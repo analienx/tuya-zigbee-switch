@@ -428,7 +428,7 @@ def load_confirmation(profile, human):
 def record_postflash_candidate(profile):
     """Record software evidence without granting hardware acceptance or releasing
     network ownership. A passing postflash probe never authorizes another OTA."""
-    from bseed_network_campaign_lock import read_lock, update
+    from bseed_network_campaign_lock import read_lock, retired_postflash_owner, update
     work_lock = Path(profile['workdir']) / 'ACTIVE_LOCK.json'
     if not work_lock.is_file():
         raise RuntimeError('Campaign work lock missing at postflash acceptance')
@@ -441,8 +441,12 @@ def record_postflash_candidate(profile):
         raise RuntimeError('Campaign is not eligible for postflash acceptance')
     network_path = network_lock_path(profile, required=True)
     network = read_lock(network_path)
+    retired = False
     if not network or network.get('token') != token:
-        raise RuntimeError('Network campaign lock token mismatch')
+        network = retired_postflash_owner(network_path, profile['ieee'], token)
+        if not network:
+            raise RuntimeError('Network campaign lock token mismatch')
+        retired = True
     for field, expected in (('device', profile['device']), ('ieee', profile['ieee']),
                             ('image_sha256', profile['sha256'])):
         if network.get(field) != expected:
@@ -451,6 +455,9 @@ def record_postflash_candidate(profile):
         return True
     record['phase'] = 'postflash_candidate'
     record['candidate_at'] = dt.datetime.now(dt.timezone.utc).isoformat()
+    if retired:
+        work_lock.write_text(json.dumps(record, indent=2), encoding='utf8')
+        return True
     if 'avatto_variant' in profile:
         if network.get('phase') == 'ota_transfer_ok_postflash_unverified':
             update(network_path, token, 'postflash_candidate',
