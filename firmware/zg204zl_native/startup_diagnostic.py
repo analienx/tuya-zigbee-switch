@@ -122,7 +122,7 @@ def sources(root, profile):
     elif mode == 'disable_broken_tc32_jump_tables':
         # The released v0156 uses this Basic DateCode. Pin the upstream
         # compiler macro so a rebuild on another day retains the release hash.
-        if app.count('__DATE__') != 26:
+        if app.count('__DATE__') != 31:
             raise ValueError('v0156 build date sources changed')
         output[main_path] = app.replace('__DATE__', '"Nov 28 2026"').encode()
     return output
