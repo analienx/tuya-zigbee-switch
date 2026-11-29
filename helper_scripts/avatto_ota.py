@@ -3,7 +3,9 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
+import shlex
 import struct
+import subprocess
 import time
 from urllib.parse import urlsplit
 from urllib.request import urlopen
@@ -65,6 +67,10 @@ def validate_profile(profile, registry=None):
             raise IdentityError('Zigbee2MQTT requires .json for an explicit OTA index')
     if len({profile['url'], profile['index_url'], profile['avatto_probe_index_url']}) != 3:
         raise IdentityError('AVATTO needs distinct artifact, campaign and read-only probe URLs')
+    if 'avatto_query_log' in profile:
+        path = profile['avatto_query_log']
+        if not isinstance(path, str) or not re.fullmatch(r'/[A-Za-z0-9_./-]+\.log', path) or '..' in path.split('/'):
+            raise IdentityError('AVATTO query log must be an absolute HA log file path')
     return target
 
 
@@ -319,6 +325,33 @@ def parse_query(message, ieee):
     return query
 
 
+class QueryLog:
+    """Read only the OTA query lines appended to the active HA log during a check."""
+
+    def __init__(self, path):
+        self.path = shlex.quote(path)
+        identity, inode, size = self.read(f"stat -Lc '%d %i %s' {self.path}").split()
+        self.identity, self.inode, self.offset = int(identity), int(inode), int(size)
+
+    @staticmethod
+    def read(command):
+        return subprocess.check_output(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5',
+                                        'ha', command], timeout=10, encoding='utf-8', errors='replace')
+
+    def queries(self, ieee):
+        deadline = time.monotonic() + 6
+        while True:
+            result = self.read(f"test \"$(stat -Lc '%d %i' {self.path})\" = '{self.identity} {self.inode}' && "
+                               f"test \"$(stat -Lc '%s' {self.path})\" -ge {self.offset} && "
+                               f"tail -c +{self.offset + 1} {self.path} | head -c 1048577")
+            if len(result.encode('utf-8')) > 1048576:
+                raise IdentityError('AVATTO live query log advanced beyond the bounded check window')
+            matches = {query for line in result.splitlines() if (query := parse_query(line, ieee)) is not None}
+            if matches or time.monotonic() >= deadline:
+                return matches
+            time.sleep(0.3)
+
+
 def require_interview(work, lock, target):
     for path in sorted(work.glob('postota_interview_*.json'), reverse=True):
         proof = json.loads(path.read_text(encoding='utf-8'))
@@ -383,14 +416,17 @@ def postflash(profile):
         evidence['after'] = observe(bridge, profile, target, postflash=True)
         if before != evidence['after']:
             raise IdentityError('AVATTO retained configuration, binding, reporting or relay state changed')
-        bridge.listening = True
+        log = QueryLog(profile['avatto_query_log']) if 'avatto_query_log' in profile else None
+        bridge.listening = log is None
         result = bridge.request('device/ota_update/check', {'id': profile['ieee'],
                                 'url': profile['avatto_probe_index_url']}, 80)
         if result.get('status') != 'ok' or (result.get('data') or {}).get('update_available') is not False:
             raise IdentityError('AVATTO query probe unexpectedly offered an update or failed')
-        bridge.wait_for(lambda: bool(bridge.queries), 6, 'No fresh native AVATTO OTA query in bridge logs')
+        if log is None:
+            bridge.wait_for(lambda: bool(bridge.queries), 6, 'No fresh native AVATTO OTA query in bridge logs')
+        queries = bridge.queries if log is None else log.queries(profile['ieee'])
         query = (target['manufacturer_code'], target['type'], target['version'])
-        if bridge.queries != {query}:
+        if queries != {query}:
             raise IdentityError('AVATTO native Query Next Image tuple is wrong')
         evidence.update(ota_query=query, software_candidate=True)
     finally:

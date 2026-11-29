@@ -204,6 +204,20 @@ def test_raw_basic_requires_fresh_target_response_and_reports_exact_query():
     assert avatto_ota.parse_query(msg, '0x0000000000000002') is None
 
 
+def test_file_query_reads_only_after_checkpoint_and_filters_other_devices(monkeypatch):
+    def read(command):
+        if command.startswith('stat'):
+            return '17 23 200\n'
+        assert "= '17 23'" in command and '-ge 200' in command and 'tail -c +201' in command
+        return ('[now] debug: zh:controller:device: Checking OTA 0x0000000000000002 upgrade image availability, '
+                'current={"fileVersion":1,"manufacturerCode":2,"imageType":3}\n'
+                '[now] debug: zh:controller:device: Checking OTA 0x0000000000000001 upgrade image availability, '
+                'current={"fileVersion":285356065,"manufacturerCode":4417,"imageType":65027}\n')
+
+    monkeypatch.setattr(avatto_ota.QueryLog, 'read', staticmethod(read))
+    assert avatto_ota.QueryLog('/example/log.log').queries('0x0000000000000001') == {(4417, 65027, 285356065)}
+
+
 @pytest.mark.parametrize('rx_capability', [True, 1, 0, '1', None])
 def test_live_preflight_accepts_herdsman_rx_bit_and_reads_long_config_separately(
         router_campaign, monkeypatch, rx_capability):
