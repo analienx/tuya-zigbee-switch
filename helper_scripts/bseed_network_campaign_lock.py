@@ -30,6 +30,7 @@ FAILED_POSTFLASH_PHASE = 'postflash_retention_failed_terminalized'
 UNVERIFIED_COMPLETION = 'ota_transfer_ok_postflash_unverified'
 PENDING_POSTFLASH = {UNVERIFIED_COMPLETION, 'postflash_candidate'}
 POSTFLASH_LEASE_SECONDS = 300
+POSTFLASH_WATCH_FIELD = 'postflash_lease_watch_seconds'
 
 
 def now_iso():
@@ -359,13 +360,28 @@ def role_recovery_window(profile):
     Preserve every per-device lease and its evidence. An unresolved transport
     (including a stale ota_running record) is not treated as completed.
     """
-    own = require_profile_authority(profile)
+    work = Path(profile['workdir']) / 'ACTIVE_LOCK.json'
+    if not profile.get('parallel_role_transition'):
+        # Legacy single-owner recovery keeps its original admission contract.
+        # Watched leases and archived holds use the shared recovery marker.
+        if profile.get('network_lock_shared') is not True or not work.is_file():
+            yield
+            return
+        own = require_profile_authority(profile)
+        token = json.loads(work.read_text(encoding='utf-8')).get('token')
+        owner = read_lock(own) or {}
+        watched = (owner.get('token') == token
+                   and owner.get(POSTFLASH_WATCH_FIELD) == POSTFLASH_LEASE_SECONDS)
+        if not watched and not retired_postflash_owner(own, profile['ieee'], token):
+            yield
+            return
+    else:
+        own = require_profile_authority(profile)
     base, _ = _lease_group(own)
     marker = recovery_path(base)
     allowed = {'ota_transfer_ok_postflash_unverified', 'postflash_candidate',
                ACCEPTED_PHASE, RECONCILED_PHASE, SOFTWARE_VERIFIED_PHASE}
     with _coordinator_mutex(base):
-        work = Path(profile['workdir']) / 'ACTIVE_LOCK.json'
         record = json.loads(work.read_text(encoding='utf8'))
         lease = read_lock(own)
         if not lease or lease.get('token') != record.get('token'):

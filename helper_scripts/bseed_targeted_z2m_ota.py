@@ -815,9 +815,11 @@ def main():
         campaign['phase'] = ota_transport_phase(result)
         campaign['response'] = result; campaign['completed'] = timestamp()
         lock.write_text(json.dumps(campaign, indent=2), encoding='utf-8')
-        update_network_lock(
-            network_lock_path, token, campaign['phase'],
-            completed=campaign['completed'])
+        completion = {'completed': campaign['completed']}
+        if campaign['phase'] == 'ota_transfer_ok_postflash_unverified':
+            from bseed_network_campaign_lock import POSTFLASH_LEASE_SECONDS, POSTFLASH_WATCH_FIELD
+            completion[POSTFLASH_WATCH_FIELD] = POSTFLASH_LEASE_SECONDS
+        update_network_lock(network_lock_path, token, campaign['phase'], **completion)
         log('ota_final', {'phase': campaign['phase'], 'response': result})
         write_live_status(
             work, device=args.device, ieee=args.ieee, token=token,

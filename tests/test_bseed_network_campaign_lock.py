@@ -15,6 +15,8 @@ from bseed_network_campaign_lock import (
     authority_path,
     read_lock,
     ownership_diagnosis,
+    POSTFLASH_LEASE_SECONDS,
+    POSTFLASH_WATCH_FIELD,
     release_accepted,
     release_software_verified,
     release_preflight_abort,
@@ -24,6 +26,7 @@ from bseed_network_campaign_lock import (
     resolve_retired_postflash,
     retire_idle_postflash,
     retired_postflash_path,
+    role_recovery_window,
     update,
 )
 
@@ -118,6 +121,17 @@ def test_never_retires_failed_or_unconfirmed_transport(pending_postflash):
     assert not retire_idle_postflash(path, profile=p, work_path=work,
                                      token='one', proof=proof, now=now)
     assert path.exists()
+
+
+def test_watched_single_owner_recovery_blocks_retirement(pending_postflash):
+    path, p, work, proof, now = pending_postflash
+    update(path, 'one', 'ota_transfer_ok_postflash_unverified',
+           **{POSTFLASH_WATCH_FIELD: POSTFLASH_LEASE_SECONDS})
+    with role_recovery_window(p):
+        assert not retire_idle_postflash(path, profile=p, work_path=work,
+                                         token='one', proof=proof, now=now)
+    assert retire_idle_postflash(path, profile=p, work_path=work,
+                                 token='one', proof=proof, now=now)
 
 
 def test_failed_or_unverified_campaign_retains_network_ownership(tmp_path):
