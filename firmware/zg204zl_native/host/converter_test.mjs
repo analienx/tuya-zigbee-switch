@@ -24,11 +24,14 @@ const entity = {
     },
 };
 for (const vector of vectors.configurations) {
-    current = base; frames = []; rejectReadback = false;
+    const expected = Buffer.from(vector.hex, 'hex');
+    const legacyFade = vector.ui.fade_in > 10 || vector.ui.fade_out > 10;
+    current = legacyFade ? expected : base;
+    frames = []; rejectReadback = false;
     const result = await setter.convertSet(entity, 'native_lighting', vector.ui, {device});
     assert.equal(frames[0].subarray(5).toString('hex'), vector.hex);
     assert.deepEqual(result.state.native_lighting, {...vector.ui,
-        brightness_percent: Math.round(Buffer.from(vector.hex, 'hex')[2] * 1000 / 254) / 10});
+        brightness_percent: Math.round(expected[2] * 1000 / 254) / 10});
 }
 current = base; frames = []; rejectReadback = false;
 await setter.convertSet(entity, 'native_lighting', {time_enabled: true}, {device});
@@ -56,7 +59,19 @@ const combined = await setter.convertSet(entity, 'native_lighting_schedule', mes
 assert.equal(frames.length, 1);
 assert.equal(combined.state.native_brightness_percent, 25.2);
 assert.equal(combined.state.native_lighting_schedule.time_enabled, true);
-for (const value of [{start:'25:00'}, {brightness_percent:NaN}, {fade_in:120.1},
+for (const [fade_in, fade_out] of [[0, 10], [10, 0]]) {
+    const result = await setter.convertSet(entity, 'native_lighting_schedule', {fade_in, fade_out}, {device});
+    assert.equal(result.state.native_lighting_schedule.fade_in, fade_in);
+    assert.equal(result.state.native_lighting_schedule.fade_out, fade_out);
+    assert.equal(current.readUInt16LE(8), fade_in * 10);
+    assert.equal(current.readUInt16LE(10), fade_out * 10);
+}
+for (const value of [{fade_in:10.1}, {fade_out:10.1}]) {
+    frames = []; current = base;
+    await assert.rejects(setter.convertSet(entity, 'native_lighting_schedule', value, {device}), /from 0 to 10/);
+    assert.equal(frames.length, 0);
+}
+for (const value of [{start:'25:00'}, {brightness_percent:NaN}, {fade_in:10.1},
     {fade_out:0.05}, {time_enabled:'true'}, {unexpected:1},
     {time_enabled:true,start:'00:00',end:'00:00'}]) {
     frames = []; current = base;
@@ -83,6 +98,10 @@ try {
         assert.equal(lighting?.type, 'composite');
         assert.deepEqual(lighting.features.map(feature => feature.property),
             ['time_enabled', 'lux_enabled', 'start', 'end', 'fade_in', 'fade_out']);
+        for (const key of ['fade_in', 'fade_out']) {
+            const fade = lighting.features.find(feature => feature.property === key);
+            assert.deepEqual([fade.value_min, fade.value_max, fade.value_step], [0, 10, 0.1]);
+        }
         assert.equal(supported.find(expose => expose.property === 'native_brightness_percent')?.type, 'numeric');
         for (const property of ['illuminance_threshold', 'remote_on_off', 'native_diagnostics', 'occupancy']) {
             assert.ok(supported.some(expose => expose.property === property), property);

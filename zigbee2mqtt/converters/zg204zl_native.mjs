@@ -22,6 +22,8 @@ const cluster = {
     commandsResponse: {},
 };
 const options = {manufacturerCode, disableDefaultResponse: false};
+const maxFadeSeconds = 10;
+const wireMaxFadeSeconds = 120;
 const scheduleKeys = ['time_enabled', 'lux_enabled', 'start', 'end', 'fade_in', 'fade_out'];
 const configProperties = ['native_lighting', 'native_lighting_schedule', 'native_brightness_percent'];
 const pendingWrites = new WeakMap();
@@ -72,7 +74,7 @@ function configPatch(key, value, message) {
     }
     return patch;
 }
-function encode(value) {
+function encode(value, current) {
     const number = (key, min, max) => {
         const v = value[key];
         if (typeof v !== 'number' || !Number.isFinite(v) || v < min || v > max)
@@ -83,7 +85,10 @@ function encode(value) {
         if (typeof value[key] !== 'boolean') throw new Error(`${key} must be true or false`);
     const start = minute(value.start), end = minute(value.end);
     if (value.time_enabled && start === end) throw new Error('Enabled time window must have different start/end');
-    const fadeIn = number('fade_in', 0, 120), fadeOut = number('fade_out', 0, 120);
+    // A full schedule form can echo an existing longer fade. Preserve it
+    // until that fade is edited, including during unrelated MQTT updates.
+    const fade = (key) => number(key, 0, value[key] === current[key] ? wireMaxFadeSeconds : maxFadeSeconds);
+    const fadeIn = fade('fade_in'), fadeOut = fade('fade_out');
     if (Math.abs(fadeIn * 10 - Math.round(fadeIn * 10)) > 1e-8 ||
         Math.abs(fadeOut * 10 - Math.round(fadeOut * 10)) > 1e-8)
         throw new Error('Fade durations must use tenths of a second');
@@ -120,7 +125,8 @@ function writeConfig(entity, device, patch) {
     // current record only after the preceding write has completed.
     const write = async () => {
         const old = await entity.read('nativeControl', ['configuration'], options);
-        const candidate = encode({...decode(old.configuration), ...patch});
+        const current = decode(old.configuration);
+        const candidate = encode({...current, ...patch}, current);
         if (candidate.flags & 2) {
             const threshold = await entity.read(0x0401, [0x0010]);
             const target = Object.values(threshold)[0];
@@ -192,8 +198,8 @@ export default {
             .withFeature(e.binary('lux_enabled', ea.SET, true, false))
             .withFeature(e.text('start', ea.SET).withDescription('Inclusive local start, HH:MM'))
             .withFeature(e.text('end', ea.SET).withDescription('Exclusive local end, HH:MM; may cross midnight'))
-            .withFeature(e.numeric('fade_in', ea.SET).withUnit('s').withValueMin(0).withValueMax(120).withValueStep(0.1))
-            .withFeature(e.numeric('fade_out', ea.SET).withUnit('s').withValueMin(0).withValueMax(120).withValueStep(0.1)),
+            .withFeature(e.numeric('fade_in', ea.SET).withUnit('s').withValueMin(0).withValueMax(maxFadeSeconds).withValueStep(0.1))
+            .withFeature(e.numeric('fade_out', ea.SET).withUnit('s').withValueMin(0).withValueMax(maxFadeSeconds).withValueStep(0.1)),
         e.text('native_diagnostics', ea.STATE_GET).withCategory('diagnostic')
             .withDescription('Native decision/clock/transport record; APS success does not prove lamp state'),
     ],

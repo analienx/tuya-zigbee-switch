@@ -85,9 +85,11 @@ in Zigbee2MQTT. Configure each dimmable target by unicast before using groups.
    setup window**. Configure and read back while awake; repeat the brief press
    if needed. Holding the button is a different operation.
 4. Set **Illuminance threshold** if using lux admission. Edit the time, lux and
-   fade settings under **Native lighting schedule** and click **Apply**. Set
-   **Native brightness percent** separately. Releasing the slider or leaving
-   the number field sends the change. Read back the settings while the sensor
+   fade settings under **Native lighting schedule** and click **Apply**. Each
+   fade accepts 0 to 10 seconds in 0.1-second steps. Zero switches the light
+   immediately. A longer fade saved by an older converter is preserved until
+   you edit it. Set **Native brightness percent** separately. Releasing the
+   slider or leaving the number field sends the change. Read back the settings while the sensor
    is awake. A requested 60% is stored as Zigbee level 152/254 and reads back
    as 59.8%.
 5. Read/set `remote_on_off: "ON"`. This is the sensor's master enable, not the
