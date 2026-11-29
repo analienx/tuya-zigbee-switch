@@ -14,7 +14,7 @@ import sys
 import yaml
 
 from bseed_ota_identity import IdentityError, parse_ota_header
-from bseed_pm_release import extract_native_image, verify_native_image
+from bseed_pm_release import extract_native_image, verify_telink_image
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -103,7 +103,7 @@ def verify_artifact(data, target, *, legacy=False, require_seal=False):
     if legacy and target['role'] != 'Router':
         raise IdentityError('Only the AVATTO Router has a legacy migration wrapper')
     transport = target['legacy_type'] if legacy else target['type']
-    verify_native_image(data, target, transport_type=transport)
+    verify_telink_image(data, target, transport_type=transport)
     payload = extract_native_image(data, parse_ota_header(data))
     if any(payload[offset:offset + 4] == b'KNLT' for offset in (0x8008, 0x20008)):
         raise IdentityError('Unexpected second Telink startup marker')
@@ -174,6 +174,8 @@ def build(target):
         f'OTA_FILE={native}',
         f"OTA_VERSION={target['version']}",
     ]
+    if target['role'] == 'EndDevice':
+        flags.append('MAINS_CLIENT_DEBOUNCE_MS=50')
     subprocess.run(base + ['clean'], cwd=ROOT, check=True)
     subprocess.run(base + ['build', 'ota', *flags], cwd=ROOT, check=True)
 

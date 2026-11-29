@@ -56,6 +56,13 @@ def extract_native_image(data, header):
 def verify_native_image(data, expected, transport_type=None):
     """Check the downloaded bytes, not just manifest claims or OTA headers."""
     validate_candidate_set()
+    proof = verify_telink_image(data, expected, transport_type)
+    require_embedded_string(extract_native_image(data, parse_ota_header(data)), expected['build'])
+    return proof
+
+
+def verify_telink_image(data, expected, transport_type=None):
+    """Check a Telink container and its length-prefixed Basic build ID."""
     require_pm_ota_size(len(data))
     if not expected['build'].isascii() or not 1 <= len(expected['build']) <= 16:
         raise IdentityError('native verifier: expected Basic build ID exceeds 16 ASCII bytes')
@@ -76,7 +83,6 @@ def verify_native_image(data, expected, transport_type=None):
         raise IdentityError('native verifier: firmware length mismatch')
     if struct.unpack_from('<I', fw, len(fw)-4)[0] != (binascii.crc32(fw[:-4]) ^ 0xffffffff):
         raise IdentityError('native verifier: CRC mismatch')
-    require_embedded_string(fw, expected['build'])
     build = expected['build'].encode('ascii')
     if bytes([len(build)]) + build not in fw:
         raise IdentityError('native verifier: missing length-prefixed Basic build ID')
