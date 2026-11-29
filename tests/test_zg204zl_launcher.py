@@ -449,3 +449,112 @@ def test_skip_backup_resume_rejects_other_sensor_then_verifies_without_rewrite(a
     result = launcher.swire.read_json(next(launcher.RUNS.glob('*/summary.json')))
     assert result['phase'] == 'VERIFIED' and not result['preservationVerified']
 
+
+
+@pytest.fixture
+def failed_native(bench, monkeypatch):
+    """Create the same durable failed-write shape as a real app-only incident."""
+    events, before, expected, image = bench
+    monkeypatch.setattr(launcher.swire, 'await_cpu_halted',
+                        lambda *_, **kwargs: {'cpuControls': [5, 5], 'divider': 50})
+    def preflight_read(port, output, reader, receipt, report, *, address=0, size=launcher.FLASH_BYTES):
+        output.write_bytes(before[address:address+size])
+    monkeypatch.setattr(launcher, 'readback', preflight_read)
+    def fail(*args, **kwargs):
+        raise RuntimeError('interrupted write at sector 0x4000')
+    monkeypatch.setattr(launcher, 'writer', fail)
+    with pytest.raises(RuntimeError, match='interrupted write'):
+        launcher.run('COM3', 20, 'v0156', launcher.IMAGE, skip_backup=True)
+    summary = next(launcher.RUNS.glob('*/summary.json'))
+    original = launcher.swire.read_json(summary)
+    # Fresh timing is not representable as integer MHz at 921600 baud.
+    monkeypatch.setattr(launcher, 'qualify_stopped',
+                        lambda port: {'cpuControls': [5, 5], 'divider': 53, 'haltVerified': True})
+    def read(port, output, reader, receipt, report, *, address=0, size=launcher.FLASH_BYTES,
+             exact_clock=False):
+        assert receipt['haltChecks'][-1]['divider'] == 53
+        assert exact_clock
+        events.append((address, size))
+        output.write_bytes(expected[address:address+size])
+    monkeypatch.setattr(launcher, 'readback', read)
+    def write(reader, snapshot, port, folder, report, *, divider, exact_clock):
+        assert divider == 53 and exact_clock
+        assert snapshot.read_bytes() == image
+        assert launcher.swire.read_json(summary)['phase'] == 'WRITING'
+        events.append('recovery-write')
+        (folder / 'write.log').write_text('new attempt')
+    monkeypatch.setattr(launcher, 'writer', write)
+    return summary, original, events, expected
+
+
+@pytest.mark.parametrize('bench', ['v0156'], indirect=True)
+@pytest.mark.parametrize('rewrite', [False, True])
+def test_fresh_recovery_requalifies_and_retains_incident(failed_native, rewrite):
+    summary, original, events, _ = failed_native
+    launcher.fresh_recovery('COM3', rewrite=rewrite)
+    state = launcher.swire.read_json(summary)
+    attempt = state['recoveryAttempts'][-1]
+    assert attempt['haltCheck']['divider'] == 53
+    assert attempt['originalFailedPhase'] == 'WRITING'
+    assert attempt['flashWriteAttempted'] == rewrite
+    assert attempt['status'] == state['phase'] == 'VERIFIED'
+    assert not state['preservationVerified'] and not state['bootVerified']
+    assert launcher.swire.read_json(Path(attempt['folder']) / 'previous-summary.json') == original
+    assert events.count('recovery-write') == int(rewrite)
+    assert events.count((0, launcher.ERASE_END)) == 1
+    assert events[-1] == (launcher.IDENTITY_ADDRESS, 8)
+
+
+@pytest.mark.parametrize('bench', ['v0156'], indirect=True)
+@pytest.mark.parametrize('fault', ['identity', 'slot', 'unstable', 'mismatch'])
+def test_fresh_recovery_fails_closed(failed_native, monkeypatch, fault):
+    summary, _, events, _ = failed_native
+    original = launcher.readback
+    def read(*args, address=0, size=launcher.FLASH_BYTES, exact_clock=False):
+        original(*args, address=address, size=size, exact_clock=exact_clock)
+        out = args[1]
+        if fault == 'identity' and address == launcher.IDENTITY_ADDRESS:
+            out.write_bytes(b'other-id')
+        elif fault == 'slot' and address == 0x20000:
+            out.write_bytes(b'\0' * 8 + b'KNLT' + b'\0' * 20)
+        elif fault == 'unstable' and out.name == 'application-sector-second.bin':
+            out.write_bytes(b'\0' * size)
+        elif fault == 'mismatch' and size == launcher.ERASE_END:
+            out.write_bytes(b'\0' * size)
+    monkeypatch.setattr(launcher, 'readback', read)
+    with pytest.raises(RuntimeError):
+        launcher.fresh_recovery('COM3', rewrite=(fault != 'mismatch'))
+    assert 'recovery-write' not in events
+    state = launcher.swire.read_json(summary)
+    assert state['phase'] == state['recoveryAttempts'][-1]['status'] == 'FAILED'
+    assert state['recoveryAttempts'][-1]['flashWriteAttempted'] is False
+
+
+@pytest.mark.parametrize('mode', ['success', 'bad-clock', 'running-cpu', 'tampered'])
+def test_exact_clock_child_gates_destructive_operation(tmp_path, monkeypatch, mode):
+    import subprocess
+    reader = tmp_path / 'reader.py'
+    sentinel = tmp_path / 'operation'
+    # Pinned programmer API uses LIST-valued register reads. It must never
+    # reach its simulated flash action when qualification fails.
+    reader.write_text(
+        'from types import SimpleNamespace\n'
+        'from pathlib import Path\n'
+        'def set_sws_speed(port, clk):\n'
+        f'    return clk == 24422400 and {mode != "bad-clock"}\n'
+        'def sws_read_data(port, address):\n'
+        f'    return [53] if address == 0xB2 else [{0 if mode == "running-cpu" else 5}]\n'
+        'def main():\n'
+        '    if not set_sws_auto_speed(SimpleNamespace(baudrate=921600)):\n'
+        '        raise SystemExit(1)\n'
+        f'    Path({str(sentinel)!r}).write_text("sent")\n'
+    )
+    monkeypatch.setattr(launcher.swire, 'READER_SHA256', launcher.digest(reader.read_bytes()))
+    command = launcher.exact_clock_command([sys.executable, str(reader), '-p', 'COM3',
+                                             '-b', '921600', 'wf', '0x0', 'image.bin'], 53)
+    if mode == 'tampered':
+        reader.write_text(reader.read_text() + '\n# changed after pin\n')
+    result = subprocess.run(command, capture_output=True, text=True, timeout=15)
+    assert (result.returncode == 0) == (mode == 'success')
+    assert sentinel.exists() == (mode == 'success')
+    assert (launcher.clock_marker(53) in result.stdout) == (mode == 'success')
