@@ -318,8 +318,8 @@ def make_index(profile):
     if 'avatto_variant' in profile:
         from avatto_ota import index_entry
         entry = index_entry(profile)
-        write_private_index(profile, entry)
-        return {'file': profile['index_output'], 'image_sha256': profile['sha256'],
+        destination = write_private_index(profile, entry)
+        return {'file': str(destination), 'image_sha256': profile['sha256'],
                 'image_size': entry['fileSize'], 'manufacturer_code': entry['manufacturerCode'],
                 'image_type': entry['imageType']}
     image = Path(profile['image']).read_bytes()
@@ -347,8 +347,8 @@ def make_index(profile):
         raise ValueError('Template entry version differs from signed-off OTA header')
     entry.update(fileName=Path(profile['image']).name, fileSize=len(image),
                  url=profile['url'], sha512=hashlib.sha512(image).hexdigest())
-    write_private_index(profile, entry)
-    return {'file': profile['index_output'], 'image_sha256': profile['sha256'],
+    destination = write_private_index(profile, entry)
+    return {'file': str(destination), 'image_sha256': profile['sha256'],
             'image_size': len(image), 'manufacturer_code': header[4], 'image_type': header[5]}
 
 
@@ -359,6 +359,7 @@ def write_private_index(profile, entry):
     if destination.exists() and destination.read_text(encoding='utf8') != content:
         raise ValueError('Refusing to overwrite a different private index: ' + str(destination))
     destination.write_text(content, encoding='utf8')
+    return destination
 
 
 def network_lock_path(profile, *, required=False):

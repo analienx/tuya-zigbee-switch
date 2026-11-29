@@ -38,6 +38,9 @@ def validate_profile(profile, registry=None):
         raise IdentityError('AVATTO requires an exact board/build and unchanged role')
     if profile.get('require_pm') is not False or profile.get('auto_relay_off') is not False:
         raise IdentityError('AVATTO metering and automatic relay-OFF flags must be false')
+    if (profile.get('postflash_manufacturer', target['manufacturer']),
+            profile.get('postflash_model', target['model'])) != (target['manufacturer'], target['model']):
+        raise IdentityError('AVATTO preserves Basic manufacturer and model across OTA')
     if any(profile.get(key) for key in ('non_pm', 'force_test_transition', 'preserve_device_state',
                                         'post_ota_configure', 'operator_waive_preflash_pm',
                                         'concurrent_ota_ieees', 'parallel_role_transition')):
@@ -47,8 +50,8 @@ def validate_profile(profile, registry=None):
     if not re.fullmatch(r'0x[0-9a-f]{16}', profile['ieee']):
         raise IdentityError('AVATTO requires one full lowercase target IEEE')
     states = profile.get('avatto_relay_states', {})
-    if not isinstance(states, dict) or set(states) != set(map(str, target['relay_endpoints'])) or \
-            not all(state in ('ON', 'OFF') for state in states.values()):
+    if (not isinstance(states, dict) or set(states) != set(map(str, target['relay_endpoints']))
+            or not all(state in ('ON', 'OFF') for state in states.values())):
         raise IdentityError('AVATTO requires a pinned ON/OFF state for every relay endpoint')
     if profile['expect_relay'] != states[str(target['relay_endpoints'][0])]:
         raise IdentityError('AVATTO primary relay baseline differs from endpoint states')
@@ -276,17 +279,20 @@ def parse_query(message, ieee):
     if marker not in message:
         return None
     result = json.loads(message.split(marker, 1)[1])
-    return tuple(result[key] for key in ('manufacturerCode', 'imageType', 'fileVersion'))
+    query = tuple(result[key] for key in ('manufacturerCode', 'imageType', 'fileVersion'))
+    if not all(type(value) is int for value in query):
+        raise IdentityError('AVATTO OTA query has a malformed identity')
+    return query
 
 
 def postflash(profile):
     from bseed_z2m_device_state import Bridge
 
     class QueryBridge(Bridge):
-        def on_connect(self, client, *args):
-            if not args[2].is_failure:
+        def on_connect(self, client, user, flags, reason, properties):
+            if not reason.is_failure:
                 client.subscribe(self.base + '/bridge/logging', qos=1)
-            super().on_connect(client, *args)
+            super().on_connect(client, user, flags, reason, properties)
 
         def on_message(self, client, user, message):
             if message.topic == self.base + '/bridge/logging' and not message.retain and self.listening:

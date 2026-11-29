@@ -328,6 +328,7 @@ def main():
     args = arguments()
     campaign = None
     avatto = None
+    avatto_source_version = None
     if needs_canonical_campaign(args.mode, args.campaign_profile):
         if not args.campaign_profile:
             raise ValueError('Use the canonical campaign with a private profile for check/flash')
@@ -361,10 +362,11 @@ def main():
             raise ValueError('Runner TS0726 mode differs from canonical profile')
         if args.non_pm and getattr(args, 'ts0726', False):
             raise ValueError('Runner metering exceptions are mutually exclusive')
-        require_increasing(campaign)
+        policy = require_increasing(campaign)
         if 'avatto_variant' in campaign:
             from avatto_ota import validate_profile, verify_recovery, verify_served_index
             avatto = validate_profile(campaign)
+            avatto_source_version = policy['source_version']
             if (args.broker, Path(args.mqtt_config).resolve()) != (
                     campaign['broker'], Path(campaign['mqtt_config']).resolve()):
                 raise ValueError('AVATTO runner MQTT settings differ from the private profile')
@@ -459,7 +461,7 @@ def main():
     state = {'inventory': None, 'info': None, 'bridge': None, 'relay': None,
              'check': None, 'result': None, 'sent': False,
              'network_updates': {}, 'pm_baseline_stamp': None, 'pm_fresh': None,
-             'pm_request_started_ms': None}
+             'pm_request_started_ms': None, 'avatto_queries': set()}
     ready = threading.Event(); changed = threading.Event(); answered = threading.Event(); fresh_relay = threading.Event()
     log_path = work / ('ota_' + token + '.jsonl')
     def log(event, value):
@@ -530,6 +532,15 @@ def main():
             state['result'] = data; log('target_response', data); answered.set()
         elif topic == base + '/bridge/logging' and state['sent']:
             text = str(data.get('message', ''))
+            if avatto and args.mode == 'check' and not message.retain:
+                from avatto_ota import parse_query
+                try:
+                    query = parse_query(text, args.ieee)
+                except (ValueError, KeyError, TypeError):
+                    query = None
+                if query is not None:
+                    state['avatto_queries'].add(query)
+                    changed.set()
             if 'MQTT publish:' not in text and (args.device in text or 'ota' in text.lower()):
                 log('z2m_log', {'level': data.get('level'), 'message': text[:400]})
     client.on_connect = on_connect; client.on_message = on_message
@@ -569,7 +580,7 @@ def main():
         if avatto:
             from avatto_ota import live_snapshot
             avatto_observation = live_snapshot(campaign, avatto)
-            log('avatto_live_source_verified', {'ieee': args.ieee, 'role': avatto['role'],
+            log('avatto_live_source_verified', {'ieee': args.ieee, 'role': avatto_observation['role'],
                                                'relays': avatto_observation['relays']})
         # Read-only relay GET. Clear the freshness flag first: an earlier
         # non-retained message must not end the wait with no relay value. A
@@ -589,12 +600,11 @@ def main():
         # Owner rule (2026-11-21): an unanswered relay GET does not block the
         # update; the PM load proof and the automatic relay-OFF step stand on
         # their own. A relay that answers in the wrong state still refuses.
-        if avatto:
-            pass  # The raw observation above read every relay endpoint.
-        elif args.relay_get_key not in relay:
-            log('relay_get_unverified', {'key': args.relay_get_key, 'expected': args.expect_relay})
-        elif relay.get(args.relay_get_key) != args.expect_relay:
-            raise AssertionError('Relay state not verified by read-only GET')
+        if not avatto:
+            if args.relay_get_key not in relay:
+                log('relay_get_unverified', {'key': args.relay_get_key, 'expected': args.expect_relay})
+            elif relay.get(args.relay_get_key) != args.expect_relay:
+                raise AssertionError('Relay state not verified by read-only GET')
         if args.non_pm:
             from bseed_nonpm_relay_policy import BALCONY_LEGACY_POLICY, relay_policy_matches
             if args.preflash_relay_physical_mode == BALCONY_LEGACY_POLICY:
@@ -687,7 +697,14 @@ def main():
             record = {'device': args.device, 'ieee': args.ieee, 'sha256': args.sha256,
                       'timestamp': time.time(), 'transaction': token, 'response': result}
             if avatto:
-                record.update(avatto_observation=avatto_observation, index_url=args.index_url)
+                query = (args.manufacturer_code, args.image_type, avatto_source_version)
+                deadline = time.monotonic() + 6
+                while not state['avatto_queries'] and time.monotonic() < deadline:
+                    changed.wait(0.3); changed.clear()
+                if state['avatto_queries'] != {query}:
+                    raise AssertionError('No exact AVATTO source Query Next Image tuple from live check')
+                record.update(avatto_observation=avatto_observation, avatto_query=list(query),
+                              index_url=args.index_url)
             (work / 'LAST_CHECK.json').write_text(json.dumps(record, indent=2), encoding='utf-8')
             log('check_passed_no_flash', {'status': result['status'], 'data': result.get('data')})
             return
@@ -700,6 +717,7 @@ def main():
             raise AssertionError('Previous OTA check did not succeed')
         if avatto and (record.get('avatto_observation') != avatto_observation or
                        record.get('index_url') != args.index_url or
+                       record.get('avatto_query') != [args.manufacturer_code, args.image_type, avatto_source_version] or
                        (record['response'].get('data') or {}).get('source') != args.url):
             raise AssertionError('AVATTO source state or single-entry index changed since check')
         if old.get('phase') == 'source_unchanged_reconciled':

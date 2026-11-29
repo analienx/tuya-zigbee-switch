@@ -51,8 +51,6 @@ def validate_registry(registry):
     outside_types = {board.get(key) for board in db.values() if isinstance(board, dict)
                      for key in ('firmware_image_type', 'stock_image_type')}
     outside_types.update(line['image_type'] for line in read_json(OTA_DIR / 'bseed_identity.json')['lines'])
-    for path in OTA_DIR.glob('index*.json'):
-        outside_types.update(entry['imageType'] for entry in read_json(path) if 'imageType' in entry)
     if registry['manufacturer_code'] != 4417:
         raise IdentityError('AVATTO candidates require the Telink manufacturer code')
     expected = {(key, role) for key in registry['boards'] for role in ('Router', 'EndDevice')}
@@ -60,6 +58,7 @@ def validate_registry(registry):
     if expected != actual or len(expected) != 4 or len(registry['variants']) != 4:
         raise IdentityError('Expected exactly two AVATTO boards with two roles each')
     used_types, used_builds = set(), set()
+    allowed_index_entries = {}
     for name, variant in registry['variants'].items():
         target = candidate(name, registry)
         board = db[target['board']]
@@ -91,8 +90,31 @@ def validate_registry(registry):
                 if (target['role'] == 'Router') != bool(wrapper) or (
                         wrapper and not re.fullmatch(r'[0-9a-f]{128}', wrapper)):
                     raise IdentityError(f'{name}: invalid legacy seal')
+                allowed_index_entries[image_type, version['version']] = (
+                    seal['native_sha512'], target['manufacturer'], target['model'])
             previous = version['version']
             used_builds.add(build)
+    for path in OTA_DIR.glob('index*.json'):
+        for entry in read_json(path):
+            if entry.get('imageType') not in used_types:
+                continue
+            sealed = allowed_index_entries.get((entry['imageType'], entry.get('fileVersion')))
+            names = entry.get('manufacturerName') or []
+            if (sealed is None or entry.get('manufacturerCode') != registry['manufacturer_code']
+                    or len(names) != 1 or (entry.get('sha512'), names[0], entry.get('modelId')) != sealed):
+                raise IdentityError(f'{path.name}: colliding or unsealed AVATTO index identity')
+
+
+def validate_seal_history(registry, previous):
+    for name, old in previous.get('variants', {}).items():
+        old_seals = [version for version in old['versions'] if 'seal' in version]
+        if not old_seals:
+            continue
+        current = registry.get('variants', {}).get(name, {})
+        if (current.get('image_type'), current.get('role'), current.get('board')) != (
+                old['image_type'], old['role'], old['board']) or any(
+                version not in current.get('versions', []) for version in old_seals):
+            raise IdentityError(f'{name}: sealed AVATTO identity cannot be removed or changed')
 
 
 def digest(data, algorithm='sha256'):
@@ -256,6 +278,10 @@ def main():
     registry = load_registry()
     validate_registry(registry)
     if args.command == 'matrix':
+        registry_path = REGISTRY.relative_to(ROOT).as_posix()
+        for ref in {os.environ.get('EXPECTED_BASE'), 'HEAD^'} - {None, ''}:
+            if git('ls-tree', ref, '--', registry_path):
+                validate_seal_history(registry, json.loads(git('show', f'{ref}:{registry_path}')))
         print(json.dumps({'variant': list(registry['variants'])}))
     elif args.command == 'build':
         for name in ([args.variant] if args.variant else registry['variants']):

@@ -12,6 +12,11 @@ on:
       - 'zigbee2mqtt/**'
       - '.github/workflows/avatto-matrix.yml'
   workflow_dispatch:
+    inputs:
+      legacy_wrapper_recipient:
+        description: Age public recipient for sealed legacy Router wrappers
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -28,9 +33,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
       - run: sudo apt-get update && sudo apt-get install -y python3-yaml
       - name: Check registry and select variants
         id: registry
+        env:
+          EXPECTED_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
@@ -92,3 +100,26 @@ jobs:
           path: |
             RELEASE_SET.json
             SEAL_PROPOSAL.json
+      - name: Package sealed legacy Router wrappers for the private operator
+        if: github.event_name == 'workflow_dispatch' && inputs.legacy_wrapper_recipient != ''
+        env:
+          LEGACY_WRAPPER_RECIPIENT: ${{ inputs.legacy_wrapper_recipient }}
+        run: |
+          set -euo pipefail
+          [[ "$LEGACY_WRAPPER_RECIPIENT" =~ ^age1[0-9a-z]+$ ]]
+          sudo apt-get install -y age
+          scratch="$(mktemp -d "$RUNNER_TEMP/avatto-migration.XXXXXX")"
+          trap 'rm -f "$scratch/legacy.ota"' EXIT
+          mkdir -p build/avatto-private
+          for variant in 1g-router 2g-router; do
+            native="build/avatto-evidence/avatto-$variant-$EXPECTED_HEAD/forward.ota"
+            python3 helper_scripts/avatto_release.py wrap "$variant" "$native" "$scratch/legacy.ota"
+            age --recipient "$LEGACY_WRAPPER_RECIPIENT" --output "build/avatto-private/$variant.ota.age" "$scratch/legacy.ota"
+            rm -f "$scratch/legacy.ota"
+          done
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && inputs.legacy_wrapper_recipient != ''
+        with:
+          name: avatto-legacy-encrypted-${{ env.EXPECTED_HEAD }}
+          path: build/avatto-private/*.age
+          if-no-files-found: error
