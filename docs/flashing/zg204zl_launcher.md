@@ -94,35 +94,57 @@ attempting recovery. Logs and flash reads remain private under
 `~/.telink-swire/zg204zl-runs/`.
 
 
-## Interrupted native application write (fresh-clock recovery)
+## Native Windows launcher and interrupted write recovery
 
-For an existing failed application-only operation, keep the same sensor and
-qualified supply connected. Use the saved firmware and preflight identity,
-not a new image or a newly created operation:
+From the repository checkout, use:
 
-- `python helper_scripts/flash_zg204zl.py COM3 --verify-only --fresh-clock`:
-  inspect a previously completed write, including one completed using the
-  direct programmer. It never erases or programs flash and does not activate
-  or restart the CPU. It requires a fresh halted-CPU check, the recorded
-  factory identity, inactive alternate headers and an exact 128 KiB
-  application+tail match. The original incident is retained.
-- `python helper_scripts/flash_zg204zl.py COM3 --recover-write`:
-  explicitly request one recovery rewrite of the saved pinned application.
-  Requires the same identity, inactive alternate headers, confirmed HALT and
-  two matching 4 KiB inspection reads before programming. Verifies the entire
-  application region plus tail and rechecks identity after reading. Never
-  automatically retries a failed write.
+```bat
+helper_scripts\flash-zg204zl-native.cmd COM3
+```
 
-Both requalify the divider without CPU activation. The pinned pvvx programmer
-has an integer-MHz CLI, which cannot express divider 53 at 921600 baud. An
-exact-clock child callback checks the unchanged source hash, divider and CPU
-control registers before permitting the command; no fallback speed is allowed.
-If the CPU is no longer stopped or the link is unreliable, stop and use the
-separately documented read/HALT procedure to re-establish access.
+The native shortcut selects the pinned v0156 application, skips the full backup
+and verifies the entire 128 KiB application plus erased tail. A local
+`ZG204ZL_MQTT_CONFIG` environment variable is optional for post-boot Zigbee2MQTT
+refresh and is never used in verification or rewrite recovery modes.
+The normal native flow qualifies the actual clock on HALT, then freshly
+qualifies it before programming and before verification. The factory identity
+is rechecked at phase boundaries. It stops if any identity, halt, layout or
+comparison check fails.
 
-Original preflight and failed write logs are retained. Each recovery attempt
-has its own subdirectory, previous-summary snapshot and read/programmer logs.
-The durable state changes to VERIFIED only after a full application comparison.
-No full-flash baseline is claimed for app-only recovery. A successful byte
-comparison does not prove the device boots or has retained network state.
-Neither recovery command refreshes Z2M, resets the CPU or opens joining.
+If a write is interrupted or a direct write was already completed, do not
+delete the durable stop or start a new flash operation. Keep the same
+physically qualified target connected. Use one of the following:
+
+```bat
+helper_scripts\flash-zg204zl-native.cmd COM3 --verify-only
+helper_scripts\flash-zg204zl-native.cmd COM3 --verify-only --reacquire
+helper_scripts\flash-zg204zl-native.cmd COM3 --recover-write --reacquire
+```
+
+The first command discovers a fresh clock on the already halted CPU and
+verifies the saved application; it never writes. The second explicitly
+authorizes the existing bounded SWire activation/HALT procedure (default
+300-second connection window) if the link was lost. Neither command writes
+flash or starts the CPU. The third is an explicit recovery rewrite, not an
+automatic retry: it requires the saved image hash, same factory identity,
+inactive alternate headers, halted CPU and two matching 4 KiB inspection
+reads before programming. It qualifies again and verifies after writing.
+No full-chip erase or automatic destructive retry is permitted. The
+`--fresh-clock` option is retained for compatibility with prior native
+verification commands. `--reacquire` is opt-in; a verification without that
+option never requests activation or reset.
+
+The exact divider is not constrained by the upstream integer-MHz CLI:
+divider 53 at 921600 baud corresponds to 24.4224 MHz. The hash-pinned pvvx
+child checks the qualified divider and CPU halt before executing its
+operation, without silently falling back to a different clock. Application
+verification is successful only after a complete exact comparison. Each
+recovery attempt retains separate read/programmer logs and the previous
+summary. The original preflight and failed write logs remain intact.
+
+The earlier full-backup procedure remains available via
+`flash-zg204zl.cmd`. App-only verification does not establish whole-flash
+preservation. A byte match does not prove boot, pairing or battery-powered
+operation. Disconnect the programmer before controlled power-cycle and verify
+actual Zigbee behavior. The explicit recovery modes do not refresh Z2M or
+open joining.
