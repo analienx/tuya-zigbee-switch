@@ -20,7 +20,7 @@ class BootFailure(RuntimeError):
     pass
 
 
-def trace_boot(image, symbols, slot, persisted=None):
+def trace_boot(image, symbols, slot, persisted=None, *, install_probe=None):
     import tc32emu as emu
 
     flash = emu.Flash()
@@ -54,6 +54,8 @@ def trace_boot(image, symbols, slot, persisted=None):
     for name in sorted(required):
         machine.hooks[symbols[name]] = lambda _, name=name: seen.add(name)
     machine.hooks[symbols['app_task']] = app_task
+    if install_probe is not None:
+        install_probe(machine, symbols)
 
     try:
         reason = machine.run(CYCLE_LIMIT)

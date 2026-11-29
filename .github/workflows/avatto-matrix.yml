@@ -1,0 +1,94 @@
+name: AVATTO role matrix
+
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'helper_scripts/**'
+      - 'Makefile'
+      - 'device_db.yaml'
+      - 'NVM_MIGRATIONS_VERSION'
+      - 'zigbee2mqtt/**'
+      - '.github/workflows/avatto-matrix.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  variants:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.registry.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+      - run: sudo apt-get update && sudo apt-get install -y python3-yaml
+      - name: Check registry and select variants
+        id: registry
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          matrix="$(python3 helper_scripts/avatto_release.py matrix)"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: variants
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.variants.outputs.matrix) }}
+    env:
+      AVATTO_VARIANT: ${{ matrix.variant }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+      - name: Install pinned SDK, toolchain and TC32 model
+        env:
+          TC32_EMULATOR_REV: 2e1bcaed762e3124b024047db981172d2b0395ba
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          sudo apt-get update
+          sudo apt-get install -y make python3-yaml python3-click curl wget unzip bzip2
+          make -C src/telink -f tools.mk sdk toolchain
+          git clone --quiet https://github.com/goyamamoto/tc32-devtools.git "$RUNNER_TEMP/tc32"
+          git -C "$RUNNER_TEMP/tc32" checkout --quiet --detach "$TC32_EMULATOR_REV"
+          echo "PYTHONPATH=$RUNNER_TEMP/tc32/emulator" >> "$GITHUB_ENV"
+          echo "TC32EMU_FLASH_SIZE=0x80000" >> "$GITHUB_ENV"
+      - name: Build and verify native firmware
+        run: make avatto/matrix
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: avatto-${{ matrix.variant }}-${{ env.EXPECTED_HEAD }}
+          path: build/avatto/${{ matrix.variant }}/
+
+  summary:
+    needs: [variants, build]
+    if: always() && needs.variants.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+      - run: sudo apt-get update && sudo apt-get install -y python3-yaml
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: avatto-*-${{ env.EXPECTED_HEAD }}
+          path: build/avatto-evidence
+      - name: Verify all four reports and propose seal hashes
+        run: python3 helper_scripts/avatto_release.py summary build/avatto-evidence
+      - uses: actions/upload-artifact@v4
+        with:
+          name: avatto-release-set-${{ env.EXPECTED_HEAD }}
+          path: |
+            RELEASE_SET.json
+            SEAL_PROPOSAL.json
