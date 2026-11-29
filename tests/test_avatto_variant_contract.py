@@ -156,6 +156,38 @@ def test_registry_rejects_collision_and_nonmonotonic_version(router_campaign):
         release.validate_seal_history(relabel, registry)
 
 
+def test_operator_reference_only_admission_matches_released_initial_router(
+        router_campaign, monkeypatch, tmp_path):
+    registry, profile = router_campaign
+    target = release.candidate('1g-router', registry)
+    legacy = image({**target, 'type': target['legacy_type'], 'version': release.LEGACY_VERSION,
+                    'build': release.LEGACY_BUILD})
+    reference = tmp_path / 'romasku-router.zigbee'
+    reference.write_bytes(legacy)
+    entry = {'url': f"https://example.test/{target['board']}/tlc_switch-{release.LEGACY_BUILD}.zigbee",
+             'manufacturerName': [target['manufacturer']], 'fileSize': len(legacy),
+             'sha512': release.digest(legacy, 'sha512')}
+    monkeypatch.setattr(avatto_ota, 'read_json', lambda _: [entry])
+    receipt = tmp_path / 'recovery.json'
+    profile['avatto_recovery'] = str(receipt)
+    evidence = {'method': 'operator-authorized-romasku-reference', 'ieee': profile['ieee'],
+                'board': target['board'], 'role': target['role'], 'candidate_sha256': profile['sha256'],
+                'load_safe_verified': True, 'without_unit_backup': True,
+                'operator_authority': 'Use the exact Romasku reference without unit readback',
+                'romasku_reference': str(reference)}
+    release.write_json(receipt, evidence)
+    avatto_ota.verify_recovery(profile, target)
+    with pytest.raises(IdentityError, match='restricted'):
+        avatto_ota.verify_recovery(profile, {**target, 'name': '2g-router'})
+    release.write_json(receipt, {**evidence, 'without_unit_backup': False})
+    with pytest.raises(IdentityError, match='explicit operator authority'):
+        avatto_ota.verify_recovery(profile, target)
+    release.write_json(receipt, evidence)
+    reference.write_bytes(legacy[:-1] + bytes([legacy[-1] ^ 1]))
+    with pytest.raises(IdentityError, match='released board image'):
+        avatto_ota.verify_recovery(profile, target)
+
+
 def test_raw_basic_requires_fresh_target_response_and_reports_exact_query():
     device = {'ieee_address': '0x0000000000000001', 'network_address': 1234}
     manuf = b'4rbqgcuv'

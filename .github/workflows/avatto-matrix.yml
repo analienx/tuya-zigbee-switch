@@ -1,6 +1,8 @@
 name: AVATTO role matrix
 
 on:
+  push:
+    branches: ['ops/avatto-wrapper-*']
   pull_request:
     paths:
       - 'src/**'
@@ -101,24 +103,29 @@ jobs:
             RELEASE_SET.json
             SEAL_PROPOSAL.json
       - name: Package sealed legacy Router wrappers for the private operator
-        if: github.event_name == 'workflow_dispatch' && inputs.legacy_wrapper_recipient != ''
+        if: (github.event_name == 'workflow_dispatch' && inputs.legacy_wrapper_recipient != '') || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/ops/avatto-wrapper-'))
         env:
           LEGACY_WRAPPER_RECIPIENT: ${{ inputs.legacy_wrapper_recipient }}
         run: |
           set -euo pipefail
+          variants=(1g-router 2g-router)
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            read -r LEGACY_WRAPPER_RECIPIENT < .github/avatto-wrapper-recipient
+            variants=(1g-router)
+          fi
           [[ "$LEGACY_WRAPPER_RECIPIENT" =~ ^age1[0-9a-z]+$ ]]
           sudo apt-get install -y age
           scratch="$(mktemp -d "$RUNNER_TEMP/avatto-migration.XXXXXX")"
           trap 'rm -f "$scratch/legacy.ota"' EXIT
           mkdir -p build/avatto-private
-          for variant in 1g-router 2g-router; do
+          for variant in "${variants[@]}"; do
             native="build/avatto-evidence/avatto-$variant-$EXPECTED_HEAD/forward.ota"
             python3 helper_scripts/avatto_release.py wrap "$variant" "$native" "$scratch/legacy.ota"
             age --recipient "$LEGACY_WRAPPER_RECIPIENT" --output "build/avatto-private/$variant.ota.age" "$scratch/legacy.ota"
             rm -f "$scratch/legacy.ota"
           done
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'workflow_dispatch' && inputs.legacy_wrapper_recipient != ''
+        if: (github.event_name == 'workflow_dispatch' && inputs.legacy_wrapper_recipient != '') || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/ops/avatto-wrapper-'))
         with:
           name: avatto-legacy-encrypted-${{ env.EXPECTED_HEAD }}
           path: build/avatto-private/*.age
