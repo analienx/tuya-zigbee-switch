@@ -682,6 +682,10 @@ def main():
                              'voltage_v': relay.get('voltage'), 'image_sha256': args.sha256, 'mode': args.mode})
         if args.mode == 'preflight': return
         if args.mode == 'check':
+            query_log = None
+            if avatto and 'avatto_query_log' in campaign:
+                from avatto_ota import QueryLog
+                query_log = QueryLog(campaign['avatto_query_log'])
             payload = {'id': args.ieee, 'url': args.index_url, 'transaction': token}
             state['sent'] = True
             client.publish(req, json.dumps(payload), qos=1).wait_for_publish(5)
@@ -699,10 +703,14 @@ def main():
                       'timestamp': time.time(), 'transaction': token, 'response': result}
             if avatto:
                 query = (args.manufacturer_code, args.image_type, avatto_source_version)
-                deadline = time.monotonic() + 6
-                while not state['avatto_queries'] and time.monotonic() < deadline:
-                    changed.wait(0.3); changed.clear()
-                if state['avatto_queries'] != {query}:
+                if query_log is None:
+                    deadline = time.monotonic() + 6
+                    while not state['avatto_queries'] and time.monotonic() < deadline:
+                        changed.wait(0.3); changed.clear()
+                    queries = state['avatto_queries']
+                else:
+                    queries = query_log.queries(args.ieee)
+                if queries != {query}:
                     raise AssertionError('No exact AVATTO source Query Next Image tuple from live check')
                 record.update(avatto_observation=avatto_observation, avatto_query=list(query),
                               index_url=args.index_url)
