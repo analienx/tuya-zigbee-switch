@@ -49,23 +49,24 @@ from the sensor's UART pins.
 
 ## Finish and recover
 
-Keep the same sensor powered and connected through verification. When the
-command reports success, disconnect the programmer, then fully power-cycle the
-sensor. For a sensor that was already paired, refresh its Zigbee2MQTT identity
-before setting up bindings:
+To have the flash command also refresh Zigbee2MQTT, pass the private broker
+configuration to the same command:
 
 ~~~bat
-py -3.12 helper_scripts\flash_zg204zl.py COM3 --refresh-z2m --mqtt-config "C:\path\to\private-mqtt.yaml"
+py -3.12 helper_scripts\flash_zg204zl.py COM3 --version v0156 --skip-backup --mqtt-config "C:\path\to\private-mqtt.yaml"
 ~~~
 
-Briefly tap the sensor button just before running the command to open its
-30-second setup window. Use the same COM port argument as the verified flash.
-The command uses the port label to find that receipt and its factory IEEE. It
-talks to Zigbee2MQTT via MQTT and leaves the programmer disconnected.
+Keep the sensor powered and connected through wired verification. At the
+post-boot prompt, disconnect the programmer, power-cycle the sensor, and
+briefly tap its button to open the 30-second setup window. The running command
+finds the flashed IEEE in Zigbee2MQTT and waits up to three minutes for a live
+firmware reply. A sensor new to the network needs to join in a pairing window.
+The automatic stage reads the live identity and refreshes the interview if
+needed. It checks the v0156 model, Level and Time binding clusters, and all
+native Exposes.
 
-Install `paho-mqtt>=2` and `PyYAML` for this step. Keep the following connection
-file outside the repository. Set `base_topic` to your Zigbee2MQTT MQTT base
-topic and use your broker's credentials:
+Install `paho-mqtt>=2` and `PyYAML` for this step. Use the private site JSON
+profile with `mqtt_config` and `broker` fields or a private broker YAML:
 
 ~~~yaml
 mqtt:
@@ -75,10 +76,10 @@ mqtt:
   password: YOUR_MQTT_PASSWORD
 ~~~
 
-The tool reads the live Basic attributes, refreshes the exact device's
-interview when needed, and checks the v0156 model, Level and Time binding
-clusters, and native Exposes. If the sensor is asleep, tap and retry this
-step. Continue with the [native lighting setup](../../firmware/zg204zl_native/README.md#configure-native-lighting).
+If the flash is verified but metadata is pending, open the sensor's setup
+window again and use `COM3 --refresh-z2m --mqtt-config PATH` with the launcher.
+Exit code 3 indicates that only the Zigbee2MQTT step is pending. After success,
+continue with [native lighting setup](../../firmware/zg204zl_native/README.md#configure-native-lighting).
 
 If the post-write read fails, keep the same sensor powered and use:
 

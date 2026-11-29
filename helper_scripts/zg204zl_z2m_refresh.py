@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 MODEL = 'ZG-204ZL-z'
 BUILD = '3001-0156'
+POST_BOOT_WAIT_SECONDS = 180
 BASIC_IDENTITY = {4: 'Sonoff', 5: MODEL, 0x4000: BUILD}
 NATIVE_EXPOSES = {'native_lighting', 'native_diagnostics', 'illuminance_threshold', 'remote_on_off'}
 OUTPUTS = {'genOnOff', 'genLevelCtrl', 'genTime', 'genOta'}
@@ -21,13 +22,13 @@ def ieee_from_factory(data):
     return '0x' + (data[:6][::-1] + data[6:][::-1]).hex()
 
 
-def basic_request(ieee, network_address):
+def basic_request(ieee, network_address, timeout_ms=18000):
     return {'action': 'raw', 'params': {
         'ieee_address': ieee, 'network_address': network_address, 'dst_endpoint': 1,
         'profile_id': 0x0104, 'cluster_key': 'genBasic',
         'zcl': {'frame_type': 0, 'direction': 0, 'command_key': 'read',
                 'payload': [{'attrId': attr} for attr in BASIC_IDENTITY]},
-        'disable_response': False, 'timeout': 18000,
+        'disable_response': False, 'timeout': timeout_ms,
     }}
 
 
@@ -90,19 +91,40 @@ def verify_converter(device):
         raise RuntimeError('Identity refreshed. Load zg204zl_native.mjs to expose the native lighting controls.')
 
 
+def read_broker_profile(config_path):
+    import yaml
+
+    def load(path):
+        try:
+            data = yaml.safe_load(path.read_text(encoding='utf-8'))
+        except yaml.YAMLError:
+            raise ValueError('Invalid private MQTT configuration.') from None
+        if not isinstance(data, dict):
+            raise ValueError('Use a private MQTT configuration or site profile.')
+        return data
+
+    path = Path(config_path).expanduser().resolve()
+    data = load(path)
+    host_override = None
+    if 'mqtt_config' in data and 'broker' in data:
+        host_override = data['broker']
+        if not isinstance(host_override, str) or not host_override or any(c in host_override for c in '/@?#'):
+            raise ValueError('The site broker must be an MQTT hostname or IP address.')
+        referenced = Path(data['mqtt_config']).expanduser()
+        data = load(path.parent / referenced)
+    config = data.get('mqtt')
+    if not isinstance(config, dict) or not isinstance(config.get('server'), str):
+        raise ValueError('The private MQTT configuration needs a broker URL in mqtt.server.')
+    return config, host_override
+
+
 class Bridge:
     """Collect only bridge identity and transaction-matched responses."""
 
     def __init__(self, config_path):
         import paho.mqtt.client as mqtt
-        import yaml
 
-        try:
-            config = yaml.safe_load(Path(config_path).read_text(encoding='utf-8'))['mqtt']
-        except (TypeError, KeyError, yaml.YAMLError):
-            raise ValueError('Use private MQTT YAML with a top-level mqtt section.') from None
-        if not isinstance(config, dict) or not isinstance(config.get('server'), str):
-            raise ValueError('The private MQTT configuration needs a broker URL in mqtt.server.')
+        config, host_override = read_broker_profile(config_path)
         self.base = config.get('base_topic', 'zigbee2mqtt')
         if not isinstance(self.base, str) or not self.base or any(c in self.base for c in '+#\0'):
             raise ValueError('Use an exact MQTT base topic.')
@@ -110,7 +132,7 @@ class Bridge:
         if (url.scheme not in ('mqtt', 'mqtts') or not url.hostname or url.username is not None
                 or url.path not in ('', '/') or url.query or url.fragment):
             raise ValueError('Use an mqtt:// or mqtts:// broker URL without credentials in the URL.')
-        self.host = url.hostname
+        self.host = host_override or url.hostname
         self.port = url.port or (8883 if url.scheme == 'mqtts' else 1883)
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, reconnect_on_failure=False)
         if config.get('user') is not None:
@@ -203,13 +225,41 @@ class Bridge:
             self.next_message(deadline)
 
 
-def refresh(config_path, ieee, report=print):
+def wait_for_boot(bridge, ieee, report, seconds):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        matches = [d for d in bridge.inventory if isinstance(d, dict) and d.get('ieee_address') == ieee]
+        if not matches or (len(matches) == 1 and matches[0].get('type') == 'Unknown'):
+            bridge.next_message(deadline)
+            continue
+        target = select_target(bridge.inventory, ieee)
+        remaining = deadline - time.monotonic()
+        if remaining < 2:
+            break
+        address = target['network_address']
+        try:
+            reply = bridge.request('action', basic_request(ieee, address, timeout_ms=6000),
+                                   min(9, remaining))
+        except TimeoutError:
+            continue
+        if reply.get('status') == 'error' and 'timeout' in str(reply.get('error', '')).lower():
+            continue
+        verify_live_identity(reply, address)
+        report('The sensor is awake and reports the verified firmware.')
+        return
+    raise TimeoutError('The flashed sensor did not answer during the post-boot window.')
+
+
+def refresh(config_path, ieee, report=print, *, wait_seconds=0):
     with Bridge(config_path) as bridge:
         bridge.start()
-        target = select_target(bridge.inventory, ieee)
-        address = target['network_address']
-        report('Reading the live model and firmware build from the flashed sensor...')
-        verify_live_identity(bridge.request('action', basic_request(ieee, address), 25), address)
+        if wait_seconds:
+            wait_for_boot(bridge, ieee, report, wait_seconds)
+        else:
+            target = select_target(bridge.inventory, ieee)
+            address = target['network_address']
+            report('Reading the live model and firmware build from the flashed sensor...')
+            verify_live_identity(bridge.request('action', basic_request(ieee, address), 25), address)
         target = select_target(bridge.inventory, ieee)
         if not native_identity_current(target):
             report("Refreshing this sensor's Zigbee2MQTT interview...")

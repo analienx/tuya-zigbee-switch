@@ -153,3 +153,64 @@ def test_requires_native_converter_even_when_interview_is_current():
     target['definition']['source'] = 'native'
     with pytest.raises(RuntimeError, match='Load zg204zl_native'):
         z2m.verify_converter(target)
+
+
+def test_loads_existing_private_site_profile(tmp_path):
+    mqtt_file = tmp_path / 'mqtt.yaml'
+    mqtt_file.write_text('mqtt:\n  server: mqtt://internal-broker:1883\n  base_topic: zigbee2mqtt\n')
+    site = tmp_path / 'site.json'
+    site.write_text(json.dumps({'mqtt_config': 'mqtt.yaml', 'broker': 'reader.example.test'}))
+    config, host = z2m.read_broker_profile(site)
+    assert config['base_topic'] == 'zigbee2mqtt'
+    assert host == 'reader.example.test'
+    assert z2m.read_broker_profile(mqtt_file)[1] is None
+
+
+def test_waits_for_join_and_retries_reads_without_interviewing_a_different_sensor():
+    events = []
+    foreign = {**descriptor(True), 'ieee_address': '0xa4c1380000000009'}
+
+    class FakeBridge:
+        inventory = [foreign]
+
+        def next_message(self, deadline):
+            events.append('wait')
+            self.inventory = [foreign, descriptor(False)]
+
+        def request(self, path, payload, timeout):
+            assert path == 'action'
+            assert payload['params']['ieee_address'] == IEEE
+            events.append('read')
+            if events.count('read') == 1:
+                return {'status': 'error', 'error': 'Timeout after 6000ms'}
+            return basic_reply()
+
+    z2m.wait_for_boot(FakeBridge(), IEEE, lambda _: None, 20)
+    assert events == ['wait', 'read', 'read']
+
+
+@pytest.mark.parametrize('refresh_succeeds', [True, False])
+def test_cli_refreshes_automatically_after_the_same_verified_flash_run(monkeypatch, tmp_path, refresh_succeeds):
+    profile = tmp_path / 'site.json'
+    run_folder = tmp_path / 'flash'
+    calls = []
+
+    def flash(*args, **kwargs):
+        assert kwargs == {'skip_backup': True, 'auto_refresh': True}
+        calls.append('verify flash')
+        return run_folder
+
+    def refresh(port, config, **kwargs):
+        assert port == 'COM3' and config == profile
+        assert kwargs == {'wait_seconds': z2m.POST_BOOT_WAIT_SECONDS, 'expected_folder': run_folder}
+        calls.append('refresh')
+        if not refresh_succeeds:
+            raise TimeoutError('sensor asleep')
+
+    monkeypatch.setattr(z2m, 'Bridge', lambda config: calls.append('profile'))
+    monkeypatch.setattr(launcher, 'run', flash)
+    monkeypatch.setattr(launcher, 'refresh_zigbee2mqtt', refresh)
+    monkeypatch.setattr(sys, 'argv', ['flash_zg204zl.py', 'COM3', '--version', 'v0156',
+                                    '--skip-backup', '--mqtt-config', str(profile)])
+    assert launcher.main() == (0 if refresh_succeeds else 3)
+    assert calls == ['profile', 'verify flash', 'refresh']

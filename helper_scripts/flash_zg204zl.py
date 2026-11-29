@@ -405,7 +405,7 @@ def verify_only(port):
             report('Evidence: ' + str(folder))
 
 
-def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False):
+def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False, auto_refresh=False):
     from serial.tools import list_ports
     if skip_backup and version != NATIVE_VERSION:
         raise RuntimeError(f'--skip-backup requires --version {NATIVE_VERSION}.')
@@ -493,8 +493,9 @@ def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False):
             save('VERIFIED')
             report('SUCCESS: application and erased tail verified. CPU is still stopped.' if skip_backup else
                    'SUCCESS: firmware and preserved data verified. CPU is still stopped.')
-            report('Power-cycle the sensor to boot; then check pairing and motion in Zigbee2MQTT.')
-            if version == NATIVE_VERSION:
+            if not auto_refresh:
+                report('Power-cycle the sensor to boot; then check pairing and motion in Zigbee2MQTT.')
+            if version == NATIVE_VERSION and not auto_refresh:
                 report('After boot, run --refresh-z2m to update the Zigbee2MQTT identity and binding endpoints.')
         except BaseException as error:
             state['failedPhase'] = state['phase']
@@ -508,10 +509,11 @@ def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False):
             raise
         finally:
             report('Receipt and logs: ' + str(folder))
+    return folder
 
 
 
-def refresh_zigbee2mqtt(port, mqtt_config):
+def refresh_zigbee2mqtt(port, mqtt_config, *, wait_seconds=0, expected_folder=None):
     """Use the latest verified write and factory identity for the post-boot step."""
     from zg204zl_z2m_refresh import ieee_from_factory, refresh
 
@@ -523,6 +525,8 @@ def refresh_zigbee2mqtt(port, mqtt_config):
                 'ZG-204ZL', port, 'VERIFIED', NATIVE_VERSION, firmware_profiles()[NATIVE_VERSION].sha256, True):
             raise RuntimeError('An exact verified v0156 flash receipt is required.')
         folder = swire.private_output(state['folder'])
+        if expected_folder is not None and folder != expected_folder:
+            raise RuntimeError('The latest receipt is for a different flash operation.')
         if swire.read_json(folder / 'summary.json') != state:
             raise RuntimeError('Flash receipts disagree. Inspect before refreshing.')
         if state.get('verificationScope') == 'application':
@@ -538,7 +542,7 @@ def refresh_zigbee2mqtt(port, mqtt_config):
             factory = before[IDENTITY_ADDRESS:IDENTITY_ADDRESS + 8]
         ieee = ieee_from_factory(factory)
     print(f'Zigbee2MQTT target from verified flash receipt: {ieee}', flush=True)
-    refresh(mqtt_config, ieee, report=lambda message: print(message, flush=True))
+    refresh(mqtt_config, ieee, report=lambda message: print(message, flush=True), wait_seconds=wait_seconds)
 
 
 def main():
@@ -556,7 +560,7 @@ def main():
                       help='v0156 only: inspect 104 bytes of layout and identity, flash, then verify the application')
     mode.add_argument('--refresh-z2m', action='store_true',
                       help='after power-cycle, verify the last v0156 device and refresh its Zigbee2MQTT interview')
-    parser.add_argument('--mqtt-config', type=Path, help='private broker YAML for --refresh-z2m')
+    parser.add_argument('--mqtt-config', type=Path, help='private broker YAML or site JSON. For v0156, refresh automatically after flashing.')
     args = parser.parse_args()
     if not 1 <= args.seconds <= 900 or not re.fullmatch(r'COM\d+', args.port, re.I):
         parser.error('use a COM port and --seconds 1..900')
@@ -569,9 +573,13 @@ def main():
     if args.refresh_z2m:
         if args.mqtt_config is None or args.version is not None or args.image is not None:
             parser.error('--refresh-z2m requires --mqtt-config and uses the saved v0156 flash receipt.')
-    elif args.mqtt_config is not None:
-        parser.error('--mqtt-config is used with --refresh-z2m.')
+    elif args.mqtt_config is not None and (args.verify_only or args.write_saved or args.version != NATIVE_VERSION):
+        parser.error('--mqtt-config requires --version v0156 for a flash or --refresh-z2m for recovery.')
     try:
+        if args.mqtt_config is not None:
+            from zg204zl_z2m_refresh import Bridge, POST_BOOT_WAIT_SECONDS
+            Bridge(args.mqtt_config)  # Check private profile and dependencies before programming.
+
         if args.refresh_z2m:
             refresh_zigbee2mqtt(args.port.upper(), args.mqtt_config)
         elif args.write_saved:
@@ -579,8 +587,18 @@ def main():
         elif args.verify_only:
             verify_only(args.port.upper())
         else:
-            run(args.port.upper(), args.seconds, args.version or 'v0140', args.image,
-                skip_backup=args.skip_backup)
+            folder = run(args.port.upper(), args.seconds, args.version or 'v0140', args.image,
+                skip_backup=args.skip_backup, auto_refresh=args.mqtt_config is not None)
+            if args.mqtt_config is not None:
+                print('Flash verified. Disconnect the programmer, power-cycle the sensor, and briefly tap its button.',
+                      flush=True)
+                print(f'Waiting up to {POST_BOOT_WAIT_SECONDS} seconds for automatic Zigbee2MQTT refresh.', flush=True)
+                try:
+                    refresh_zigbee2mqtt(args.port.upper(), args.mqtt_config,
+                                        wait_seconds=POST_BOOT_WAIT_SECONDS, expected_folder=folder)
+                except (ValueError, RuntimeError, OSError) as error:
+                    print(f'Flash verified. Zigbee2MQTT refresh pending: {error}', file=sys.stderr, flush=True)
+                    return 3
         return 0
     except KeyboardInterrupt:
         print('\nCancelled. Read the saved summary before another write.', file=sys.stderr)
