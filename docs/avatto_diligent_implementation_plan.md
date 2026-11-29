@@ -1,6 +1,40 @@
 # Diligent implementation handoff — AVATTO ZWSM16-1/2 (#169)
 
-Status: PLAN ONLY. Owner: analienx/tuya-zigbee-switch. Branch: feat/169-avatto-hardened-firmware. Task/control ledger: #169. Baseline at branch creation: a6baea605204792ffd3bf3cbdc3ca50731d2e7f5 (verify actual ancestry before changes). No device mutation or release publication is authorized by this plan. Do not close #169 on a green build.
+Implementation and candidate evidence are tracked in [Draft PR #171](https://github.com/analienx/tuya-zigbee-switch/pull/171). [Issue #169](https://github.com/analienx/tuya-zigbee-switch/issues/169) remains open through hardware acceptance. The operator must authorize each device campaign and public release separately.
+
+## Candidate and operator handoff
+
+The scope of #171 is the two neutral-required ZWSM16 boards. The Router candidates from #99 are superseded for these boards. #120 supplied the hosted TC32 build and activation precedent. Any successor to #120 needs to drop its overlapping ZWSM16-1/2 release entries before publication.
+
+| Profile | Native type | Legacy transport | Controller endpoints | Relay endpoints |
+| --- | ---: | ---: | --- | --- |
+| `1g-router` | `0xFE03` | 43527 | 1 | 2 |
+| `1g-client` | `0xFE04` | — | 1 | 2 |
+| `2g-router` | `0xFE05` | 43528 | 1, 2 | 3, 4 |
+| `2g-client` | `0xFE06` | — | 1, 2 | 3, 4 |
+
+The [AVATTO role matrix](../.github/workflows/avatto-matrix.yml) runs `make avatto/matrix` at the exact candidate SHA. Each job records the native header, compile-time role and receiver flags, configuration, toolchain symbols, and OTA startup and activation results. The boot model supplies the legacy config record with its old image-type token, calls the real startup path and observes the identity handed to the Telink OTA client on each start. Zigbee radio behavior, physical relay pulses and network retention still require the canary. The [AVATTO registry](../zigbee2mqtt/ota/avatto_identity.json) stores the version, build ID and reviewed seal from the hosted run.
+
+Legacy transport starts from the custom Router build `1.1.2-8542fc05` and observed version `0x11023000`. The Router wrapper uses the observed report type (43527 or 43528) and the new native payload and version. The hosted matrix verifies and reports its hash. For private delivery, a manual matrix run with the operator's public age recipient can package the sealed Router wrappers as encrypted artifacts. The native candidate alone does not qualify a device for a legacy wrapper.
+
+For an authorized canary, use the shared [targeted campaign](../helper_scripts/bseed_ota_campaign.py) with a private profile. The normal modes are `prepare`, `preflight`, `check`, `flash`, `reinterview`, `postflash` and `status`. The following AVATTO fields supplement the [shared campaign fields](bseed_targeted_ota_runner.md).
+
+| Profile field | Required value |
+| --- | --- |
+| `avatto_variant` | Registry profile from the table above |
+| `manufacturer`, `model`, `preflash_role`, `postflash_role` | Exact custom manufacturer/model and identical live source and destination roles |
+| `preflash_build`, `postflash_build` | Known legacy Router build or earlier sealed native build, and destination registry build |
+| `manufacturer_code`, `image_type`, `file_version` | Telink 4417, exact transport type, and destination file version |
+| `avatto_relay_states`, `expect_relay` | Map each relay endpoint string to its physical ON/OFF baseline and set `expect_relay` to the first relay's baseline |
+| `require_pm`, `auto_relay_off`, `relay_state_policy` | `false`, `false`, `preserve` |
+| `image`, `sha256`, `native_image`, `native_sha256` | Sealed transport path and SHA-256, with separately pinned native image and digest for legacy Router migration |
+| `url`, `index_url`, `avatto_probe_index_url` | Operator's artifact, generated single-entry index, and separate read-only empty JSON index URLs |
+| `avatto_recovery` | Private recovery receipt for the exact IEEE, candidate SHA-256 and board |
+| `network_lock_dir`, `network_id`, `network_lock_shared` | Existing shared campaign authority, coordinator IEEE and `true` |
+
+The SWire receipt records method `TLSR8258-SWire`, IEEE, board, role, `candidate_sha256`, `load_safe_verified`, and `swire_recovery_verified`. Include the private 512 KiB `backup` path and `backup_sha256` from that board. Use the [SWire runbook](flashing/swire/AGENTS.md) to qualify recovery before submitting a write. Host images and indexes privately. An authorized operator enables Zigbee2MQTT debug logging to MQTT for the source and native Query Next Image checks. The campaign compares live Basic, ZDO, relay, group, binding and reporting state and will hold on drift. The transfer request uses the one-entry index and exact IEEE. The software candidate result keeps the shared lock held for hardware review.
+
+Complete the first one-gang Router canary before the dual-gang Router and remaining Router. Record a physical relay trace with a pulse-sensitive fixture and confirm direct and group On/Off and Level hold/release with HA offline. Require a 24-hour soak per first board and role. Give the Clients separate approved bench targets and start them from a sealed native build before testing a newer same-role OTA. Qualify parent loss and bounded recovery while observing relay state. Publish only the exact sealed native images that pass their own hardware gate.
 
 ## 1. Outcome and scope
 
