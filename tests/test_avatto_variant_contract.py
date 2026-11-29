@@ -186,6 +186,7 @@ def test_postflash_interview_evidence_is_bound_to_the_transfer(tmp_path):
 
 
 def test_operator_receipt_releases_only_the_matching_hardware_campaign(router_campaign, tmp_path):
+    from bseed_network_campaign_lock import SCHEMA
     from bseed_ota_campaign import network_lock_path
 
     registry, profile = router_campaign
@@ -200,7 +201,7 @@ def test_operator_receipt_releases_only_the_matching_hardware_campaign(router_ca
             'phase': phase, 'token': token}
     release.write_json(work / 'ACTIVE_LOCK.json', lock)
     network = network_lock_path(profile, required=True)
-    release.write_json(network, {**lock, 'image_sha256': profile['sha256']})
+    release.write_json(network, {**lock, 'schema': SCHEMA, 'image_sha256': profile['sha256']})
     proof = work / ('avatto_postflash_' + 'a' * 32 + '.json')
     release.write_json(proof, {**lock, 'software_candidate': True})
     receipt = tmp_path / 'acceptance.json'
@@ -217,6 +218,29 @@ def test_operator_receipt_releases_only_the_matching_hardware_campaign(router_ca
     avatto_ota.accept_hardware(profile, receipt)
     assert release.read_json(work / 'ACTIVE_LOCK.json')['phase'] == 'postflash_accepted'
     assert not network.exists()
+
+
+def test_native_client_campaign_uses_its_own_earlier_seal(router_campaign):
+    registry, profile = router_campaign
+    name = '1g-client'
+    versions = registry['variants'][name]['versions']
+    earlier = versions[-1]
+    earlier['seal'] = {'source': 'a' * 40, 'run_id': 1, 'native_sha512': 'a' * 128}
+    versions.append({'version': earlier['version'] + 1, 'build': '1.1.2-av1c2', 'date': '20261129'})
+    target = release.candidate(name, registry)
+    native = image(target)
+    versions[-1]['seal'] = {'source': 'b' * 40, 'run_id': 2,
+                            'native_sha512': release.digest(native, 'sha512')}
+    image_path = Path(profile.pop('native_image'))
+    image_path.write_bytes(native)
+    profile.update(avatto_variant=name, preflash_role='EndDevice', postflash_role='EndDevice',
+                   preflash_build=earlier['build'], postflash_build=target['build'],
+                   image_type=target['type'], file_version=target['version'], image=str(image_path),
+                   sha256=release.digest(native))
+    entry = avatto_ota.index_entry(profile, registry)
+    assert entry['imageType'] == 65028
+    assert entry['minFileVersion'] == entry['maxFileVersion'] == earlier['version']
+    assert entry['fileVersion'] == earlier['version'] + 1
 
 
 @pytest.mark.parametrize('name,pins', [('1g-router', ['D3']), ('2g-router', ['D3', 'D7'])])
