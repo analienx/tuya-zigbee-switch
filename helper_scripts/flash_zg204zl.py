@@ -7,6 +7,7 @@ import argparse
 import datetime
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -254,7 +255,7 @@ def confirm_stopped(port, divider):
 
 
 def readback(port, output, reader, backup_receipt, report, *, address=0, size=FLASH_BYTES,
-             exact_clock=False):
+             exact_clock=True):
     """Reuse the preflight's confirmed SWire divider."""
     checks = backup_receipt.get('haltChecks', [])
     if not checks or checks[-1].get('cpuControls') != [5, 5]:
@@ -473,19 +474,21 @@ def qualify_stopped(port):
                 'statistics': dict(probe.stats)}
 
 
-def fresh_recovery(port, *, rewrite=False):
+def fresh_recovery(port, *, rewrite=False, reacquire_seconds=None):
     """Explicit application-only recovery of the same saved failed operation.
 
-    No reset, automatic retry, full-chip erase, lock deletion or MQTT action.
+    No automatic write retry, full-chip erase, lock deletion or MQTT action.
+    Activation/HALT is allowed only by explicit reacquire_seconds.
     Verify-only never calls the writer, even when the bytes differ.
     """
     state_path = swire.STATE_ROOT / 'zg204zl' / (swire.port_key(port) + '.json')
     with swire.PortGuard(port):
         state = swire.read_json(state_path)
         if (state.get('device'), state.get('port'), state.get('phase'),
-                state.get('verificationScope'), state.get('writeAttempted')) != (
-                'ZG-204ZL', port, 'FAILED', 'application', True):
-            raise RuntimeError('Fresh recovery requires a failed application-only sensor write.')
+                state.get('verificationScope'), state.get('writeAttempted')) not in {
+                ('ZG-204ZL', port, phase, 'application', True)
+                for phase in ('FAILED', 'WRITING', 'READBACK', 'COMPARISON')}:
+            raise RuntimeError('Fresh recovery requires an unresolved application-only sensor write.')
         folder = swire.private_output(state['folder'])
         if swire.read_json(folder / 'summary.json') != state:
             raise RuntimeError('Saved operation records disagree; inspect before recovery.')
@@ -533,9 +536,17 @@ def fresh_recovery(port, *, rewrite=False):
         try:
             reader = Path(swire.ensure_reader(out=report)['reader'])
             report('RECOVERY REWRITE requested.' if rewrite else
-                   'VERIFICATION ONLY: no erase, program, activation or CPU reset.')
+                   'VERIFICATION ONLY: no erase or flash programming.')
             report('Keep the same qualified sensor powered and attached.')
-            halt = qualify_stopped(port)
+            if reacquire_seconds is not None:
+                attempt['activationRequested'] = True
+                # pvvx activation toggles RTS (unwired on the qualified setup)
+                # and sends stop commands. It does not request CPU run.
+                attempt['cpuResetRequested'] = True
+                save()
+                halt = swire.await_cpu_halted(port, reader, retry_seconds=reacquire_seconds, out=report)
+            else:
+                halt = qualify_stopped(port)
             receipt = {'haltChecks': [halt]}
             attempt['haltCheck'] = halt
             report(f'Fresh CPU pause confirmed; divider {halt["divider"]}.')
@@ -572,6 +583,12 @@ def fresh_recovery(port, *, rewrite=False):
                 report('Writing saved pinned application at 0x00000; erasing only application sectors.')
                 writer(reader, snapshot, port, attempt_dir, report, divider=halt['divider'], exact_clock=True)
                 save('READBACK')
+                halt = qualify_stopped(port)
+                receipt = {'haltChecks': [halt]}
+                attempt['postWriteHaltCheck'] = halt
+                save()
+                if read('identity-before-verify.bin', IDENTITY_ADDRESS, 8) != identity:
+                    raise RuntimeError('Attached sensor changed after recovery write.')
 
             after = read('after.bin', 0, ERASE_END)
             if read('identity-after.bin', IDENTITY_ADDRESS, 8) != identity:
@@ -632,7 +649,8 @@ def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False, a
         if state_path.exists():
             previous = swire.read_json(state_path)
             if previous.get('writeAttempted') and previous.get('phase') != 'VERIFIED':
-                raise RuntimeError('Previous sensor write requires inspection: ' + previous['folder'])
+                raise RuntimeError('Previous sensor write requires inspection: ' + previous['folder']
+                                   + '. Use --verify-only; for an explicit native recovery rewrite use --recover-write.')
         save('PREPARING')
         try:
             reader = Path(swire.ensure_reader(out=report)['reader'])
@@ -645,7 +663,15 @@ def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False, a
                 save('LAYOUT_CHECK')
                 receipt = preflight_without_backup(port, reader, folder, report, retry_seconds)
                 state['preflightSha256'] = digest((folder / 'preflight.json').read_bytes())
-                writer_options['divider'] = receipt['haltChecks'][-1]['divider']
+                # Requalify before destructive access; the CPU must still be halted.
+                halt = qualify_stopped(port)
+                receipt = {'haltChecks': [halt]}
+                state['preWriteHaltCheck'] = halt
+                readback(port, folder / 'identity-before-write.bin', reader, receipt, report,
+                         address=IDENTITY_ADDRESS, size=8)
+                if (folder / 'identity-before-write.bin').read_bytes() != (folder / 'identity.bin').read_bytes():
+                    raise RuntimeError('Attached sensor changed before write.')
+                writer_options['divider'] = halt['divider']
             else:
                 report('[1/4] Reading your sensor backup ONCE (512 KiB).')
                 save('BACKUP')
@@ -669,7 +695,21 @@ def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False, a
             size = ERASE_END if skip_backup else FLASH_BYTES
             report(f'[3/4] Reading back ONCE ({size // 1024} KiB), keeping the CPU stopped.')
             save('READBACK')
+            if skip_backup:
+                halt = qualify_stopped(port)
+                state['postWriteHaltCheck'] = halt
+                receipt = {'haltChecks': [halt]}
+                save('READBACK')
+                readback(port, folder / 'identity-before-verify.bin', reader, receipt, report,
+                         address=IDENTITY_ADDRESS, size=8)
+                if (folder / 'identity-before-verify.bin').read_bytes() != (folder / 'identity.bin').read_bytes():
+                    raise RuntimeError('Attached sensor changed after write.')
             readback(port, folder / 'after.bin', reader, receipt, report, size=size)
+            if skip_backup:
+                readback(port, folder / 'identity-after-verify.bin', reader, receipt, report,
+                         address=IDENTITY_ADDRESS, size=8)
+                if (folder / 'identity-after-verify.bin').read_bytes() != (folder / 'identity.bin').read_bytes():
+                    raise RuntimeError('Attached sensor changed during verification.')
             save('COMPARISON')
             after = (folder / 'after.bin').read_bytes()
             if skip_backup:
@@ -747,7 +787,11 @@ def main():
     mode.add_argument('--recover-write', action='store_true',
                       help='explicitly rewrite and verify the saved failed application on the same halted sensor')
     parser.add_argument('--fresh-clock', action='store_true',
-                        help='requalify a halted sensor clock for application-only --verify-only')
+                        help='compatibility alias: fresh clock is default for app-only verification')
+    parser.add_argument('--reacquire', action='store_true',
+                        help='explicitly allow activation/HALT and bounded link retries for native recovery')
+    parser.add_argument('--native', action='store_true',
+                        help='native launcher defaults (v0156, app-only; recovery modes use saved evidence)')
     mode.add_argument('--write-saved', action='store_true',
                       help='resume the last complete backup stopped before writing; then verify once')
     mode.add_argument('--skip-backup', action='store_true',
@@ -756,6 +800,18 @@ def main():
                       help='after power-cycle, verify the last v0156 device and refresh its Zigbee2MQTT interview')
     parser.add_argument('--mqtt-config', type=Path, help='private broker YAML or site JSON. For v0156, refresh automatically after flashing.')
     args = parser.parse_args()
+    if args.native:
+        if args.version is not None or args.image is not None:
+            parser.error('--native uses the pinned native image; omit --version and --image.')
+        if not (args.verify_only or args.recover_write or args.write_saved or args.refresh_z2m):
+            args.version = NATIVE_VERSION
+            args.skip_backup = True
+        if (args.skip_backup or args.refresh_z2m) and args.mqtt_config is None:
+            config = os.environ.get('ZG204ZL_MQTT_CONFIG')
+            if config:
+                args.mqtt_config = Path(config)
+    if args.reacquire and not (args.verify_only or args.recover_write):
+        parser.error('--reacquire requires --verify-only or --recover-write.')
     if not 1 <= args.seconds <= 900 or not re.fullmatch(r'COM\d+', args.port, re.I):
         parser.error('use a COM port and --seconds 1..900')
     if args.fresh_clock and not args.verify_only:
@@ -783,12 +839,17 @@ def main():
         elif args.write_saved:
             write_saved(args.port.upper())
         elif args.recover_write:
-            fresh_recovery(args.port.upper(), rewrite=True)
+            fresh_recovery(args.port.upper(), rewrite=True,
+                           reacquire_seconds=args.seconds if args.reacquire else None)
         elif args.verify_only:
-            if args.fresh_clock:
-                fresh_recovery(args.port.upper())
+            port = args.port.upper()
+            state = swire.read_json(swire.STATE_ROOT / 'zg204zl' / (swire.port_key(port) + '.json'))
+            if state.get('verificationScope') == 'application' and state.get('phase') != 'VERIFIED':
+                fresh_recovery(port, reacquire_seconds=args.seconds if args.reacquire else None)
+            elif args.fresh_clock or args.reacquire:
+                raise RuntimeError('Fresh-clock recovery is only for unresolved native application writes.')
             else:
-                verify_only(args.port.upper())
+                verify_only(port)
         else:
             folder = run(args.port.upper(), args.seconds, args.version or 'v0140', args.image,
                 skip_backup=args.skip_backup, auto_refresh=args.mqtt_config is not None)
