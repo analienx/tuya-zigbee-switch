@@ -93,3 +93,36 @@ stop to prevent an accidental second write. Inspect its saved receipt before
 attempting recovery. Logs and flash reads remain private under
 `~/.telink-swire/zg204zl-runs/`.
 
+
+## Interrupted native application write (fresh-clock recovery)
+
+For an existing failed application-only operation, keep the same sensor and
+qualified supply connected. Use the saved firmware and preflight identity,
+not a new image or a newly created operation:
+
+- `python helper_scripts/flash_zg204zl.py COM3 --verify-only --fresh-clock`:
+  inspect a previously completed write, including one completed using the
+  direct programmer. It never erases or programs flash and does not activate
+  or restart the CPU. It requires a fresh halted-CPU check, the recorded
+  factory identity, inactive alternate headers and an exact 128 KiB
+  application+tail match. The original incident is retained.
+- `python helper_scripts/flash_zg204zl.py COM3 --recover-write`:
+  explicitly request one recovery rewrite of the saved pinned application.
+  Requires the same identity, inactive alternate headers, confirmed HALT and
+  two matching 4 KiB inspection reads before programming. Verifies the entire
+  application region plus tail and rechecks identity after reading. Never
+  automatically retries a failed write.
+
+Both requalify the divider without CPU activation. The pinned pvvx programmer
+has an integer-MHz CLI, which cannot express divider 53 at 921600 baud. An
+exact-clock child callback checks the unchanged source hash, divider and CPU
+control registers before permitting the command; no fallback speed is allowed.
+If the CPU is no longer stopped or the link is unreliable, stop and use the
+separately documented read/HALT procedure to re-establish access.
+
+Original preflight and failed write logs are retained. Each recovery attempt
+has its own subdirectory, previous-summary snapshot and read/programmer logs.
+The durable state changes to VERIFIED only after a full application comparison.
+No full-flash baseline is claimed for app-only recovery. A successful byte
+comparison does not prove the device boots or has retained network state.
+Neither recovery command refreshes Z2M, resets the CPU or opens joining.
