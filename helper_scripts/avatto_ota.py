@@ -374,7 +374,8 @@ def postflash(profile):
 
 def accept_hardware(profile, receipt_path):
     from bseed_ota_campaign import network_lock_path
-    from bseed_network_campaign_lock import ACCEPTED_PHASE, read_lock, release_accepted, update
+    from bseed_network_campaign_lock import (ACCEPTED_PHASE, read_lock, release_accepted,
+                                             resolve_retired_postflash, retired_postflash_owner, update)
 
     target = validate_profile(profile)
     path = Path(receipt_path).expanduser().resolve()
@@ -407,6 +408,11 @@ def accept_hardware(profile, receipt_path):
     receipt_hash = digest(receipt_bytes)
     network_path = network_lock_path(profile, required=True)
     authority = read_lock(network_path) or {}
+    retired = None
+    if authority.get('token') != token:
+        retired = retired_postflash_owner(network_path, profile['ieee'], token)
+        if retired:
+            authority = retired
     if lock.get('phase') == ACCEPTED_PHASE:
         if lock.get('hardware_receipt_sha256') != receipt_hash:
             raise IdentityError('AVATTO campaign already holds a different acceptance receipt')
@@ -414,17 +420,20 @@ def accept_hardware(profile, receipt_path):
             return
     if ((authority.get('ieee'), authority.get('image_sha256'), authority.get('token')) != (
             profile['ieee'], profile['sha256'], token) or
-            authority.get('phase') not in ('postflash_candidate', ACCEPTED_PHASE)):
+            (not retired and authority.get('phase') not in ('postflash_candidate', ACCEPTED_PHASE))):
         raise IdentityError('AVATTO shared lock does not match this accepted device')
-    if authority.get('phase') == 'postflash_candidate':
+    if not retired and authority.get('phase') == 'postflash_candidate':
         update(network_path, token, ACCEPTED_PHASE, expected_phase='postflash_candidate',
                hardware_receipt_sha256=receipt_hash)
-    elif authority.get('hardware_receipt_sha256') != receipt_hash:
+    elif not retired and authority.get('hardware_receipt_sha256') != receipt_hash:
         raise IdentityError('AVATTO shared lock already records another receipt')
     pending = work_lock.with_name('ACCEPTANCE_' + uuid.uuid4().hex + '.json')
     lock.update(phase=ACCEPTED_PHASE, hardware_receipt_sha256=receipt_hash)
     write_json(pending, lock)
     pending.replace(work_lock)
+    if retired:
+        resolve_retired_postflash(network_path, profile['ieee'], token)
+        return
     try:
         release_accepted(network_path, token)
     except RuntimeError:
