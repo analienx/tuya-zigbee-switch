@@ -9,9 +9,9 @@ from urllib.parse import urlsplit
 from urllib.request import urlopen
 import uuid
 
-from avatto_release import (LEGACY_BUILD, LEGACY_VERSION, ROOT, candidate, digest,
-                            legacy_wrapper, load_registry, verify_artifact, write_json)
-from bseed_ota_identity import IdentityError
+from avatto_release import (LEGACY_BUILD, LEGACY_VERSION, OTA_DIR, ROOT, candidate, digest,
+                            legacy_wrapper, load_registry, read_json, verify_artifact, write_json)
+from bseed_ota_identity import IdentityError, parse_ota_header
 from bseed_socket_version_policy import number
 
 
@@ -125,16 +125,44 @@ def verify_recovery(profile, target):
     if path.is_relative_to(ROOT) or not path.is_file():
         raise IdentityError('Exact-board SWire recovery evidence must be a private file')
     record = json.loads(path.read_text(encoding='utf-8'))
-    expected = {'method': 'TLSR8258-SWire', 'ieee': profile['ieee'], 'board': target['board'],
+    expected = {'ieee': profile['ieee'], 'board': target['board'],
                 'role': target['role'], 'candidate_sha256': profile['sha256'],
-                'load_safe_verified': True, 'swire_recovery_verified': True}
-    if any(record.get(key) != value for key, value in expected.items()):
-        raise IdentityError('AVATTO SWire recovery or operator load evidence is missing or foreign')
+                'load_safe_verified': True}
+    if any(record.get(key) != value for key, value in expected.items()) or record['load_safe_verified'] is not True:
+        raise IdentityError('AVATTO recovery or operator load evidence is missing or foreign')
+    if record.get('method') == 'operator-authorized-romasku-reference':
+        verify_romasku_reference(profile, target, record)
+        return
+    if record.get('method') != 'TLSR8258-SWire' or record.get('swire_recovery_verified') is not True:
+        raise IdentityError('AVATTO SWire recovery evidence is missing')
     backup = Path(record['backup']).expanduser().resolve()
     if backup.is_relative_to(ROOT) or not backup.is_file() or backup.stat().st_size != 0x80000:
         raise IdentityError('AVATTO requires a private full 512 KiB SWire backup')
     if digest(backup.read_bytes()) != record.get('backup_sha256'):
         raise IdentityError('AVATTO SWire backup hash differs from the recovery receipt')
+
+
+def verify_romasku_reference(profile, target, record):
+    """Exact initial one-gang Router migration authorized without unit backup."""
+    if (target['name'], profile.get('preflash_role'), profile.get('preflash_build')) != (
+            '1g-router', 'Router', LEGACY_BUILD):
+        raise IdentityError('Romasku reference is restricted to the initial ZWSM16-1 Router migration')
+    authority = record.get('operator_authority')
+    if record.get('without_unit_backup') is not True or not isinstance(authority, str) or not authority.strip():
+        raise IdentityError('Romasku reference requires explicit operator authority without unit backup')
+    path = Path(record['romasku_reference']).expanduser().resolve()
+    if not path.is_file() or path.is_relative_to(ROOT):
+        raise IdentityError('Romasku reference must be staged privately outside the repository')
+    suffix = f"/{target['board']}/tlc_switch-{LEGACY_BUILD}.zigbee"
+    rows = [row for row in read_json(OTA_DIR / 'index_router.json')
+            if row.get('url', '').endswith(suffix) and target['manufacturer'] in row.get('manufacturerName', [])]
+    data = path.read_bytes()
+    if len(rows) != 1 or (len(data), digest(data, 'sha512')) != (rows[0]['fileSize'], rows[0]['sha512']):
+        raise IdentityError('Romasku reference differs from the exact released board image')
+    header = parse_ota_header(data)
+    if (header['manufacturer_code'], header['image_type'], header['file_version']) != (
+            target['manufacturer_code'], target['legacy_type'], LEGACY_VERSION):
+        raise IdentityError('Romasku recovery reference has the wrong legacy identity')
 
 
 def raw_request(bridge, device, **params):
