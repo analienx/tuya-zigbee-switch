@@ -4,6 +4,7 @@ from copy import deepcopy
 from pathlib import Path
 import struct
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -169,6 +170,43 @@ def test_raw_basic_requires_fresh_target_response_and_reports_exact_query():
            '{"fileVersion":285356065,"manufacturerCode":4417,"imageType":65027}')
     assert avatto_ota.parse_query(msg, device['ieee_address']) == (4417, 65027, 285356065)
     assert avatto_ota.parse_query(msg, '0x0000000000000002') is None
+
+
+@pytest.mark.parametrize('rx_capability', [True, 1, 0, '1', None])
+def test_live_preflight_accepts_herdsman_rx_bit_and_reads_long_config_separately(
+        router_campaign, monkeypatch, rx_capability):
+    registry, profile = router_campaign
+    target = release.candidate(profile['avatto_variant'], registry)
+    node = {'ieee_address': profile['ieee'], 'network_address': 1234, 'friendly_name': 'fixture'}
+    profile['device'] = node['friendly_name']
+    bridge = SimpleNamespace(inventory=[node], membership=lambda *_: [])
+    monkeypatch.setattr(avatto_ota, 'raw_request', lambda *args, **kwargs: {
+        'status': 'ok', 'data': [0, {'nwkAddress': 1234, 'logicalType': 1,
+                                    'capabilities': {'rxOnWhenIdle': rx_capability}}]})
+    calls = []
+
+    def read(_, __, endpoint, cluster, attributes):
+        calls.append((endpoint, cluster, attributes))
+        return {
+            (1, 0): {4: target['manufacturer'], 5: target['model'], 6: '20260612',
+                     0x4000: profile['preflash_build']} if attributes == avatto_ota.BASIC_ATTRS
+                     else {0xff00: target['config']},
+            (1, 7): {},
+            (2, 6): {0: 1, 0x4003: 1},
+        }[endpoint, cluster]
+
+    monkeypatch.setattr(avatto_ota, 'live_read', read)
+    monkeypatch.setattr(avatto_ota, 'read_bindings', lambda *_: [])
+    monkeypatch.setattr(avatto_ota, 'reporting', lambda *_: [])
+    if not (rx_capability is True or type(rx_capability) is int and rx_capability == 1):
+        with pytest.raises(IdentityError, match='role/receiver'):
+            avatto_ota.observe(bridge, profile, target)
+        assert not calls
+        return
+    snapshot = avatto_ota.observe(bridge, profile, target)
+    assert calls[:2] == [(1, 0, (4, 5, 6, 0x4000)), (1, 0, (0xff00,))]
+    assert snapshot['basic'] == target['config']
+    assert snapshot['relays']['2']['state'] == 'ON'
 
 
 def test_postflash_interview_evidence_is_bound_to_the_transfer(tmp_path):
