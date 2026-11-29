@@ -192,5 +192,10 @@ void hal_zigbee_init_ota() {
 }
 
 void hal_zigbee_set_image_type(uint16_t image_type) {
+#ifdef AVATTO_NATIVE_OTA
+    /* Retain the stored config verbatim, but advertise the sealed board/role type. */
+    (void)image_type;
+#else
     ota_preamble.imageType = image_type;
+#endif
 }

@@ -1,0 +1,39 @@
+{
+  "manufacturer_code": 4417,
+  "boards": {
+    "1g": {
+      "board": "MODULE_AVATTO_A_TS0001",
+      "manufacturer": "4rbqgcuv",
+      "model": "TS0001-AVB",
+      "config": "4rbqgcuv;TS0001-AVB;BC2u;LD2i;SD3u;RC0;",
+      "legacy_type": 43527,
+      "relay_endpoints": [2]
+    },
+    "2g": {
+      "board": "MODULE_AVATTO_A_TS0002",
+      "manufacturer": "mtnpt6ws",
+      "model": "TS0002-AVB",
+      "config": "mtnpt6ws;TS0002-AVB;BC2u;LD2i;SD3u;RC0;SD7u;RD4;",
+      "legacy_type": 43528,
+      "relay_endpoints": [3, 4]
+    }
+  },
+  "variants": {
+    "1g-router": {
+      "board": "1g", "role": "Router", "image_type": 65027,
+      "versions": [{"version": 285356065, "build": "1.1.2-av1r1", "date": "20261129"}]
+    },
+    "1g-client": {
+      "board": "1g", "role": "EndDevice", "image_type": 65028,
+      "versions": [{"version": 285356065, "build": "1.1.2-av1c1", "date": "20261129"}]
+    },
+    "2g-router": {
+      "board": "2g", "role": "Router", "image_type": 65029,
+      "versions": [{"version": 285356065, "build": "1.1.2-av2r1", "date": "20261129"}]
+    },
+    "2g-client": {
+      "board": "2g", "role": "EndDevice", "image_type": 65030,
+      "versions": [{"version": 285356065, "build": "1.1.2-av2c1", "date": "20261129"}]
+    }
+  }
+}

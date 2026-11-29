@@ -116,6 +116,10 @@ ifneq ($(strip $(DEVICE_CONFIG_GUARD)),)
 DEVICE_DEFS := $(DEVICE_DEFS) -DDEVICE_CONFIG_GUARD_$(DEVICE_CONFIG_GUARD)
 endif
 
+ifeq ($(AVATTO_NATIVE_OTA),1)
+DEVICE_DEFS += -DAVATTO_NATIVE_OTA=1
+endif
+
 # Parent/route selection policy (src/hal/link_policy.h) for every Telink
 # Router and mains Client build. BSEED_LINK_POLICY=0 reproduces the earlier
 # byte-identical behaviour for archival rebuilds.
