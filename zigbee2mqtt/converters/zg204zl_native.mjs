@@ -22,7 +22,9 @@ const cluster = {
     commandsResponse: {},
 };
 const options = {manufacturerCode, disableDefaultResponse: false};
-const keys = ['time_enabled', 'lux_enabled', 'start', 'end', 'brightness_percent', 'fade_in', 'fade_out'];
+const scheduleKeys = ['time_enabled', 'lux_enabled', 'start', 'end', 'fade_in', 'fade_out'];
+const configProperties = ['native_lighting', 'native_lighting_schedule', 'native_brightness_percent'];
+const pendingWrites = new WeakMap();
 
 function bytes(value) {
     const b = Buffer.from(value?.data ?? value);
@@ -43,6 +45,32 @@ function decode(raw) {
         brightness_percent: Math.round(b[2] * 1000 / 254) / 10,
         fade_in: b.readUInt16LE(8) / 10, fade_out: b.readUInt16LE(10) / 10,
     };
+}
+function configState(raw) {
+    const lighting = decode(raw);
+    const {brightness_percent, ...schedule} = lighting;
+    return {native_lighting: lighting, native_lighting_schedule: schedule, native_brightness_percent: brightness_percent};
+}
+function configPatch(key, value, message) {
+    const patch = {};
+    // Zigbee2MQTT calls a shared converter once per set message. Merge any
+    // other config properties from that message into the same transaction.
+    for (const property of configProperties) {
+        const update = property === key ? value : message?.[property];
+        if (property !== key && update === undefined) continue;
+        if (property === 'native_brightness_percent') {
+            patch.brightness_percent = update;
+            continue;
+        }
+        if (!update || typeof update !== 'object' || Array.isArray(update))
+            throw new Error(`${property} must be an object`);
+        for (const field of Object.keys(update)) {
+            if (!scheduleKeys.includes(field) && !(property === 'native_lighting' && field === 'brightness_percent'))
+                throw new Error(`Unknown ${property} setting ${field}`);
+        }
+        Object.assign(patch, update);
+    }
+    return patch;
 }
 function encode(value) {
     const number = (key, min, max) => {
@@ -87,15 +115,12 @@ function diagnostics(raw) {
         last_zcl_cluster: b[11] & 0x80 ? 8 : 6, last_zcl_command: b[11] & 0x7f};
 }
 
-const native = {
-    key: ['native_lighting', 'native_diagnostics'],
-    convertSet: async (entity, key, value, meta) => {
-        if (key !== 'native_lighting' || !value || typeof value !== 'object' || Array.isArray(value))
-            throw new Error('native_lighting must be an object; diagnostics are read-only');
-        for (const k of Object.keys(value)) if (!keys.includes(k)) throw new Error(`Unknown setting ${k}`);
-        setup(meta, entity);
+function writeConfig(entity, device, patch) {
+    // Schedule Apply and brightness commits can arrive back to back. Read the
+    // current record only after the preceding write has completed.
+    const write = async () => {
         const old = await entity.read('nativeControl', ['configuration'], options);
-        const candidate = encode({...decode(old.configuration), ...value});
+        const candidate = encode({...decode(old.configuration), ...patch});
         if (candidate.flags & 2) {
             const threshold = await entity.read(0x0401, [0x0010]);
             const target = Object.values(threshold)[0];
@@ -106,11 +131,24 @@ const native = {
         const result = await entity.read('nativeControl', ['configuration'], options);
         if (!bytes(result.configuration).equals(wire(candidate)))
             throw new Error('Configuration readback differs; inspect before binding or retrying');
-        return {state: {native_lighting: decode(result.configuration)}};
+        return {state: configState(result.configuration)};
+    };
+    const result = (pendingWrites.get(device) ?? Promise.resolve()).then(write, write);
+    pendingWrites.set(device, result);
+    return result;
+}
+
+const native = {
+    key: [...configProperties, 'native_diagnostics'],
+    convertSet: async (entity, key, value, meta) => {
+        if (!configProperties.includes(key)) throw new Error('Native diagnostics are read-only');
+        const patch = configPatch(key, value, meta.message);
+        setup(meta, entity);
+        return writeConfig(entity, meta.device, patch);
     },
     convertGet: async (entity, key, meta) => {
         setup(meta, entity);
-        await entity.read('nativeControl', [key === 'native_lighting' ? 'configuration' : 'diagnostics'], options);
+        await entity.read('nativeControl', [key === 'native_diagnostics' ? 'diagnostics' : 'configuration'], options);
     },
 };
 const remote = {
@@ -147,12 +185,13 @@ export default {
     ],
     exposes: [
         e.binary('remote_on_off', ea.ALL, 'ON', 'OFF').withDescription('Enable the sensor\'s bound light control'),
-        e.composite('native_lighting', 'native_lighting', ea.ALL)
+        e.numeric('native_brightness_percent', ea.ALL).withUnit('%').withValueMin(0.4).withValueMax(100).withValueStep(0.1)
+            .withDescription('Target brightness for native motion lighting. Changes are sent separately from Apply.'),
+        e.composite('native_lighting_schedule', 'native_lighting_schedule', ea.ALL)
             .withFeature(e.binary('time_enabled', ea.SET, true, false))
             .withFeature(e.binary('lux_enabled', ea.SET, true, false))
             .withFeature(e.text('start', ea.SET).withDescription('Inclusive local start, HH:MM'))
             .withFeature(e.text('end', ea.SET).withDescription('Exclusive local end, HH:MM; may cross midnight'))
-            .withFeature(e.numeric('brightness_percent', ea.SET).withUnit('%').withValueMin(0.4).withValueMax(100).withValueStep(0.1))
             .withFeature(e.numeric('fade_in', ea.SET).withUnit('s').withValueMin(0).withValueMax(120).withValueStep(0.1))
             .withFeature(e.numeric('fade_out', ea.SET).withUnit('s').withValueMin(0).withValueMax(120).withValueStep(0.1)),
         e.text('native_diagnostics', ea.STATE_GET).withCategory('diagnostic')
@@ -160,8 +199,7 @@ export default {
     ],
     fromZigbee: [
         {cluster: 'nativeControl', type: ['readResponse', 'attributeReport'], convert: (model, msg) => {
-            const result = {};
-            if (msg.data.configuration !== undefined) result.native_lighting = decode(msg.data.configuration);
+            const result = msg.data.configuration === undefined ? {} : configState(msg.data.configuration);
             if (msg.data.diagnostics !== undefined) result.native_diagnostics = JSON.stringify(diagnostics(msg.data.diagnostics));
             return result;
         }},

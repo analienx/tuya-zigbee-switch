@@ -33,6 +33,29 @@ for (const vector of vectors.configurations) {
 current = base; frames = []; rejectReadback = false;
 await setter.convertSet(entity, 'native_lighting', {time_enabled: true}, {device});
 assert.equal(frames[0].subarray(5).toString('hex'), vectors.configurations[1].hex.replace('0103', '0101'));
+current = base; frames = [];
+const brightness = setter.convertSet(entity, 'native_brightness_percent', 40, {device});
+const schedule = setter.convertSet(entity, 'native_lighting_schedule', {time_enabled: true}, {device});
+const [brightnessResult, scheduleResult] = await Promise.all([brightness, schedule]);
+assert.equal(frames.length, 2);
+assert.equal(brightnessResult.state.native_brightness_percent, 40.2);
+assert.deepEqual(brightnessResult.state.native_lighting, {...vectors.configurations[0].ui, brightness_percent: 40.2});
+assert.equal(scheduleResult.state.native_brightness_percent, 40.2);
+assert.equal(scheduleResult.state.native_lighting.brightness_percent, 40.2);
+assert.equal(scheduleResult.state.native_lighting_schedule.time_enabled, true);
+assert.ok(!Object.hasOwn(scheduleResult.state.native_lighting_schedule, 'brightness_percent'));
+const configReport = definition.fromZigbee.find(c => c.cluster === 'nativeControl');
+assert.deepEqual(configReport.convert(null, {data: {configuration: current}}), scheduleResult.state);
+await assert.rejects(setter.convertSet(entity, 'native_lighting_schedule', {brightness_percent: 100}, {device}),
+    /Unknown native_lighting_schedule setting brightness_percent/);
+assert.equal(frames.length, 2);
+
+current = base; frames = [];
+const message = {native_lighting_schedule: {time_enabled: true}, native_brightness_percent: 25};
+const combined = await setter.convertSet(entity, 'native_lighting_schedule', message.native_lighting_schedule, {device, message});
+assert.equal(frames.length, 1);
+assert.equal(combined.state.native_brightness_percent, 25.2);
+assert.equal(combined.state.native_lighting_schedule.time_enabled, true);
 for (const value of [{start:'25:00'}, {brightness_percent:NaN}, {fade_in:120.1},
     {fade_out:0.05}, {time_enabled:'true'}, {unexpected:1},
     {time_enabled:true,start:'00:00',end:'00:00'}]) {
@@ -43,6 +66,8 @@ for (const value of [{start:'25:00'}, {brightness_percent:NaN}, {fade_in:120.1},
 current = base; frames = []; rejectReadback = true;
 await assert.rejects(setter.convertSet(entity, 'native_lighting', {fade_in:2}, {device}), /readback/);
 assert.equal(frames.length, 1);
+rejectReadback = false;
+assert.equal((await setter.convertSet(entity, 'native_brightness_percent', 60, {device})).state.native_brightness_percent, 59.8);
 assert.equal(definition.ota, true);
 const converterName = 'zg204zl_native.mjs';
 const sensor = {type: 'EndDevice', modelID: 'ZG-204ZL-z'};
@@ -54,10 +79,11 @@ try {
         const selected = await findByDevice({...sensor, softwareBuildID});
         assert.equal(selected?.externalConverterName, converterName);
         const supported = properties(selected);
-        const lighting = supported.find(expose => expose.property === 'native_lighting');
+        const lighting = supported.find(expose => expose.property === 'native_lighting_schedule');
         assert.equal(lighting?.type, 'composite');
         assert.deepEqual(lighting.features.map(feature => feature.property),
-            ['time_enabled', 'lux_enabled', 'start', 'end', 'brightness_percent', 'fade_in', 'fade_out']);
+            ['time_enabled', 'lux_enabled', 'start', 'end', 'fade_in', 'fade_out']);
+        assert.equal(supported.find(expose => expose.property === 'native_brightness_percent')?.type, 'numeric');
         for (const property of ['illuminance_threshold', 'remote_on_off', 'native_diagnostics', 'occupancy']) {
             assert.ok(supported.some(expose => expose.property === property), property);
         }
@@ -66,7 +92,7 @@ try {
         const fallback = await findByDevice({...sensor, softwareBuildID});
         assert.ok(fallback);
         assert.notEqual(fallback.externalConverterName, converterName);
-        assert.ok(!properties(fallback).some(expose => expose.property === 'native_lighting'));
+        assert.ok(!properties(fallback).some(expose => setter.key.includes(expose.property)));
     }
 } finally {
     removeExternalDefinitions(converterName);

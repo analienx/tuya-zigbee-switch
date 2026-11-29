@@ -11,7 +11,7 @@ MODEL = 'ZG-204ZL-z'
 BUILD = '3001-0156'
 POST_BOOT_WAIT_SECONDS = 180
 BASIC_IDENTITY = {4: 'Sonoff', 5: MODEL, 0x4000: BUILD}
-NATIVE_EXPOSES = {'native_lighting', 'native_diagnostics', 'illuminance_threshold', 'remote_on_off'}
+NATIVE_EXPOSES = {'native_diagnostics', 'illuminance_threshold', 'remote_on_off'}
 OUTPUTS = {'genOnOff', 'genLevelCtrl', 'genTime', 'genOta'}
 
 
@@ -87,7 +87,9 @@ def native_identity_current(device):
 def verify_converter(device):
     definition = device.get('definition') or {}
     properties = {e.get('property') for e in definition.get('exposes', [])}
-    if definition.get('source') != 'external' or not NATIVE_EXPOSES.issubset(properties):
+    lighting = ('native_lighting' in properties
+                or {'native_lighting_schedule', 'native_brightness_percent'}.issubset(properties))
+    if definition.get('source') != 'external' or not NATIVE_EXPOSES.issubset(properties) or not lighting:
         raise RuntimeError('Identity refreshed. Load zg204zl_native.mjs to expose the native lighting controls.')
 
 

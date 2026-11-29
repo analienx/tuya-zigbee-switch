@@ -27,13 +27,14 @@ def basic_reply(attrs=z2m.BASIC_IDENTITY, address=NWK):
 
 
 def descriptor(native):
+    properties = z2m.NATIVE_EXPOSES | {'native_lighting_schedule', 'native_brightness_percent'}
     return {'ieee_address': IEEE, 'network_address': NWK, 'type': 'EndDevice',
             'model_id': z2m.MODEL if native else 'ZG-204Z',
             'software_build_id': z2m.BUILD if native else 'stock',
             'interview_state': 'SUCCESSFUL',
             'endpoints': {'1': {'clusters': {'output': list(z2m.OUTPUTS) if native else []}}},
             'definition': {'source': 'external' if native else 'native',
-                           'exposes': [{'property': prop} for prop in z2m.NATIVE_EXPOSES] if native else []}}
+                           'exposes': [{'property': prop} for prop in properties] if native else []}}
 
 
 def test_matches_factory_layout():
@@ -153,6 +154,17 @@ def test_requires_native_converter_even_when_interview_is_current():
     target['definition']['source'] = 'native'
     with pytest.raises(RuntimeError, match='Load zg204zl_native'):
         z2m.verify_converter(target)
+
+
+def test_accepts_legacy_controls_and_requires_both_split_controls():
+    target = descriptor(True)
+    exposes = target['definition']['exposes']
+    exposes.remove({'property': 'native_brightness_percent'})
+    with pytest.raises(RuntimeError, match='Load zg204zl_native'):
+        z2m.verify_converter(target)
+    exposes.remove({'property': 'native_lighting_schedule'})
+    exposes.append({'property': 'native_lighting'})
+    z2m.verify_converter(target)
 
 
 def test_loads_existing_private_site_profile(tmp_path):

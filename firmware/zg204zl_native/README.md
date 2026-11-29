@@ -72,8 +72,9 @@ in Zigbee2MQTT. Configure each dimmable target by unicast before using groups.
    Other builds keep their built-in definition. The converter retains battery,
    occupancy, illuminance, PIR timeout, power-on behavior and OTA support.
    It is exercised with herdsman **10.10.0** and converters **26.115.1**.
-2. Under **Exposes**, look for **Native lighting**, **Illuminance threshold**,
-   **Remote on off**, and **Native diagnostics**. **Settings (specific)** holds
+2. Under **Exposes**, look for **Native brightness percent**, **Native lighting
+   schedule**, **Illuminance threshold**, **Remote on off**, and **Native
+   diagnostics**. **Settings (specific)** holds
    Zigbee2MQTT options for calibration, raw illuminance, and occupancy messages.
    Those options do not change the sensor's on-device lighting rules.
    If the interview shows the previous build or omits the endpoint 1
@@ -83,12 +84,12 @@ in Zigbee2MQTT. Configure each dimmable target by unicast before using groups.
 3. Briefly press the sensor button to open its existing **30-second fast-poll
    setup window**. Configure and read back while awake; repeat the brief press
    if needed. Holding the button is a different operation.
-4. Set `illuminance_threshold` if using lux admission, then send the composite
-   `native_lighting` setting below and read back `native_lighting` and
-   `native_diagnostics`. The setter commits the whole record atomically and
-   refuses success when readback differs. A failed readback can leave changed
-   NV; inspect before retrying. Brightness readback shows the nearest Zigbee
-   level: a requested 60% is stored as 152/254 and reported as 59.8%.
+4. Set **Illuminance threshold** if using lux admission. Edit the time, lux and
+   fade settings under **Native lighting schedule** and click **Apply**. Set
+   **Native brightness percent** separately. Releasing the slider or leaving
+   the number field sends the change. Read back the settings while the sensor
+   is awake. A requested 60% is stored as Zigbee level 152/254 and reads back
+   as 59.8%.
 5. Read/set `remote_on_off: "ON"`. This is the sensor's master enable, not the
    lamp's power state. Configure before adding Level bindings: until a valid
    native record is committed, the firmware ignores Level-only rows and uses
@@ -113,6 +114,12 @@ Example MQTT payloads for the existing `<base>/<sensor>/set` and `/get` topics
 Use the converter's exposes or the existing Zigbee2MQTT binding interface; no
 raw manufacturer command is necessary for normal setup. Configuration, readback
 and binding are setup operations, not Home Assistant lighting automation.
+
+The `native_lighting` MQTT property still accepts the whole record or a partial
+update. `native_lighting_schedule` accepts the time, lux and fade fields, and
+`native_brightness_percent` accepts a number. The converter reads the current
+record before each update and checks the entire record after writing. If the
+readback fails, read the sensor again before retrying.
 
 ## Runtime behavior
 
