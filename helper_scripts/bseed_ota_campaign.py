@@ -102,7 +102,9 @@ def load_profile(path):
     if source.is_relative_to(ROOT):
         raise ValueError('Private OTA profile must be outside the repository')
     data = json.loads(source.read_text(encoding='utf8'))
-    missing = [key for key in REQUIRED if not data.get(key) and data.get(key) != 0]
+    avatto = 'avatto_variant' in data
+    required = tuple(key for key in REQUIRED if not avatto or key != 'template_index')
+    missing = [key for key in required if not data.get(key) and data.get(key) != 0]
     if missing: raise ValueError('Missing profile fields: ' + ', '.join(missing))
     if not str(data['ieee']).startswith('0x') or len(data['ieee']) != 18:
         raise ValueError('Expected full 0x-prefixed IEEE address')
@@ -113,7 +115,8 @@ def load_profile(path):
     if data.get('force_test_transition') is True and (not data.get('native_image') or not data.get('native_sha256')):
         raise ValueError('force-test transition requires native_image and native_sha256')
     for key in ('image', 'mqtt_config', 'workdir', 'index_output', 'template_index'):
-        data[key] = str(Path(data[key]).expanduser().resolve())
+        if key in data:
+            data[key] = str(Path(data[key]).expanduser().resolve())
     if data.get('native_image'):
         data['native_image'] = str(Path(data['native_image']).expanduser().resolve())
     if data.get('network_lock_dir'):
@@ -130,7 +133,11 @@ def load_profile(path):
     import bseed_relay_auto_off
     bseed_relay_auto_off.validate(data)
     import bseed_relay_state_policy
-    bseed_relay_state_policy.validate(data)
+    if avatto:
+        from avatto_ota import validate_profile
+        validate_profile(data)
+    else:
+        bseed_relay_state_policy.validate(data)
     from bseed_pm_meter_waiver import validate as validate_meter_waiver
     validate_meter_waiver(data)
     from bseed_ota_block_policy import check_block_bytes, default_block_bytes
@@ -308,6 +315,13 @@ def restore_device_state(profile, confirmation):
 
 
 def make_index(profile):
+    if 'avatto_variant' in profile:
+        from avatto_ota import index_entry
+        entry = index_entry(profile)
+        destination = write_private_index(profile, entry)
+        return {'file': str(destination), 'image_sha256': profile['sha256'],
+                'image_size': entry['fileSize'], 'manufacturer_code': entry['manufacturerCode'],
+                'image_type': entry['imageType']}
     image = Path(profile['image']).read_bytes()
     if hashlib.sha256(image).hexdigest() != profile['sha256']:
         raise ValueError('Image SHA256 mismatch; no OTA index generated')
@@ -333,14 +347,19 @@ def make_index(profile):
         raise ValueError('Template entry version differs from signed-off OTA header')
     entry.update(fileName=Path(profile['image']).name, fileSize=len(image),
                  url=profile['url'], sha512=hashlib.sha512(image).hexdigest())
+    destination = write_private_index(profile, entry)
+    return {'file': str(destination), 'image_sha256': profile['sha256'],
+            'image_size': len(image), 'manufacturer_code': header[4], 'image_type': header[5]}
+
+
+def write_private_index(profile, entry):
     destination = Path(profile['index_output'])
     destination.parent.mkdir(parents=True, exist_ok=True)
     content = json.dumps([entry], indent=2) + '\n'
     if destination.exists() and destination.read_text(encoding='utf8') != content:
         raise ValueError('Refusing to overwrite a different private index: ' + str(destination))
     destination.write_text(content, encoding='utf8')
-    return {'file': str(destination), 'image_sha256': profile['sha256'],
-            'image_size': len(image), 'manufacturer_code': header[4], 'image_type': header[5]}
+    return destination
 
 
 def network_lock_path(profile, *, required=False):
@@ -409,7 +428,7 @@ def load_confirmation(profile, human):
 def record_postflash_candidate(profile):
     """Record software evidence without granting hardware acceptance or releasing
     network ownership. A passing postflash probe never authorizes another OTA."""
-    from bseed_network_campaign_lock import read_lock, update
+    from bseed_network_campaign_lock import read_lock, retired_postflash_owner, update
     work_lock = Path(profile['workdir']) / 'ACTIVE_LOCK.json'
     if not work_lock.is_file():
         raise RuntimeError('Campaign work lock missing at postflash acceptance')
@@ -422,14 +441,31 @@ def record_postflash_candidate(profile):
         raise RuntimeError('Campaign is not eligible for postflash acceptance')
     network_path = network_lock_path(profile, required=True)
     network = read_lock(network_path)
+    retired = False
     if not network or network.get('token') != token:
-        raise RuntimeError('Network campaign lock token mismatch')
+        network = retired_postflash_owner(network_path, profile['ieee'], token)
+        if not network:
+            raise RuntimeError('Network campaign lock token mismatch')
+        retired = True
     for field, expected in (('device', profile['device']), ('ieee', profile['ieee']),
                             ('image_sha256', profile['sha256'])):
         if network.get(field) != expected:
             raise RuntimeError('Network campaign identity mismatch: ' + field)
+    if 'avatto_variant' in profile and record['phase'] == 'postflash_candidate':
+        return True
     record['phase'] = 'postflash_candidate'
     record['candidate_at'] = dt.datetime.now(dt.timezone.utc).isoformat()
+    if retired:
+        work_lock.write_text(json.dumps(record, indent=2), encoding='utf8')
+        return True
+    if 'avatto_variant' in profile:
+        if network.get('phase') == 'ota_transfer_ok_postflash_unverified':
+            update(network_path, token, 'postflash_candidate',
+                   expected_phase='ota_transfer_ok_postflash_unverified', candidate_at=record['candidate_at'])
+        elif network.get('phase') != 'postflash_candidate':
+            raise RuntimeError('AVATTO shared transfer is not eligible for postflash candidate')
+        work_lock.write_text(json.dumps(record, indent=2), encoding='utf8')
+        return True
     work_lock.write_text(json.dumps(record, indent=2), encoding='utf8')
     update(network_path, token, 'postflash_candidate',
            candidate_at=record['candidate_at'])
@@ -449,6 +485,8 @@ def runner_args(profile, mode, *, confirm_unloaded=False, relay_off_record=None)
     for key, flag in keys: cmd.extend(['--' + flag, str(profile[key])])
     if profile.get('_profile_path'):
         cmd.extend(['--campaign-profile', profile['_profile_path']])
+    if 'avatto_variant' in profile and mode == 'flash':
+        cmd.extend(['--confirm-ieee', profile['ieee']])
     if profile.get('native_image'):
         cmd.extend(['--native-image', str(profile['native_image'])])
     if profile.get('relay_get_key'):
@@ -631,12 +669,27 @@ def verified_router_pm_candidate(profile):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', required=True, help='Private JSON profile outside git')
-    parser.add_argument('--mode', choices=['prepare', 'preflight', 'link-gate', 'qualify', 'check', 'flash', 'transition', 'transition-transfer', 'transition-finalize', 'rejoin', 'metadata', 'reconcile-installed', 'reconcile-source', 'abandon-source', 'provision-pm', 'audit-pm', 'postflash', 'reinterview', 'snapshot-state', 'restore-state', 'status'], required=True)
+    parser.add_argument('--mode', choices=['prepare', 'preflight', 'link-gate', 'qualify', 'check', 'flash', 'transition', 'transition-transfer', 'transition-finalize', 'rejoin', 'metadata', 'reconcile-installed', 'reconcile-source', 'abandon-source', 'provision-pm', 'audit-pm', 'postflash', 'reinterview', 'snapshot-state', 'restore-state', 'status', 'accept-hardware'], required=True)
     parser.add_argument('--confirm-ieee', help='Required for flash, transition, rejoin, metadata, reconciliation, abandonment, provision-pm and restore-state; must match profile IEEE exactly')
     parser.add_argument('--confirm-sha256', help='Abandon-source only: exact failed candidate SHA-256')
+    parser.add_argument('--avatto-receipt', help='Private hardware acceptance receipt for AVATTO accept-hardware')
     parser.add_argument('--confirm-load-unplugged', action='store_true', help='Flash/transition: operator just physically verified no appliance attached; required for non-PM and PM physical-proof route')
     args = parser.parse_args()
     profile = load_profile(args.profile)
+    avatto = 'avatto_variant' in profile
+    if avatto:
+        from avatto_ota import COMMON_MODES
+        if args.mode not in COMMON_MODES:
+            raise SystemExit('AVATTO allows only the same-role OTA lifecycle')
+    if args.mode == 'accept-hardware':
+        if not avatto or not args.avatto_receipt or args.confirm_ieee != profile['ieee']:
+            raise SystemExit('AVATTO hardware acceptance requires its private receipt and exact IEEE')
+        from avatto_ota import accept_hardware, campaign_mutation_lock
+        with campaign_mutation_lock(profile):
+            accept_hardware(profile, args.avatto_receipt)
+        return
+    if args.avatto_receipt:
+        raise SystemExit('--avatto-receipt requires --mode accept-hardware')
     transfer_only = args.mode == 'transition-transfer'
     finalize_only = args.mode == 'transition-finalize'
     if transfer_only or finalize_only:
@@ -653,7 +706,7 @@ def main():
         raise SystemExit('--confirm-load-unplugged is only valid for non-PM or pinned PM physical-proof flash')
     import bseed_relay_auto_off
     auto_off = bseed_relay_auto_off.enabled(profile)
-    if args.mode in ('flash', 'transition'):
+    if args.mode in ('flash', 'transition') and not avatto:
         from bseed_operator_load_policy import require_preserve_state_for_flash
         require_preserve_state_for_flash(profile)
     if args.mode in ('flash', 'transition') and auto_off:
@@ -797,6 +850,10 @@ def main():
         evidence = work / ('pm_provision_' + uuid.uuid4().hex + '.json')
         raise SystemExit(subprocess.call(provision_cmd(profile, args.confirm_ieee, evidence)))
     if args.mode == 'postflash':
+        if avatto:
+            from avatto_ota import record_software_candidate
+            record_software_candidate(profile)
+            return
         import uuid
         evidence = work / ('postflash_' + uuid.uuid4().hex + '.json')
         cmd = postflash_cmd(profile, evidence)
@@ -897,6 +954,9 @@ def main():
             raise SystemExit('Flash refused: supply --confirm-ieee with the exact target IEEE')
         if profile['preflash_role'] != profile['postflash_role']:
             raise SystemExit('Cross-role flash refused: use --mode transition for scoped rejoin')
+        if avatto:
+            from avatto_ota import validate_profile, verify_recovery
+            verify_recovery(profile, validate_profile(profile))
         if profile.get('non_pm') is True:
             from bseed_nonpm_recovery_gate import verify_recovery
             # Shape first (no device write before the gate's other checks pass).
@@ -929,6 +989,10 @@ def main():
         if interviewed:
             print('POSTOTA_INTERVIEW_UNCONFIRMED', interview, flush=True)
             raise SystemExit(interviewed)  # No provisioning or hardware acceptance on stale build.
+        if avatto:
+            from avatto_ota import record_software_candidate
+            record_software_candidate(profile)
+            return
         from bseed_relay_postflash_restore import restore_preserved_on
         restore_preserved_on(profile, "after_rejoin")
         if profile.get('require_pm'):

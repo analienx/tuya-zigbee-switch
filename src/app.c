@@ -36,6 +36,7 @@ static hal_task_t client_role_retry_task;
 static bool defer_client_role_init(void);
 
 static void apply_mains_client_defaults(void) {
+#ifndef AVATTO_NATIVE_OTA
     zigbee_switch_cluster_config stored_config;
 
     for (uint8_t i = 0; i < switch_clusters_cnt; i++) {
@@ -53,6 +54,7 @@ static void apply_mains_client_defaults(void) {
             ZCL_ONOFF_CONFIGURATION_BINDED_MODE_RISE;
         printf("Mains client: switch %d default binding mode -> RISE\r\n", i);
     }
+#endif
 }
 
 #endif

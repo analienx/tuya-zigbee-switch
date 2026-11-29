@@ -1,0 +1,69 @@
+{
+  "manufacturer_code": 4417,
+  "boards": {
+    "1g": {
+      "board": "MODULE_AVATTO_A_TS0001",
+      "manufacturer": "4rbqgcuv",
+      "model": "TS0001-AVB",
+      "config": "4rbqgcuv;TS0001-AVB;BC2u;LD2i;SD3u;RC0;",
+      "legacy_type": 43527,
+      "relay_endpoints": [2]
+    },
+    "2g": {
+      "board": "MODULE_AVATTO_A_TS0002",
+      "manufacturer": "mtnpt6ws",
+      "model": "TS0002-AVB",
+      "config": "mtnpt6ws;TS0002-AVB;BC2u;LD2i;SD3u;RC0;SD7u;RD4;",
+      "legacy_type": 43528,
+      "relay_endpoints": [3, 4]
+    }
+  },
+  "variants": {
+    "1g-router": {
+      "board": "1g", "role": "Router", "image_type": 65027,
+      "versions": [{
+        "version": 285356065, "build": "1.1.2-av1r1", "date": "20261129",
+        "seal": {
+          "source": "0ddf96a49bab2877d5b72f09f77be4b8e8270887",
+          "run_id": 46257713926,
+          "native_sha512": "4508bea60ecb2b3a0db2c2893962426150aabf0da63fb140813300856951792a0cb5f59e175ca40d0dfcb86953eb90883c1c47b71bccbc2bf4b0aee1379b756c",
+          "legacy_sha512": "fb9aaacfd1e412b114a089b5c2028c1aadfaeea00050ad4674a0efdd79c6b103959f41d78320d0f95173a70c5447803dbbe2f8d375336021237d4eb90c8df95f"
+        }
+      }]
+    },
+    "1g-client": {
+      "board": "1g", "role": "EndDevice", "image_type": 65028,
+      "versions": [{
+        "version": 285356065, "build": "1.1.2-av1c1", "date": "20261129",
+        "seal": {
+          "source": "0ddf96a49bab2877d5b72f09f77be4b8e8270887",
+          "run_id": 46257713926,
+          "native_sha512": "06765833259057538c0796026e53f4eba7078f55a10a3af18c9938090c1434ab3e96bad036269d3e7b9534997601464cff55147a170c1a5601c9dc0888739982"
+        }
+      }]
+    },
+    "2g-router": {
+      "board": "2g", "role": "Router", "image_type": 65029,
+      "versions": [{
+        "version": 285356065, "build": "1.1.2-av2r1", "date": "20261129",
+        "seal": {
+          "source": "0ddf96a49bab2877d5b72f09f77be4b8e8270887",
+          "run_id": 46257713926,
+          "native_sha512": "6f750150197d754dc041d7ca2ffb50495eaffb58603c43787b6ee8a2f53a8bf7629d62de2f4f468cdb067e4718df5334839adcc59bf01b6fcd9a6b9ea1126927",
+          "legacy_sha512": "1aa2102817330db5a58906323f0ec5929957e5e56e8ead4ae59a6fb01464c89384ed770a077e67fa5dfe1dfb05eeb1be433f6a5b6c265b288f92cca0054c9d78"
+        }
+      }]
+    },
+    "2g-client": {
+      "board": "2g", "role": "EndDevice", "image_type": 65030,
+      "versions": [{
+        "version": 285356065, "build": "1.1.2-av2c1", "date": "20261129",
+        "seal": {
+          "source": "0ddf96a49bab2877d5b72f09f77be4b8e8270887",
+          "run_id": 46257713926,
+          "native_sha512": "a7724a39221ef7bbbbb44d50d529ff4dee484bd68b1beac4b3ff0c0c2f999b5454183b6043e7ddf279452579d17a283931794d6191b2d2459c43fa15ad3170b9"
+        }
+      }]
+    }
+  }
+}

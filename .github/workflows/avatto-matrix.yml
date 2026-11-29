@@ -1,0 +1,132 @@
+name: AVATTO role matrix
+
+on:
+  push:
+    branches: ['ops/avatto-wrapper-*']
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'helper_scripts/**'
+      - 'Makefile'
+      - 'device_db.yaml'
+      - 'NVM_MIGRATIONS_VERSION'
+      - 'zigbee2mqtt/**'
+      - '.github/workflows/avatto-matrix.yml'
+  workflow_dispatch:
+    inputs:
+      legacy_wrapper_recipient:
+        description: Age public recipient for sealed legacy Router wrappers
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  variants:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.registry.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - run: sudo apt-get update && sudo apt-get install -y python3-yaml
+      - name: Check registry and select variants
+        id: registry
+        env:
+          EXPECTED_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          matrix="$(python3 helper_scripts/avatto_release.py matrix)"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: variants
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.variants.outputs.matrix) }}
+    env:
+      AVATTO_VARIANT: ${{ matrix.variant }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Install pinned SDK, toolchain and TC32 model
+        env:
+          TC32_EMULATOR_REV: 2e1bcaed762e3124b024047db981172d2b0395ba
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          sudo apt-get update
+          sudo apt-get install -y make python3-yaml python3-click curl wget unzip bzip2
+          make -C src/telink -f tools.mk sdk toolchain
+          git clone --quiet https://github.com/goyamamoto/tc32-devtools.git "$RUNNER_TEMP/tc32"
+          git -C "$RUNNER_TEMP/tc32" checkout --quiet --detach "$TC32_EMULATOR_REV"
+          echo "PYTHONPATH=$RUNNER_TEMP/tc32/emulator" >> "$GITHUB_ENV"
+          echo "TC32EMU_FLASH_SIZE=0x80000" >> "$GITHUB_ENV"
+      - name: Build and verify native firmware
+        run: make avatto/matrix
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: avatto-${{ matrix.variant }}-${{ env.EXPECTED_HEAD }}
+          path: build/avatto/${{ matrix.variant }}/
+
+  summary:
+    needs: [variants, build]
+    if: always() && needs.variants.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - run: sudo apt-get update && sudo apt-get install -y python3-yaml
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: avatto-*-${{ env.EXPECTED_HEAD }}
+          path: build/avatto-evidence
+      - name: Verify all four reports and propose seal hashes
+        run: python3 helper_scripts/avatto_release.py summary build/avatto-evidence
+      - uses: actions/upload-artifact@v4
+        with:
+          name: avatto-release-set-${{ env.EXPECTED_HEAD }}
+          path: |
+            RELEASE_SET.json
+            SEAL_PROPOSAL.json
+      - name: Package sealed legacy Router wrappers for the private operator
+        if: (github.event_name == 'workflow_dispatch' && inputs.legacy_wrapper_recipient != '') || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/ops/avatto-wrapper-'))
+        env:
+          LEGACY_WRAPPER_RECIPIENT: ${{ inputs.legacy_wrapper_recipient }}
+        run: |
+          set -euo pipefail
+          variants=(1g-router 2g-router)
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            read -r LEGACY_WRAPPER_RECIPIENT < .github/avatto-wrapper-recipient
+            variants=(1g-router)
+          fi
+          [[ "$LEGACY_WRAPPER_RECIPIENT" =~ ^age1[0-9a-z]+$ ]]
+          sudo apt-get install -y age
+          scratch="$(mktemp -d "$RUNNER_TEMP/avatto-migration.XXXXXX")"
+          trap 'rm -f "$scratch/legacy.ota"' EXIT
+          mkdir -p build/avatto-private
+          for variant in "${variants[@]}"; do
+            native="build/avatto-evidence/avatto-$variant-$EXPECTED_HEAD/forward.ota"
+            python3 helper_scripts/avatto_release.py wrap "$variant" "$native" "$scratch/legacy.ota"
+            age --recipient "$LEGACY_WRAPPER_RECIPIENT" --output "build/avatto-private/$variant.ota.age" "$scratch/legacy.ota"
+            rm -f "$scratch/legacy.ota"
+          done
+      - uses: actions/upload-artifact@v4
+        if: (github.event_name == 'workflow_dispatch' && inputs.legacy_wrapper_recipient != '') || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/ops/avatto-wrapper-'))
+        with:
+          name: avatto-legacy-encrypted-${{ env.EXPECTED_HEAD }}
+          path: build/avatto-private/*.age
+          if-no-files-found: error

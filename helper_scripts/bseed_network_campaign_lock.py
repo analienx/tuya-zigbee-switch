@@ -27,6 +27,10 @@ SOURCE_UNCHANGED_PHASE = 'source_unchanged_reconciled'
 ABANDONED_PHASE = 'source_unchanged_abandoned'
 DEFERRED_RECOVERY_PHASE = 'ota_transfer_complete_recovery_deferred'
 FAILED_POSTFLASH_PHASE = 'postflash_retention_failed_terminalized'
+UNVERIFIED_COMPLETION = 'ota_transfer_ok_postflash_unverified'
+PENDING_POSTFLASH = {UNVERIFIED_COMPLETION, 'postflash_candidate'}
+POSTFLASH_LEASE_SECONDS = 300
+POSTFLASH_WATCH_FIELD = 'postflash_lease_watch_seconds'
 
 
 def now_iso():
@@ -261,6 +265,94 @@ def recovery_path(base):
     return Path(base).with_suffix('.role-recovery-lock')
 
 
+def retired_postflash_path(path, ieee):
+    base, _ = _lease_group(path)
+    if not _IEEE_RE.fullmatch(ieee):
+        raise ValueError('Retired OTA ownership requires a full target IEEE')
+    return base.parent / 'retired-postflash' / (base.stem + '.' + ieee + '.json')
+
+
+def retired_postflash_owner(path, ieee, token):
+    saved = read_lock(retired_postflash_path(path, ieee))
+    return saved if saved and saved.get('ieee') == ieee and saved.get('token') == token else None
+
+
+def retire_idle_postflash(path, *, profile, work_path, token, proof, now=None):
+    """Archive exact completed ownership while retaining a shared per-device hold."""
+    path, work_path = Path(path), Path(work_path)
+    base, _ = _lease_group(path)
+    now = now or dt.datetime.now(dt.timezone.utc)
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', token):
+        raise ValueError('Invalid postflash campaign token')
+    with _coordinator_mutex(base):
+        owner = read_lock(path)
+        if owner is None or owner.get('token') != token or owner.get('phase') not in PENDING_POSTFLASH:
+            return False
+        if recovery_path(base).exists():
+            return False
+        peers = _active_slots(base)
+        if base != path:
+            singleton = read_lock(base)
+            if singleton:
+                peers.append(singleton)
+        if any(peer.get('token') != token and peer.get('phase') not in PENDING_POSTFLASH for peer in peers):
+            return False
+        work = json.loads(work_path.read_text(encoding='utf-8'))
+        identity = (profile['device'], profile['ieee'], profile['sha256'], token)
+        if (owner.get('device'), owner.get('ieee'), owner.get('image_sha256'), owner.get('token')) != identity:
+            raise ValueError('Shared postflash campaign identity differs')
+        if ((work.get('device'), work.get('ieee'), work.get('sha256'), work.get('token')) != identity
+                or work.get('phase') not in PENDING_POSTFLASH
+                or Path(work.get('network_lock') or '').resolve() != path.resolve()):
+            raise ValueError('Device postflash campaign identity differs')
+        response = work.get('response') or {}
+        if (response.get('status'), response.get('transaction'), (response.get('data') or {}).get('id')) != (
+                'ok', token, profile['ieee']):
+            raise ValueError('Postflash retirement requires matched OTA transport success')
+        if owner.get('completed') != work.get('completed') or owner.get('network_id') != profile['network_id']:
+            raise ValueError('Postflash completion or network changed')
+        completed = dt.datetime.fromisoformat(owner['completed'])
+        if completed.tzinfo is None or (now - completed).total_seconds() < POSTFLASH_LEASE_SECONDS:
+            return False
+        observed = dt.datetime.fromisoformat(proof['observed_at'])
+        if (observed.tzinfo is None or
+                (proof.get('network_id'), proof.get('ieee'), proof.get('ota_state'), proof.get('permit_join'),
+             proof.get('network_ota_active')) != (profile['network_id'], profile['ieee'], 'idle', False, False)
+                or (not proof.get('live_role') and proof.get('target_availability') != 'offline')
+                or not 0 <= (now - observed).total_seconds() <= 30):
+            raise ValueError('Postflash retirement requires a fresh, idle network and target observation')
+        retired = retired_postflash_path(path, profile['ieee'])
+        retired.parent.mkdir(parents=True, exist_ok=True)
+        if retired.exists():
+            raise RuntimeError('A prior archived postflash hold already exists for this IEEE')
+        receipt = work_path.parent / ('POSTFLASH_LEASE_RETIREMENT_' + token + '.json')
+        record = {'phase': DEFERRED_RECOVERY_PHASE, 'token': token, 'hardware_accepted': False,
+                  'completed': owner['completed'], 'retirement_due_seconds': POSTFLASH_LEASE_SECONDS,
+                  'retired_lease': str(retired), 'live': proof}
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=receipt.parent,
+                                         delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump(record, stream, indent=2)
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            temporary.replace(receipt)
+        finally:
+            temporary.unlink(missing_ok=True)
+        path.rename(retired)
+        return True
+
+
+def resolve_retired_postflash(path, ieee, token):
+    """Archive a reviewed device hold after the caller validates hardware evidence."""
+    base, _ = _lease_group(path)
+    with _coordinator_mutex(base):
+        retired = retired_postflash_path(path, ieee)
+        if not retired_postflash_owner(path, ieee, token):
+            raise RuntimeError('Exact retired postflash ownership required')
+        retired.rename(retired.with_name(retired.stem + '.' + token + '.reviewed'))
+
+
 @contextlib.contextmanager
 def role_recovery_window(profile):
     """Serialize rejoin with other recovery and exclude active OTA transports.
@@ -268,18 +360,32 @@ def role_recovery_window(profile):
     Preserve every per-device lease and its evidence. An unresolved transport
     (including a stale ota_running record) is not treated as completed.
     """
+    work = Path(profile['workdir']) / 'ACTIVE_LOCK.json'
     if not profile.get('parallel_role_transition'):
-        yield
-        return
-    own = require_profile_authority(profile)
+        # Legacy single-owner recovery keeps its original admission contract.
+        # Watched leases and archived holds use the shared recovery marker.
+        if profile.get('network_lock_shared') is not True or not work.is_file():
+            yield
+            return
+        own = require_profile_authority(profile)
+        token = json.loads(work.read_text(encoding='utf-8')).get('token')
+        owner = read_lock(own) or {}
+        watched = (owner.get('token') == token
+                   and owner.get(POSTFLASH_WATCH_FIELD) == POSTFLASH_LEASE_SECONDS)
+        if not watched and not retired_postflash_owner(own, profile['ieee'], token):
+            yield
+            return
+    else:
+        own = require_profile_authority(profile)
     base, _ = _lease_group(own)
     marker = recovery_path(base)
     allowed = {'ota_transfer_ok_postflash_unverified', 'postflash_candidate',
                ACCEPTED_PHASE, RECONCILED_PHASE, SOFTWARE_VERIFIED_PHASE}
     with _coordinator_mutex(base):
-        work = Path(profile['workdir']) / 'ACTIVE_LOCK.json'
         record = json.loads(work.read_text(encoding='utf8'))
         lease = read_lock(own)
+        if not lease or lease.get('token') != record.get('token'):
+            lease = retired_postflash_owner(own, profile['ieee'], record.get('token'))
         if not lease or (
                 record.get('device'), record.get('ieee'), record.get('sha256'),
                 record.get('phase'), Path(record.get('network_lock') or '').resolve(),
@@ -439,6 +545,8 @@ def acquire(path, *, network_id, token, device, ieee, image_sha256,
     with _coordinator_mutex(base):
         if recovery_path(base).exists():
             raise RuntimeError('Coordinator role recovery is in progress')
+        if retired_postflash_path(path, target).exists():
+            raise RuntimeError('Target has an unverified retired postflash campaign')
         slots = _active_slots(base)
         if triple:
             _validate_three_slot_admission(
@@ -646,7 +754,7 @@ def acquire(path, *, network_id, token, device, ieee, image_sha256,
     return record
 
 
-def update(path, token, phase, **extra):
+def update(path, token, phase, *, expected_phase=None, **extra):
     # Serialize updates with acquire/release; otherwise a stale os.replace()
     # could resurrect a terminal lease removed by the release transaction.
     path = Path(path)
@@ -657,6 +765,8 @@ def update(path, token, phase, **extra):
             raise RuntimeError('Network campaign lock disappeared')
         if current.get('token') != token:
             raise RuntimeError('Network campaign lock token mismatch')
+        if expected_phase is not None and current.get('phase') != expected_phase:
+            raise RuntimeError('Network campaign phase changed before update')
         updated = dict(current)
         updated.update(extra)
         updated['phase'] = phase
