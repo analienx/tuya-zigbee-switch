@@ -59,6 +59,7 @@ def observe_idle(profile):
 
     class OtaBridge(Bridge):
         online = None
+        availability = None
 
         def __init__(self, *args):
             super().__init__(*args)
@@ -66,11 +67,18 @@ def observe_idle(profile):
 
         def on_connect(self, client, user, flags, reason, properties):
             if not reason.is_failure:
-                client.subscribe([(self.base + '/+', 1), (self.base + '/bridge/state', 1)])
+                client.subscribe([(self.base + '/+', 1), (self.base + '/bridge/state', 1),
+                                  (self.base + '/' + profile['device'] + '/availability', 1)])
             super().on_connect(client, user, flags, reason, properties)
 
         def on_message(self, client, user, message):
             topic = message.topic.removeprefix(self.base + '/')
+            if topic == profile['device'] + '/availability':
+                try:
+                    availability = json.loads(message.payload)
+                except (ValueError, UnicodeDecodeError):
+                    availability = None
+                self.availability = availability.get('state') if isinstance(availability, dict) else availability
             if '/' not in topic or topic == 'bridge/state':
                 try:
                     value = json.loads(message.payload)
@@ -94,11 +102,16 @@ def observe_idle(profile):
                         10, 'Bridge and target OTA state are required for lease retirement')
         target = target_entry(bridge.inventory, profile['ieee'], profile['device'])
         address = target['network_address']
-        result = bridge.request('action', {'action': 'raw', 'params': {
-            'ieee_address': profile['ieee'], 'network_address': address,
-            'profile_id': 0, 'cluster_key': 2, 'zdo_params': [address],
-            'disable_response': False}}, 24)
-        live = parse_node_descriptor(result, address)
+        live_role = None
+        try:
+            result = bridge.request('action', {'action': 'raw', 'params': {
+                'ieee_address': profile['ieee'], 'network_address': address,
+                'profile_id': 0, 'cluster_key': 2, 'zdo_params': [address],
+                'disable_response': False}}, 24)
+            live_role = parse_node_descriptor(result, address)['role']
+        except (TimeoutError, ValueError):
+            if bridge.availability != 'offline':
+                raise
         time.sleep(3)  # Allow retained peer OTA states to settle before sampling.
         info = bridge.info
         coordinator = (info.get('coordinator') or {}).get('ieee_address')
@@ -110,7 +123,8 @@ def observe_idle(profile):
                 'ieee': profile['ieee'], 'ota_state': bridge.updates[profile['device']].get('state'),
                 'permit_join': info.get('permit_join'),
                 'network_ota_active': any(row.get('state') in ('updating', 'scheduled') for row in updates),
-                'live_role': live['role'], 'inventory_role': target.get('type'),
+                'live_role': live_role, 'target_availability': bridge.availability,
+                'inventory_role': target.get('type'),
                 'inventory_build': target.get('software_build_id')}
     finally:
         bridge.stop()

@@ -80,9 +80,10 @@ def pending_postflash(tmp_path):
     return path, p, work, proof, now
 
 
-def test_five_minute_retirement_releases_network_and_keeps_exact_device_hold(pending_postflash):
+@pytest.mark.parametrize('observed', [{'live_role': 'EndDevice'}, {'live_role': None, 'target_availability': 'offline'}])
+def test_five_minute_retirement_releases_network_and_keeps_exact_device_hold(pending_postflash, observed):
     path, p, work, proof, now = pending_postflash
-    kwargs = {'profile': p, 'work_path': work, 'token': 'one', 'proof': proof}
+    kwargs = {'profile': p, 'work_path': work, 'token': 'one', 'proof': {**proof, **observed}}
     assert not retire_idle_postflash(path, now=now - timedelta(seconds=1), **kwargs)
     before = work.read_bytes()
     assert retire_idle_postflash(path, now=now, **kwargs)

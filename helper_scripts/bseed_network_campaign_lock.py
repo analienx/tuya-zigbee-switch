@@ -317,7 +317,8 @@ def retire_idle_postflash(path, *, profile, work_path, token, proof, now=None):
         if (observed.tzinfo is None or
                 (proof.get('network_id'), proof.get('ieee'), proof.get('ota_state'), proof.get('permit_join'),
              proof.get('network_ota_active')) != (profile['network_id'], profile['ieee'], 'idle', False, False)
-                or not proof.get('live_role') or not 0 <= (now - observed).total_seconds() <= 30):
+                or (not proof.get('live_role') and proof.get('target_availability') != 'offline')
+                or not 0 <= (now - observed).total_seconds() <= 30):
             raise ValueError('Postflash retirement requires a fresh, idle network and target observation')
         retired = retired_postflash_path(path, profile['ieee'])
         retired.parent.mkdir(parents=True, exist_ok=True)
