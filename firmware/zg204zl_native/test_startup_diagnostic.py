@@ -108,3 +108,14 @@ class StartupDiagnostic(unittest.TestCase):
             self.assertEqual(sorted(int(stage) for stage in re.findall(rb'zg_boot_stage = (\d+);', source)),
                              sorted(diagnostic.STAGES))
             self.assertNotIn(b'drv_pm_lowPowerEnter();', result['src/app_main.c'])
+
+
+    def test_v0156_uses_its_release_date_independent_of_runner_clock(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.copy(root)
+            name = 'src/app_main.c'
+            result = diagnostic.sources(root, 'v0156-safe-switches')
+            self.assertEqual(set(result), {name, 'src/version_cfg.h'})
+            self.assertEqual(result[name].replace(b'"Nov 28 2026"', b'__DATE__'),
+                             (root / name).read_bytes())
