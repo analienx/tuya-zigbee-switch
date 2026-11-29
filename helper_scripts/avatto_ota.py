@@ -17,7 +17,8 @@ from bseed_socket_version_policy import number
 
 BASIC_ATTRS = (4, 5, 6, 0x4000, 0xff00)
 SWITCH_ATTRS = (0, 0x10, 0xff00, 0xff01, 0xff02, 0xff03, 0xff04, 0xff05)
-COMMON_MODES = {'prepare', 'preflight', 'check', 'flash', 'status', 'reinterview', 'postflash'}
+COMMON_MODES = {'prepare', 'preflight', 'check', 'flash', 'status', 'reinterview',
+                'postflash', 'accept-hardware'}
 
 
 def target_for(profile, registry):
@@ -285,6 +286,31 @@ def parse_query(message, ieee):
     return query
 
 
+def require_interview(work, lock, target):
+    for path in sorted(work.glob('postota_interview_*.json'), reverse=True):
+        proof = json.loads(path.read_text(encoding='utf-8'))
+        if (proof.get('campaign_token'), proof.get('candidate_sha256'), proof.get('target')) != (
+                lock['token'], lock['sha256'], lock['ieee']):
+            continue
+        if (proof.get('result') == 'build_refreshed_postflash_unverified'
+                and proof.get('fresh_inventory_observed') is True
+                and (proof.get('after') or {}).get('software_build_id') == target['build']):
+            return path.name
+    raise IdentityError('AVATTO postflash requires a successful fresh interview for this transfer')
+
+
+def campaign_mutation_lock(profile):
+    from bseed_network_campaign_lock import _coordinator_mutex
+    return _coordinator_mutex(Path(profile['workdir']) / 'AVATTO_CAMPAIGN.json')
+
+
+def record_software_candidate(profile):
+    from bseed_ota_campaign import record_postflash_candidate
+    postflash(profile)
+    with campaign_mutation_lock(profile):
+        record_postflash_candidate(profile)
+
+
 def postflash(profile):
     from bseed_z2m_device_state import Bridge
 
@@ -312,12 +338,13 @@ def postflash(profile):
     if (lock.get('ieee'), lock.get('sha256')) != (profile['ieee'], profile['sha256']) or \
             lock.get('phase') not in ('ota_transfer_ok_postflash_unverified', 'postflash_candidate'):
         raise IdentityError('AVATTO postflash requires the exact completed transfer lock')
+    interview = require_interview(work, lock, target)
     before = lock['avatto_preflash']
     if read_index(profile['avatto_probe_index_url']) != []:
         raise IdentityError('AVATTO native-identity probe requires a separate empty OTA index')
     bridge = QueryBridge(profile['mqtt_config'], profile['broker'])
     bridge.queries, bridge.listening = set(), False
-    evidence = {}
+    evidence = {'interview': interview}
     try:
         bridge.start()
         evidence['after'] = observe(bridge, profile, target, postflash=True)
@@ -338,3 +365,63 @@ def postflash(profile):
         evidence.update(at=datetime.now(timezone.utc).isoformat(), ieee=profile['ieee'],
                         sha256=profile['sha256'], token=lock['token'])
         write_json(work / ('avatto_postflash_' + uuid.uuid4().hex + '.json'), evidence)
+
+
+def accept_hardware(profile, receipt_path):
+    from bseed_ota_campaign import network_lock_path
+    from bseed_network_campaign_lock import ACCEPTED_PHASE, read_lock, release_accepted, update
+
+    target = validate_profile(profile)
+    path = Path(receipt_path).expanduser().resolve()
+    if not path.is_file() or path.is_relative_to(ROOT):
+        raise IdentityError('AVATTO hardware acceptance needs a private operator receipt')
+    receipt_bytes = path.read_bytes()
+    receipt = json.loads(receipt_bytes)
+    work = Path(profile['workdir'])
+    work_lock = work / 'ACTIVE_LOCK.json'
+    lock = json.loads(work_lock.read_text(encoding='utf-8'))
+    token = lock.get('token')
+    if ((lock.get('ieee'), lock.get('sha256'), lock.get('device')) !=
+            (profile['ieee'], profile['sha256'], profile['device'])
+            or not token or lock.get('phase') not in ('postflash_candidate', ACCEPTED_PHASE)):
+        raise IdentityError('AVATTO hardware acceptance requires this exact software candidate')
+    expected = {'ieee': profile['ieee'], 'sha256': profile['sha256'], 'token': token,
+                'variant': target['name'], 'build': target['build']}
+    checks = ('physical_relay_verified', 'direct_and_group_bindings_verified',
+              'role_recovery_verified', 'soak_requirements_met')
+    if (any(receipt.get(key) != value for key, value in expected.items())
+            or any(receipt.get(check) is not True for check in checks)):
+        raise IdentityError('AVATTO hardware evidence is incomplete or belongs to another campaign')
+    proof_name = receipt.get('postflash_evidence', '')
+    if not re.fullmatch(r'avatto_postflash_[a-f0-9]{32}\.json', proof_name):
+        raise IdentityError('AVATTO acceptance requires a named software proof from this workdir')
+    software = json.loads((work / proof_name).read_text(encoding='utf-8'))
+    if ((software.get('ieee'), software.get('sha256'), software.get('token')) != (
+            profile['ieee'], profile['sha256'], token) or software.get('software_candidate') is not True):
+        raise IdentityError('AVATTO software evidence is incomplete or belongs to another campaign')
+    receipt_hash = digest(receipt_bytes)
+    network_path = network_lock_path(profile, required=True)
+    authority = read_lock(network_path) or {}
+    if lock.get('phase') == ACCEPTED_PHASE:
+        if lock.get('hardware_receipt_sha256') != receipt_hash:
+            raise IdentityError('AVATTO campaign already holds a different acceptance receipt')
+        if authority.get('token') != token:
+            return
+    if ((authority.get('ieee'), authority.get('image_sha256'), authority.get('token')) != (
+            profile['ieee'], profile['sha256'], token) or
+            authority.get('phase') not in ('postflash_candidate', ACCEPTED_PHASE)):
+        raise IdentityError('AVATTO shared lock does not match this accepted device')
+    if authority.get('phase') == 'postflash_candidate':
+        update(network_path, token, ACCEPTED_PHASE, expected_phase='postflash_candidate',
+               hardware_receipt_sha256=receipt_hash)
+    elif authority.get('hardware_receipt_sha256') != receipt_hash:
+        raise IdentityError('AVATTO shared lock already records another receipt')
+    pending = work_lock.with_name('ACCEPTANCE_' + uuid.uuid4().hex + '.json')
+    lock.update(phase=ACCEPTED_PHASE, hardware_receipt_sha256=receipt_hash)
+    write_json(pending, lock)
+    pending.replace(work_lock)
+    try:
+        release_accepted(network_path, token)
+    except RuntimeError:
+        if (read_lock(network_path) or {}).get('token') == token:
+            raise

@@ -171,6 +171,54 @@ def test_raw_basic_requires_fresh_target_response_and_reports_exact_query():
     assert avatto_ota.parse_query(msg, '0x0000000000000002') is None
 
 
+def test_postflash_interview_evidence_is_bound_to_the_transfer(tmp_path):
+    lock = {'ieee': '0x0000000000000001', 'token': 'current', 'sha256': 'a' * 64}
+    target = {'build': '1.1.2-av1r1'}
+    path = tmp_path / 'postota_interview_example.json'
+    proof = {'campaign_token': 'previous', 'candidate_sha256': lock['sha256'], 'target': lock['ieee'],
+             'result': 'build_refreshed_postflash_unverified', 'fresh_inventory_observed': True,
+             'after': {'software_build_id': target['build']}}
+    release.write_json(path, proof)
+    with pytest.raises(IdentityError, match='fresh interview'):
+        avatto_ota.require_interview(tmp_path, lock, target)
+    release.write_json(path, {**proof, 'campaign_token': lock['token']})
+    assert avatto_ota.require_interview(tmp_path, lock, target) == path.name
+
+
+def test_operator_receipt_releases_only_the_matching_hardware_campaign(router_campaign, tmp_path):
+    from bseed_ota_campaign import network_lock_path
+
+    registry, profile = router_campaign
+    target = release.candidate(profile['avatto_variant'], registry)
+    work, authority = tmp_path / 'work', tmp_path / 'authority'
+    work.mkdir()
+    authority.mkdir()
+    profile.update(device='fixture', workdir=str(work), network_lock_dir=str(authority),
+                   network_lock_shared=True, network_id='0x0000000000000002')
+    token, phase = 'campaign-token', 'postflash_candidate'
+    lock = {'ieee': profile['ieee'], 'sha256': profile['sha256'], 'device': profile['device'],
+            'phase': phase, 'token': token}
+    release.write_json(work / 'ACTIVE_LOCK.json', lock)
+    network = network_lock_path(profile, required=True)
+    release.write_json(network, {**lock, 'image_sha256': profile['sha256']})
+    proof = work / ('avatto_postflash_' + 'a' * 32 + '.json')
+    release.write_json(proof, {**lock, 'software_candidate': True})
+    receipt = tmp_path / 'acceptance.json'
+    evidence = {**lock, 'variant': target['name'], 'build': target['build'],
+                'postflash_evidence': proof.name, 'physical_relay_verified': True,
+                'direct_and_group_bindings_verified': True, 'role_recovery_verified': True,
+                'soak_requirements_met': True}
+    release.write_json(receipt, {**evidence, 'physical_relay_verified': False})
+    with pytest.raises(IdentityError, match='hardware evidence'):
+        avatto_ota.accept_hardware(profile, receipt)
+    assert network.is_file()
+    release.write_json(receipt, evidence)
+    avatto_ota.accept_hardware(profile, receipt)
+    avatto_ota.accept_hardware(profile, receipt)
+    assert release.read_json(work / 'ACTIVE_LOCK.json')['phase'] == 'postflash_accepted'
+    assert not network.exists()
+
+
 @pytest.mark.parametrize('name,pins', [('1g-router', ['D3']), ('2g-router', ['D3', 'D7'])])
 def test_avatto_endpoints_bound_dimmer_and_detached_mode_survive_reboot(name, pins):
     target = release.candidate(name, release.load_registry())
@@ -202,7 +250,7 @@ def test_avatto_endpoints_bound_dimmer_and_detached_mode_survive_reboot(name, pi
             device.wait_for_cmd_send(switch, ZCL_CLUSTER_LEVEL_CONTROL, ZCL_CMD_LEVEL_STOP_WITH_ON_OFF)
         endpoints = target['relay_endpoints']
         for ep in endpoints:
-            assert device.read_zigbee_attr(ep, ZCL_CLUSTER_GROUPS, ZCL_ATTR_GROUP_NAME_SUPPORT) == '0'
+            assert int(device.read_zigbee_attr(ep, ZCL_CLUSTER_GROUPS, ZCL_ATTR_GROUP_NAME_SUPPORT), 16) == 0
             assert device.zcl_relay_get(ep) == '0'
             device.clear_events()
             device.zcl_relay_on(ep)

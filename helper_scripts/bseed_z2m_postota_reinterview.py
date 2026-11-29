@@ -111,6 +111,7 @@ def main():
     client.on_connect=connected;client.on_message=received
     evidence={'at':dt.datetime.now().astimezone().isoformat(),'target':a.ieee,'token':token,
               'requested':False,'result':'unconfirmed','writes':0,'relay_commands':0}
+    evidence.update(campaign_token=lock['token'], candidate_sha256=a.image_sha256)
     before=None;after=None
     client.connect(a.broker,1883,10);client.loop_start()
     try:

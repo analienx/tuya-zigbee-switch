@@ -527,7 +527,8 @@ def main():
         elif topic == resp and state['sent']:
             if not matches_response(data, token, args.device, args.ieee):
                 log('ignored_foreign_response', {'target': (data.get('data') or {}).get('id'), 'transaction': data.get('transaction')}); return
-            if avatto and (data.get('transaction') != token or (data.get('data') or {}).get('id') != args.ieee):
+            if avatto and (data.get('transaction') != token or (data.get('status') == 'ok'
+                           and (data.get('data') or {}).get('id') != args.ieee)):
                 return
             state['result'] = data; log('target_response', data); answered.set()
         elif topic == base + '/bridge/logging' and state['sent']:

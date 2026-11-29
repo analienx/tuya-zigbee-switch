@@ -646,7 +646,7 @@ def acquire(path, *, network_id, token, device, ieee, image_sha256,
     return record
 
 
-def update(path, token, phase, **extra):
+def update(path, token, phase, *, expected_phase=None, **extra):
     # Serialize updates with acquire/release; otherwise a stale os.replace()
     # could resurrect a terminal lease removed by the release transaction.
     path = Path(path)
@@ -657,6 +657,8 @@ def update(path, token, phase, **extra):
             raise RuntimeError('Network campaign lock disappeared')
         if current.get('token') != token:
             raise RuntimeError('Network campaign lock token mismatch')
+        if expected_phase is not None and current.get('phase') != expected_phase:
+            raise RuntimeError('Network campaign phase changed before update')
         updated = dict(current)
         updated.update(extra)
         updated['phase'] = phase

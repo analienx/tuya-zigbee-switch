@@ -447,8 +447,18 @@ def record_postflash_candidate(profile):
                             ('image_sha256', profile['sha256'])):
         if network.get(field) != expected:
             raise RuntimeError('Network campaign identity mismatch: ' + field)
+    if 'avatto_variant' in profile and record['phase'] == 'postflash_candidate':
+        return True
     record['phase'] = 'postflash_candidate'
     record['candidate_at'] = dt.datetime.now(dt.timezone.utc).isoformat()
+    if 'avatto_variant' in profile:
+        if network.get('phase') == 'ota_transfer_ok_postflash_unverified':
+            update(network_path, token, 'postflash_candidate',
+                   expected_phase='ota_transfer_ok_postflash_unverified', candidate_at=record['candidate_at'])
+        elif network.get('phase') != 'postflash_candidate':
+            raise RuntimeError('AVATTO shared transfer is not eligible for postflash candidate')
+        work_lock.write_text(json.dumps(record, indent=2), encoding='utf8')
+        return True
     work_lock.write_text(json.dumps(record, indent=2), encoding='utf8')
     update(network_path, token, 'postflash_candidate',
            candidate_at=record['candidate_at'])
@@ -652,9 +662,10 @@ def verified_router_pm_candidate(profile):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', required=True, help='Private JSON profile outside git')
-    parser.add_argument('--mode', choices=['prepare', 'preflight', 'link-gate', 'qualify', 'check', 'flash', 'transition', 'transition-transfer', 'transition-finalize', 'rejoin', 'metadata', 'reconcile-installed', 'reconcile-source', 'abandon-source', 'provision-pm', 'audit-pm', 'postflash', 'reinterview', 'snapshot-state', 'restore-state', 'status'], required=True)
+    parser.add_argument('--mode', choices=['prepare', 'preflight', 'link-gate', 'qualify', 'check', 'flash', 'transition', 'transition-transfer', 'transition-finalize', 'rejoin', 'metadata', 'reconcile-installed', 'reconcile-source', 'abandon-source', 'provision-pm', 'audit-pm', 'postflash', 'reinterview', 'snapshot-state', 'restore-state', 'status', 'accept-hardware'], required=True)
     parser.add_argument('--confirm-ieee', help='Required for flash, transition, rejoin, metadata, reconciliation, abandonment, provision-pm and restore-state; must match profile IEEE exactly')
     parser.add_argument('--confirm-sha256', help='Abandon-source only: exact failed candidate SHA-256')
+    parser.add_argument('--avatto-receipt', help='Private hardware acceptance receipt for AVATTO accept-hardware')
     parser.add_argument('--confirm-load-unplugged', action='store_true', help='Flash/transition: operator just physically verified no appliance attached; required for non-PM and PM physical-proof route')
     args = parser.parse_args()
     profile = load_profile(args.profile)
@@ -663,6 +674,15 @@ def main():
         from avatto_ota import COMMON_MODES
         if args.mode not in COMMON_MODES:
             raise SystemExit('AVATTO allows only the same-role OTA lifecycle')
+    if args.mode == 'accept-hardware':
+        if not avatto or not args.avatto_receipt or args.confirm_ieee != profile['ieee']:
+            raise SystemExit('AVATTO hardware acceptance requires its private receipt and exact IEEE')
+        from avatto_ota import accept_hardware, campaign_mutation_lock
+        with campaign_mutation_lock(profile):
+            accept_hardware(profile, args.avatto_receipt)
+        return
+    if args.avatto_receipt:
+        raise SystemExit('--avatto-receipt requires --mode accept-hardware')
     transfer_only = args.mode == 'transition-transfer'
     finalize_only = args.mode == 'transition-finalize'
     if transfer_only or finalize_only:
@@ -824,9 +844,8 @@ def main():
         raise SystemExit(subprocess.call(provision_cmd(profile, args.confirm_ieee, evidence)))
     if args.mode == 'postflash':
         if avatto:
-            from avatto_ota import postflash
-            postflash(profile)
-            record_postflash_candidate(profile)
+            from avatto_ota import record_software_candidate
+            record_software_candidate(profile)
             return
         import uuid
         evidence = work / ('postflash_' + uuid.uuid4().hex + '.json')
@@ -964,9 +983,8 @@ def main():
             print('POSTOTA_INTERVIEW_UNCONFIRMED', interview, flush=True)
             raise SystemExit(interviewed)  # No provisioning or hardware acceptance on stale build.
         if avatto:
-            from avatto_ota import postflash
-            postflash(profile)
-            record_postflash_candidate(profile)
+            from avatto_ota import record_software_candidate
+            record_software_candidate(profile)
             return
         from bseed_relay_postflash_restore import restore_preserved_on
         restore_preserved_on(profile, "after_rejoin")
