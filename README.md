@@ -10,6 +10,45 @@ Exact device identity. Independent relay control. PM telemetry. Router and mains
 [![PM role matrix](https://github.com/analienx/tuya-zigbee-switch/actions/workflows/bseed-pm-matrix.yml/badge.svg?branch=main)](https://github.com/analienx/tuya-zigbee-switch/actions/workflows/bseed-pm-matrix.yml)
 [![Telink Router TC32](https://github.com/analienx/tuya-zigbee-switch/actions/workflows/telink-router-ci.yml/badge.svg?branch=main)](https://github.com/analienx/tuya-zigbee-switch/actions/workflows/telink-router-ci.yml)
 
+## Firmware architecture
+
+One common firmware foundation, hardware-specific profiles and independently validated releases. The diagram shows the existing platform and the proposed AVATTO extension; it does not imply that every feature is available on every board.
+
+```mermaid
+flowchart TD
+    A["Romasku firmware foundation / Telink SDK"]
+    subgraph CORE["Shared Telink firmware capabilities"]
+      N["Router recovery and child parenting"]
+      C["Mains Client parent selection and rejoin"]
+      O["OTA, persistence and diagnostics"]
+      S["Switch, relay, binding and LED engine"]
+    end
+    A --> CORE
+    CORE --> P["BSEED TS011F-BS-PM / TS011F-BS"]
+    CORE --> W["BSEED TS0726 wall switches"]
+    CORE -.-> V["AVATTO ZWSM16-1 / ZWSM16-2 — planned"]
+    P --> PR["Router and mains Client release lines"]
+    W --> WR["Separately controlled release train"]
+    V -.-> VR["1-gang Router / Client"]
+    V -.-> VC["2-gang Router / Client"]
+    PR --> G["Exact-SHA hosted CI → sealed artifact → hardware acceptance"]
+    WR --> G
+    VR -.-> G
+    VC -.-> G
+    classDef foundation fill:#334155,color:#fff,stroke:#64748b
+    classDef shared fill:#dbeafe,color:#172554,stroke:#2563eb
+    classDef existing fill:#e2e8f0,color:#0f172a,stroke:#64748b
+    classDef planned fill:#ccfbf1,color:#134e4a,stroke:#0d9488,stroke-dasharray:5 3
+    class A,G foundation
+    class N,C,O,S shared
+    class P,W,PR,WR existing
+    class V,VR,VC planned
+```
+
+**Solid lines:** existing platform paths (see release status for hardware acceptance). **Dashed lines:** proposed AVATTO hardened release train, not released or authorized for installation. The existing upstream AVATTO relay profiles are not new hardened releases. GPIO mappings, relay behavior, metering and OTA identities remain board-specific. Native motion firmware is maintained separately from this switch/relay architecture.
+
+[Shared link policy](docs/bseed_link_policy.md) · [AVATTO implementation roadmap (#169)](https://github.com/analienx/tuya-zigbee-switch/issues/169) · [Device support database](docs/supported_devices.md)
+
 ## Start with the right guide
 
 | I want to… | Open |
