@@ -174,8 +174,6 @@ def build(target):
         f'OTA_FILE={native}',
         f"OTA_VERSION={target['version']}",
     ]
-    if target['role'] == 'EndDevice':
-        flags.append('MAINS_CLIENT_DEBOUNCE_MS=50')
     subprocess.run(base + ['clean'], cwd=ROOT, check=True)
     subprocess.run(base + ['build', 'ota', *flags], cwd=ROOT, check=True)
 

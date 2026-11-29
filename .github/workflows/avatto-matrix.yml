@@ -27,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.EXPECTED_HEAD }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - run: sudo apt-get update && sudo apt-get install -y python3-yaml
       - name: Check registry and select variants
         id: registry
@@ -49,7 +49,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.EXPECTED_HEAD }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Install pinned SDK, toolchain and TC32 model
         env:
           TC32_EMULATOR_REV: 2e1bcaed762e3124b024047db981172d2b0395ba
@@ -78,7 +78,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.EXPECTED_HEAD }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - run: sudo apt-get update && sudo apt-get install -y python3-yaml
       - uses: actions/download-artifact@v4
         with:

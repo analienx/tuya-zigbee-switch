@@ -34,6 +34,11 @@ def split_manufacturer(manufacturer):
 
 
 def require_increasing(profile, registry=None):
+    if 'avatto_variant' in profile:
+        from avatto_ota import verify_campaign
+        target, _, source_version = verify_campaign(profile)
+        return {'source_version': source_version, 'target_version': target['version'],
+                'target_role': target['role']}
     registry = load_registry(DEFAULT_REGISTRY) if registry is None else registry
     if 'force_test_transition' in profile and profile['force_test_transition'] is not True and profile['force_test_transition'] is not False:
         raise IdentityError('force_test_transition must be an explicit Boolean')
