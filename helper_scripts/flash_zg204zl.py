@@ -169,9 +169,9 @@ def qualify(port):
         return False
     if not pinned.set_sws_speed(port, port.baudrate * divider / 2):
         return False
-    if any(pinned.sws_read_data(port, 0xB2) != bytes([divider]) for _ in range(2)):
+    if any(pinned.sws_read_data(port, 0xB2) != [divider] for _ in range(2)):
         return False
-    if any(pinned.sws_read_data(port, 0x602) != b'\x05' for _ in range(2)):
+    if any(pinned.sws_read_data(port, 0x602) != [5] for _ in range(2)):
         return False
     print(f'QUALIFIED SWIRE DIVIDER {divider}; CPU STOPPED', flush=True)
     return True
@@ -237,9 +237,10 @@ def writer(reader, image, port, folder, report, *, divider=None, exact_clock=Fal
                     child.wait()
         if child.returncode:
             raise RuntimeError(f'Programmer exited {child.returncode}. See write.log; do not retry the write.')
-    if divider is not None and clock_marker(divider) not in (
-            folder / 'write.log').read_text(encoding='utf-8', errors='replace'):
-        raise RuntimeError('Programmer did not confirm the qualified clock. Inspect write.log.')
+    if divider is not None:
+        log = (folder / 'write.log').read_text(encoding='utf-8', errors='replace')
+        if clock_marker(divider) not in log or 'Done!' not in log:
+            raise RuntimeError('Programmer did not confirm the qualified clock and completion. Inspect write.log.')
 
 
 def confirm_stopped(port, divider):
