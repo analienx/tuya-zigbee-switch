@@ -53,7 +53,7 @@ def native_sources(root):
     ht = h.read_text()
     ht = replace_once(ht, "    uint8_t cfg_attr[13], diag_attr[13];",
         """    uint8_t cfg_attr[13], diag_attr[13];
-    uint32_t config_window, battery_sample_at;
+    uint32_t config_window, battery_sample_at, optional_window;
     uint8_t config_window_seen, cfg_uncertain, battery_seen, cfg_slot;
     uint8_t config_diag[15];""")
     ht = replace_once(ht, "#define NC_LUX 2", "#define NC_LUX 2\n#define NC_PREVIOUS 4")
@@ -61,6 +61,8 @@ def native_sources(root):
         """void nc_cfg_export(void);
 int nc_cfg_reconcile(void);
 int nc_config_window(uint32_t now);
+int nc_optional_window(uint32_t now);
+void nc_port_optional_poll(void);
 int nc_config_request(uint16_t source, uint16_t profile, int unicast, int secured,
                       const uint8_t *frame, unsigned length);
 uint32_t nc_normal_poll(uint32_t legacy_qs);
@@ -129,10 +131,21 @@ void nc_init(void) {
     new = """/* A fixed 25 s fast-poll session, followed by a 35 s cooldown.
  * Unsigned elapsed time is safe across the RTC's 32-bit rollover. */
 int nc_config_window(uint32_t now) {
-    if (nc.config_window_seen && (uint32_t)(now - nc.config_window) < 60000u)
+    if ((nc.config_window_seen & 1) && (uint32_t)(now - nc.config_window) < 60000u)
         return 0;
     nc.config_window = now;
-    nc.config_window_seen = 1;
+    nc.config_window_seen |= 1;
+    return 1;
+}
+
+/* Motion/join use a separate budget, never consume the config allowance.
+ * Low/stale voltage constrains optional wakeups, not essential traffic. */
+int nc_optional_window(uint32_t now) {
+    if (!nc_port_joined() || !nc.battery_seen || now - nc.battery_sample_at > 120000u ||
+        nc_port_battery() < 2200) return 0;
+    if ((nc.config_window_seen & 2) && now - nc.optional_window < 60000u) return 0;
+    nc.optional_window = now;
+    nc.config_window_seen |= 2;
     return 1;
 }
 
@@ -258,6 +271,9 @@ int nc_port_nv_read(uint8_t raw[12]) {""")
     return status == NV_SUCC;""")
     pt = replace_once(pt, "void nc_port_fast_poll(void) { app_fastPollWindow(3000); }",
         """void nc_port_fast_poll(void) { app_fastPollWindow(3000); }
+void nc_port_optional_poll(void) {
+    if (nc_optional_window(nc_port_now())) app_fastPollWindow(3000);
+}
 void nc_port_profile_apply(void) {
     g_zcl_pollCtrlAttrs.longPollInterval =
         nc_normal_poll((u32)g_zcl_illuminanceAttrs.cfg.measureInterval * 4);
@@ -284,7 +300,7 @@ void nc_port_profile_apply(void) {
         {
             uint32_t now = nc_port_now(), age = (now - nc.battery_sample_at) / 1000u;
             nc.config_diag[7] = nc.cfg_uncertain;
-            nc.config_diag[8] = nc.config_window_seen && now - nc.config_window < 25000u;
+            nc.config_diag[8] = (nc.config_window_seen & 1) && now - nc.config_window < 25000u;
             nc.config_diag[9] = g_zcl_pollCtrlAttrs.longPollInterval >> 2;
             nc.config_diag[10] = nc.cfg.reserved;
             nc_put16(nc.config_diag + 11, !nc.battery_seen ? 65535 : age > 65534 ? 65534 : (uint16_t)age);
@@ -311,6 +327,17 @@ void nc_port_profile_apply(void) {
     control = replace_once(control, "    if (!nc_port_master()) return NC_MASTER_OFF;",
         "    if (nc.cfg_uncertain && !nc.cfg_present) return NC_CONFIG_UNCERTAIN;\n"
         "    if (!nc_port_master()) return NC_MASTER_OFF;")
+    control = replace_once(control, "    if (nc.reason == NC_ADMIT) {",
+        "    if (nc.reason == NC_ADMIT) {\n        nc_port_optional_poll();")
+    control = replace_once(control, "    nc_tx_scan();\n    nc_tx_service();",
+        """    if (nc_port_joined()) {
+        if (!(nc.config_window_seen & 4)) {
+            nc.config_window_seen |= 4;
+            nc_port_optional_poll();
+        }
+    } else nc.config_window_seen &= ~4;
+    nc_tx_scan();
+    nc_tx_service();""")
     ht = replace_once(ht, "NC_RESUMED, NC_NO_BINDING };", "NC_RESUMED, NC_NO_BINDING, NC_CONFIG_UNCERTAIN };")
     transport = replace_once(tx.read_text(),
         "(nc.want_native && (r->caps & NC_LEVEL))",
@@ -341,6 +368,8 @@ void nc_port_profile_apply(void) {
                                  "void host_time(uint32_t ms) { now = ms; nc_battery_sample(); }")
         host_text += "\nvoid host_stale_time(uint32_t ms) { now = ms; }\n"
         host_text += "\nvoid nc_port_profile_apply(void) {}\n"
+        # Host native fast-poll counters represent essential Time/Level requests.
+        host_text += "void nc_port_optional_poll(void) {}\n"
         host_text += "static uint8_t legacy[12], legacy_present;\n"
         host_text += "void host_legacy(const uint8_t *raw) { memcpy(legacy, raw, 12); legacy_present=1; }\n"
         host_text += "int nc_port_nv_read_legacy(uint8_t raw[12]) { if (!legacy_present) return 0; memcpy(raw,legacy,12); return 1; }\n"
@@ -361,6 +390,7 @@ def sources(root):
     app_cfg = root / "src/app_cfg.h"
     cb = root / "src/zcl_appCb.c"
     battery = root / "src/battery.c"
+    zcb = root / "src/zb_appCb.c"
     if baseline.git_blob_sha(battery.read_bytes()) != "a33788beff6f8aac8bcfa568f24d73c2f7ff5cb4":
         raise ValueError("Battery source pin changed")
     batt = replace_once(battery.read_text(), '#include "battery.h"', '#include "battery.h"\n#include "nc.h"')
@@ -376,6 +406,15 @@ def sources(root):
         return pCmd->newLongPollInterval == g_zcl_pollCtrlAttrs.longPollInterval ?
             ZCL_STA_SUCCESS : ZCL_STA_INVALID_VALUE;
     return test_set_measure_longpoll_interval(pCmd->newLongPollInterval >> 2);""")
+    # Keep one upstream poll owner, but compare remaining time, not the
+    # timer's original duration. A later essential 3 s read must not inherit
+    # a nearly expired 3 s window. Configuration/optional budgets stay separate.
+    zbt = replace_once(zcb.read_text(), "static ev_timer_event_t *timerFastPollEvt;",
+        "static ev_timer_event_t *timerFastPollEvt;\nstatic u32 fastPollUntil;\nextern u32 rtcMs;")
+    zbt = replace_once(zbt, "if(timerFastPollEvt->timeout >= ms)",
+        "if((s32)(fastPollUntil - rtcMs) >= (s32)ms)")
+    zbt = replace_once(zbt, "timerFastPollEvt = TL_ZB_TIMER_SCHEDULE(app_fastPollTimerCb, NULL, ms);",
+        "timerFastPollEvt = TL_ZB_TIMER_SCHEDULE(app_fastPollTimerCb, NULL, ms);\n\tfastPollUntil = timerFastPollEvt ? rtcMs + ms : 0;")
     # Run only AFTER the pinned v0156 safe-switches overlay.
     return {
         version: replace_once(version.read_text(),
@@ -388,6 +427,7 @@ def sources(root):
                               "NV_ITEM_APP_NATIVE_CFG,\n\tNV_ITEM_APP_NATIVE_CFG_V2\n"),
         cb: callback,
         battery: batt,
+        zcb: zbt,
         **native_sources(root / "src"),
     }
 
