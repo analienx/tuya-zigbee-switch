@@ -38,7 +38,8 @@ void nc_rejection(''')
     control = rep(control, "    delay = nc_tx_delay();",
         """    delay = nc_tx_delay();
     if (nc.config_window_seen & 8) {
-        uint32_t d = 5000u - (nc_port_now() - nc.born);
+        uint32_t elapsed = nc_port_now() - nc.born;
+        uint32_t d = elapsed >= 5000u ? 1 : 5000u - elapsed;
         if (!delay || d < delay) delay = d;
     }""")
     t = rep(t, 'static int flying(', '''enum { PREV_NONE, PREV_LEVEL, PREV_ONOFF, PREV_COMMAND };
@@ -64,21 +65,28 @@ static int flying(''')
  * priorities remain higher than this candidate fast-poll request. */
 void nc_lighting_burst_service(void) {
     unsigned i;
-    int active = 0;
+    uint8_t requested = 0;
     uint32_t now = nc_port_now();
-    if (nc.want_native == 3 && now - nc.born < 5000u &&
-        nc_port_joined() && nc.battery_seen &&
-        now - nc.battery_sample_at <= 120000u && nc_port_battery() >= 2200) {
+    if (nc.want_native == 3 && nc_port_joined() &&
+        !nc.clock.pending && !nc.clock.sending) {
+        int burst = now - nc.born < 5000u && nc.battery_seen &&
+            now - nc.battery_sample_at <= 120000u && nc_port_battery() >= 2200;
         for (i = 0; i < NC_MAX_DST; i++) {
             nc_dst_t *r = &nc.dst[i];
-            if (eligible(r) && (r->flags & NC_PENDING) &&
-                r->state != TX_BLOCKED && r->state != TX_FAILED &&
-                r->state != TX_DONE) { active = 1; break; }
+            if (!eligible(r) || !(r->flags & NC_PENDING) ||
+                r->state == TX_BLOCKED || r->state == TX_FAILED ||
+                r->state == TX_DONE) continue;
+            if (burst) { requested = 8; break; }
+            /* After burst expiry or low VBAT, poll at the existing 1 s
+             * rate only while a real response is still expected. */
+            if (previous_read(r) && r->fly_gen == nc.generation &&
+                r->read_value == PREV_UNKNOWN && !(r->flags & NC_REJECTED) &&
+                ((r->state == TX_FLY && !nc_due(now, r->due - 27000u)) ||
+                 (r->state == TX_READ_WAIT && !nc_due(now, r->due)))) requested = 16;
         }
     }
-    if (active != !!(nc.config_window_seen & 8)) {
-        if (active) nc.config_window_seen |= 8;
-        else nc.config_window_seen &= ~8;
+    if (requested != (nc.config_window_seen & 24)) {
+        nc.config_window_seen = (nc.config_window_seen & ~24) | requested;
         nc_port_lighting_poll();
     }
 }
@@ -169,6 +177,7 @@ void nc_previous_response(const nc_addr_t *addr, uint8_t seq,
             /* A valid negative response is an application rejection, not loss.
              * Keep the APS slot until real completion. */
             r->flags |= NC_REJECTED;
+            r->read_value = p[2];
             nc.last_zcl = p[2];
             if (r->state == TX_READ_WAIT) {
                 previous_error(r);
@@ -197,11 +206,16 @@ void nc_confirm(''')
         nc.last_aps = status;''')
     t = rep(t, 'if (r->fly_gen != nc.generation) {\n            r->state = TX_READY; r->due = nc_port_now(); r->tries = 0; return;\n        }',
         '''if (r->fly_gen != nc.generation) {
+            /* An older OFF can complete after the new motion edge. Record a
+             * successful delivery before re-observing, never release its slot early. */
+            if (!status && nc.want_native == 3 && nc.on && nc.reason == NC_RESUMED &&
+                r->read_step == PREV_COMMAND && !r->fly_on && r->prev_off == 1 &&
+                !(r->flags & NC_REJECTED)) r->prev_off = 2;
             restart_previous(r); r->state = TX_READY; r->due = nc_port_now(); r->tries = 0; return;
         }
         if (previous_read(r)) {
             if (r->flags & NC_REJECTED) {
-                uint8_t rejected = nc.last_zcl;
+                uint8_t rejected = r->read_value;
                 previous_error(r); nc.last_zcl = rejected; return;
             }
             r->state = TX_READ_WAIT; r->due -= 27000u;
@@ -244,7 +258,6 @@ void nc_confirm(''')
             else {
                 r->aps = aps; r->state = TX_FLY; r->due = now + 30000u;
                 in_flight++;
-                if (!(nc.config_window_seen & 8)) nc_port_fast_poll();
             }
             continue;
         }
@@ -271,8 +284,15 @@ void nc_confirm(''')
                 r->prev_off = 1;
             }
         }''')
+    t = rep(t, 'nc.dst[i].due = nc.born;', 
+        'nc.dst[i].due = nc.born;\n            if (nc.want_native == 3) restart_previous(&nc.dst[i]);')
     t = rep(t, 'if (r->state != TX_FLY && !(r->state == TX_WAIT && available &&',
         'if (r->state != TX_FLY && r->state != TX_READ_WAIT && !(r->state == TX_WAIT && available &&')
+    t = rep(t, 'd = nc_due(now, r->due) ? 1 : r->due - now;',
+        '''d = nc_due(now, r->due) ? 1 : r->due - now;
+        if (previous_read(r) && r->state == TX_FLY &&
+            !nc_due(now, r->due - 27000u) && d > r->due - 27000u - now)
+            d = r->due - 27000u - now;''')
     # A read-response is consumed before SDK parsing, only authenticated unicast
     # and only exact peer/endpoint/TSN in the transport state machine.
     rt = rep(rx.read_text(), '    owned = cluster == 10 ||',
@@ -287,7 +307,7 @@ void nc_confirm(''')
     # is outstanding, including retry waits, but only within its fast budget.
     tm = root / 'nc_time.c'
     time_text = rep(tm.read_text(), '!nc_port_joined() || nc_tx_inflight())',
-        '!nc_port_joined() || nc_tx_inflight() || (nc.config_window_seen & 8))')
+        '!nc_port_joined() || nc_tx_inflight() || (nc.config_window_seen & 24))')
     output.update({h: ht, cfg: ct, ctrl: control, tx: t, rx: rt, tm: time_text})
     host = root.parent / 'host/nc_port_host.c'
     if host in output:
