@@ -54,6 +54,10 @@ jobs:
           node firmware/zg204zl_native/host/converter_test.mjs
           python -m unittest discover -s firmware/zg204zl_native -p 'test_*.py' -v
           python -m unittest discover -s firmware/zg204zl_reliability -p 'test_*.py' -v
+          # Re-run the entire real-C baseline suite on the exact candidate overlay.
+          cp -a firmware/zg204zl_native "$RUNNER_TEMP/zg-candidate"
+          python firmware/zg204zl_native/adaptive_overlay.py --native-only --source "$RUNNER_TEMP/zg-candidate/native"
+          python -m unittest discover -s "$RUNNER_TEMP/zg-candidate" -p 'test_native.py' -v
 
   v0156-image:
     needs: host
@@ -127,7 +131,15 @@ jobs:
           if-no-files-found: error
 
   v0157-image:
-    needs: host
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: compact
+            required: true
+          - profile: reference
+            required: false
+    continue-on-error: ${{ !matrix.required }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -157,6 +169,7 @@ jobs:
           python control/firmware/zg204zl_native/specialize_ota.py --source upstream > evidence/ota-client.json
           python control/firmware/zg204zl_native/startup_diagnostic.py --source upstream --profile v0156-safe-switches > evidence/diagnostic-overlay.json
           python control/firmware/zg204zl_native/adaptive_overlay.py --source upstream > evidence/adaptive-overlay.json
+          grep -R -n -E 'NV_ITEM_NOT_FOUND|NV_NOT_FOUND|NV_ITEM_NOT_EXIST|NV_ITEM_NOT_EXISTED|NV_ITEM_NOT' upstream/SDK_z/proj | head -40 || true
       - name: Build v0157 and verify the application and OTA envelope
         run: |
           make -C upstream -f makefile \
@@ -167,12 +180,20 @@ jobs:
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/native-size.mk" \
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/unity.mk" \
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/safe-switches.mk" \
+            -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/adaptive-size.mk" \
+            ADAPTIVE_SIZE_PROFILE=${{ matrix.profile }} \
             -j2 PROJECT_NAME=ZG204ZL POJECT_DEF="-DBOARD=BOARD_ZG204ZL" \
             VERSION_BIN=_v0157 ZNAME="Sonoff:ZG-204ZL-z" \
             LNK_FLAGS="--gc-sections -nostartfiles -Map=build/ZG204ZL.map" > evidence/build.log 2>&1 || { tail -100 evidence/build.log; exit 1; }
           cp upstream/bin/*v0157.bin upstream/bin/*01573001* evidence/
           cp upstream/build/ZG204ZL.{elf,map,lst} evidence/
           python control/firmware/zg204zl_native/size_report.py --image evidence/ZG204ZL_v0157.bin --map evidence/ZG204ZL.map --output evidence/size.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          size = json.loads(Path('evidence/size.json').read_text())
+          print('Top linked objects:', list(size['objects'].items())[:25])
+          PY
           python control/firmware/zg204zl_native/verify_native.py --variant v0157 --directory evidence --source-commit "$CANDIDATE"
       - name: Enforce candidate RAM gate
         run: |
@@ -186,6 +207,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: zg204zl-v0157-${{ github.event.pull_request.head.sha || github.sha }}
+          name: zg204zl-v0157-${{ matrix.profile }}-${{ github.event.pull_request.head.sha || github.sha }}
           path: evidence/
           if-no-files-found: error
