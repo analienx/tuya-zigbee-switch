@@ -316,6 +316,21 @@ class Adaptive(unittest.TestCase):
         self.fw.host_advance(10000); self.fw.nc_service()
         self.assertEqual(self.fw.host_count(), 3)
 
+    def test_timed_ack_only_off_remains_unresolved_until_late_acceptance(self):
+        self.timed_setup()
+        self.complete(0, 76, 8)
+        self.complete(1, 1, 6)
+        self.fw.nc_absence(); self.fw.nc_service()
+        self.complete(2, 76, 8)
+        self.complete(3, 1, 6)
+        self.ack(4, application=False)
+        self.fw.host_advance(3001); self.fw.nc_service()
+        self.assertEqual(self.fw.nc_tx_off_unknown(), 1)
+        self.assertEqual(self.fw.host_count(), 5)
+        self.default_response(4)
+        self.assertEqual(self.fw.nc_tx_off_unknown(), 0)
+        self.assertEqual(self.fw.host_count(), 5)
+
     def test_timed_application_rejection_retires_only_after_aps_completion(self):
         self.timed_setup()
         self.complete(0, 76, 8)
