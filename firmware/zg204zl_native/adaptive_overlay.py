@@ -303,7 +303,9 @@ void nc_port_profile_apply(void) {
         {
             uint32_t now = nc_port_now(), age = (now - nc.battery_sample_at) / 1000u;
             nc.config_diag[7] = nc.cfg_uncertain;
-            nc.config_diag[8] = (nc.config_window_seen & 1) && now - nc.config_window < 25000u;
+            nc.config_diag[8] = ((nc.config_window_seen & 1) && now - nc.config_window < 25000u) |
+                ((nc.config_window_seen & 8) ? 2 : 0) |
+                ((nc.config_window_seen & 16) ? 4 : 0);
             nc.config_diag[9] = g_zcl_pollCtrlAttrs.longPollInterval >> 2;
             nc.config_diag[10] = nc.cfg.reserved;
             nc_put16(nc.config_diag + 11, !nc.battery_seen ? 65535 : age > 65534 ? 65534 : (uint16_t)age);
@@ -316,6 +318,14 @@ void nc_port_profile_apply(void) {
                nc_master_request(m->asdu, m->asduLen) && nc_config_window(nc_port_now())) {
         app_fastPollWindow(25000);
     }""")
+    pt = replace_once(pt, "native_timer = 0; return -1;",
+        "native_timer = 0; last_timer_attempt = 0xffffffffu; return -1;")
+    pt = replace_once(pt, "if (native_timer && native_timer->timeout <= delay) return;",
+        "if (native_timer && (nc_due(rtcMs, last_timer_attempt) || last_timer_attempt - rtcMs <= delay)) return;")
+    pt = replace_once(pt, "last_timer_attempt = native_timer ? 0xffffffffu : second;",
+        "last_timer_attempt = native_timer ? rtcMs + delay : second;")
+    pt = replace_once(pt, "if (native_timer) TL_ZB_TIMER_CANCEL(&native_timer);\n        return;",
+        "if (native_timer) { TL_ZB_TIMER_CANCEL(&native_timer); last_timer_attempt = 0xffffffffu; }\n        return;")
     pt = replace_once(pt, "const zclAttrInfo_t nc_attrs[2] = {",
                       "const zclAttrInfo_t nc_attrs[3] = {")
     pt = replace_once(pt, "    {1, ZCL_DATA_TYPE_OCTET_STR, ACCESS_CONTROL_READ, nc.diag_attr},",
@@ -389,7 +399,7 @@ void nc_port_profile_apply(void) {
         host_text = replace_once(host_text, "if (!nv_present || read_failure) return 0;",
                                  "if (read_failure) return -1; if (!nv_present) return 0;")
         host_text += "void nc_port_lighting_poll(void) {}\n"
-        host_text += "unsigned host_lighting_poll(void) { return nc.config_window_seen & 8 ? 250 : 0; }\n"
+        host_text += "unsigned host_lighting_poll(void) { return nc.config_window_seen & 8 ? 250 : nc.config_window_seen & 16 ? 1000 : 0; }\n"
         output[host] = host_text
     return timed_previous.apply(root, output)
 
@@ -427,7 +437,7 @@ def sources(root):
     zbt = replace_once(zbt, "timerFastPollEvt = TL_ZB_TIMER_SCHEDULE(app_fastPollTimerCb, NULL, ms);",
         "timerFastPollEvt = TL_ZB_TIMER_SCHEDULE(app_fastPollTimerCb, NULL, ms);\n\tfastPollUntil = timerFastPollEvt ? rtcMs + ms : 0;")
     zbt = replace_once(zbt, "\tif(timerFastPollEvt)\n\t\trate = 1000;",
-        "\tif(nc.config_window_seen & 8)\n\t\trate = 250;\n\telse if(timerFastPollEvt)\n\t\trate = 1000;")
+        "\tif(nc.config_window_seen & 8)\n\t\trate = 250;\n\telse if((nc.config_window_seen & 16) || timerFastPollEvt)\n\t\trate = 1000;")
     # Run only AFTER the pinned v0156 safe-switches overlay.
     return {
         version: replace_once(version.read_text(),
