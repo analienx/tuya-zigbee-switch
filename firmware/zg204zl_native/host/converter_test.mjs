@@ -7,13 +7,13 @@ import definition from '../../../zigbee2mqtt/converters/zg204zl_native.mjs';
 const vectors = JSON.parse(fs.readFileSync(new URL('../vectors.json', import.meta.url)));
 const setter = definition.toZigbee.find(c => c.key.includes('native_lighting'));
 const base = Buffer.from(vectors.configurations[0].hex, 'hex');
-let current, registered, frames, rejectReadback;
+let current, registered, frames, rejectReadback, candidateStatus, loseCommandResponse;
 const device = {addCustomCluster: (name, cluster) => { registered = cluster; }};
 const entity = {
     ID: 1,
-    read: async (cluster) => {
+    read: async (cluster, attrs) => {
         if (cluster === 0x0401) return {16: 13000};
-        return {configuration: rejectReadback ? base : current};
+        return {configuration: rejectReadback ? base : current, ...(attrs?.includes('configStatus') ? {configStatus:candidateStatus} : {})};
     },
     command: async (name, command, payload, options) => {
         assert.equal(name, 'nativeControl'); assert.equal(command, 'setConfig');
@@ -21,6 +21,7 @@ const entity = {
         const frame = Zcl.Frame.create(1, 0, false, options.manufacturerCode, 0, command,
             registered, payload, {}).toBuffer();
         frames.push(frame); current = frame.subarray(5);
+        if (loseCommandResponse) throw new Error('simulated lost response');
     },
 };
 for (const vector of vectors.configurations) {
@@ -84,10 +85,33 @@ assert.equal(frames.length, 1);
 rejectReadback = false;
 assert.equal((await setter.convertSet(entity, 'native_brightness_percent', 60, {device})).state.native_brightness_percent, 59.8);
 assert.equal(definition.ota, true);
+const candidateDevice = {...device, softwareBuildID:'3001-0157'};
+current = base; frames = []; candidateStatus = Buffer.from([1,7,0,1,0xb8,0x0b,0,1,5,2,0,0,1]);
+const candidateResult = await setter.convertSet(entity, 'brightness_mode', 'previous_target_owned',
+    {device:candidateDevice, message:{brightness_mode:'previous_target_owned', responsiveness_mode:'balanced'}});
+assert.equal(frames[0][5], 2);
+assert.equal(frames[0][6] & 4, 4);
+assert.equal(frames[0][8], 2);
+assert.equal(candidateResult.state.brightness_mode, 'previous_target_owned');
+assert.equal(candidateResult.state.responsiveness_mode, 'balanced');
+assert.equal(JSON.parse(candidateResult.state.native_config_status).stage, 'committed');
+await setter.convertSet(entity, 'responsiveness_mode', 'balanced', {device:candidateDevice});
+assert.equal(frames.length, 1, 'candidate duplicate must not write');
+loseCommandResponse = true;
+assert.equal((await setter.convertSet(entity,'responsiveness_mode','responsive',{device:candidateDevice})).state.responsiveness_mode,'responsive');
+loseCommandResponse = false;
+assert.equal(frames.length, 2, 'lost response is reconciled by reading, not rewriting');
+candidateStatus[6] = 1;
+await assert.rejects(setter.convertSet(entity,'brightness_mode','fixed',{device:candidateDevice}), /Persistence uncertain/);
+assert.equal(frames.length, 2);
+candidateStatus[6] = 0;
+await assert.rejects(setter.convertSet(entity,'brightness_mode','fixed',{device}), /does not support/);
+const onoffReport = definition.fromZigbee.find(c => c.cluster === 'genOnOff');
+assert.deepEqual(onoffReport.convert(null,{data:{onOff:192}}), {});
 const converterName = 'zg204zl_native.mjs';
 const sensor = {type: 'EndDevice', modelID: 'ZG-204ZL-z'};
-const properties = (definition) => Array.isArray(definition.exposes)
-    ? definition.exposes : definition.exposes({isDummyDevice: true}, {});
+const properties = (definition, dev = {isDummyDevice: true}) => Array.isArray(definition.exposes)
+    ? definition.exposes : definition.exposes(dev, {});
 addExternalDefinition({...definition, externalConverterName: converterName});
 try {
     for (const softwareBuildID of ['3001-0149', '3001-0156']) {
@@ -107,7 +131,12 @@ try {
             assert.ok(supported.some(expose => expose.property === property), property);
         }
     }
-    for (const softwareBuildID of ['3001-0148', '3001-0157', undefined]) {
+    const candidateSensor = {...sensor, softwareBuildID:'3001-0157'};
+    const selected = await findByDevice(candidateSensor);
+    assert.equal(selected?.externalConverterName, converterName);
+    for (const key of ['brightness_mode','responsiveness_mode','native_config_status'])
+        assert.ok(properties(selected, candidateSensor).some(expose => expose.property === key), key);
+    for (const softwareBuildID of ['3001-0148', '3001-0158', undefined]) {
         const fallback = await findByDevice({...sensor, softwareBuildID});
         assert.ok(fallback);
         assert.notEqual(fallback.externalConverterName, converterName);
