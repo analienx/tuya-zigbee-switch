@@ -32,9 +32,8 @@ void nc_rejection(''')
     t = rep(t, 'return (r->caps & NC_ONOFF) || (nc.want_native == 1 && (r->caps & NC_LEVEL));',
         '''if (nc.want_native == 3) return !r->addr.group && (r->caps & 3) == 3;
     return (r->caps & NC_ONOFF) || (nc.want_native == 1 && (r->caps & NC_LEVEL));''')
-    t = rep(t, 'static int flying(', '''enum { PREV_NONE, PREV_ONOFF, PREV_LEVEL, PREV_COMMAND, PREV_RETRY };
-enum { PREV_UNKNOWN = 255, PREV_BAD = 254 };
-/* PREV_BAD is used only for the boolean read; level 254 remains valid. */
+    t = rep(t, 'static int flying(', '''enum { PREV_NONE, PREV_ONOFF, PREV_LEVEL, PREV_COMMAND };
+enum { PREV_UNKNOWN = 255 };
 static int previous_read(const nc_dst_t *r) {
     return r->read_step == PREV_ONOFF || r->read_step == PREV_LEVEL;
 }
@@ -199,4 +198,20 @@ void nc_confirm(''')
     }
     owned = cluster == 10 ||''')
     output.update({h: ht, cfg: ct, ctrl: control, tx: t, rx: rt})
+    host = root.parent / 'host/nc_port_host.c'
+    if host in output:
+        output[host] += """
+int host_previous_response(unsigned i, unsigned value, int secured, int unicast,
+                          int wrong_peer, int wrong_seq, int wrong_type) {
+    host_frame_t *f = &frames[i];
+    nc_addr_t a = f->addr;
+    uint8_t raw[8] = {0x18, f->frame[1], 1, 0, 0, 0, 0, value};
+    raw[6] = f->cluster == 6 ? 0x10 : 0x20;
+    if (wrong_type) raw[6] ^= 1;
+    if (wrong_peer) a.id[0] ^= 1;
+    if (wrong_seq) raw[1]++;
+    return nc_receive(123, a.ep, 0x104, unicast, secured, &a,
+                      f->cluster, raw, sizeof(raw));
+}
+"""
     return output
