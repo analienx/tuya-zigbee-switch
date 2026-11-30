@@ -63,6 +63,7 @@ int nc_config_window(uint32_t now);
 int nc_config_request(uint16_t source, uint16_t profile, int unicast, int secured,
                       const uint8_t *frame, unsigned length);
 uint32_t nc_normal_poll(uint32_t legacy_qs);
+int nc_master_request(const uint8_t *frame, unsigned length);
 void nc_battery_sample(void);
 void nc_port_profile_apply(void);
 int nc_port_nv_read_legacy(uint8_t raw[12]);
@@ -157,6 +158,16 @@ int nc_config_request(uint16_t source, uint16_t profile, int unicast, int secure
     if (n < 7 || ((n - 5) & 1)) return 0;
     /* Only reads containing the config attribute start an awake session. */
     for (i = 5; i < n; i += 2) if (!nc_le16(f + i)) return 1;
+    return 0;
+}
+
+int nc_master_request(const uint8_t *f, unsigned n) {
+    unsigned i;
+    if (n < 3) return 0;
+    if ((f[0] == 1 || f[0] == 0x11) && n == 3 && f[2] <= 1) return 1;
+    if ((f[0] != 0 && f[0] != 0x10) || f[2] || n < 5 || ((n - 3) & 1))
+        return 0;
+    for (i = 3; i < n; i += 2) if (!nc_le16(f + i)) return 1;
     return 0;
 }
 
@@ -279,6 +290,11 @@ void nc_port_profile_apply(void) {
         }
         nc.config_diag[13] = !!(nc.cfg.flags & NC_PREVIOUS);
         nc_diagnostics();
+    } else if (m->indInfo.cluster_id == 6 && UNICAST_MSG(m) &&
+               !m->indInfo.src_short_addr && m->indInfo.profile_id == HA_PROFILE_ID &&
+               (m->indInfo.security_status & SECURITY_IN_NWKLAYER) &&
+               nc_master_request(m->asdu, m->asduLen) && nc_config_window(nc_port_now())) {
+        app_fastPollWindow(25000);
     }""")
     pt = replace_once(pt, "const zclAttrInfo_t nc_attrs[2] = {",
                       "const zclAttrInfo_t nc_attrs[3] = {")
