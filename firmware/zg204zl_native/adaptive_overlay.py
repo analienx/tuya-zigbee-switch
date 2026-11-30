@@ -53,8 +53,8 @@ def native_sources(root):
     ht = replace_once(ht, "    uint8_t cfg_attr[13], diag_attr[13];",
         """    uint8_t cfg_attr[13], diag_attr[13];
     uint32_t config_window, battery_sample_at;
-    uint8_t config_window_seen, cfg_uncertain, battery_seen;
-    uint8_t config_diag[14];""")
+    uint8_t config_window_seen, cfg_uncertain, battery_seen, cfg_slot;
+    uint8_t config_diag[15];""")
     ht = replace_once(ht, "#define NC_LUX 2", "#define NC_LUX 2\n#define NC_PREVIOUS 4")
     ht = replace_once(ht, "void nc_cfg_export(void);",
         """void nc_cfg_export(void);
@@ -66,6 +66,7 @@ uint32_t nc_normal_poll(uint32_t legacy_qs);
 void nc_battery_sample(void);
 void nc_port_profile_apply(void);
 int nc_port_nv_read_legacy(uint8_t raw[12]);
+/* Candidate NV read: 1 valid bytes, 0 verified absent, -1 SDK error. */
 enum { CFG_NONE, CFG_PARSE, CFG_LUX, CFG_VOLTAGE, CFG_WRITE,
        CFG_READ, CFG_COMPARE, CFG_COMMITTED, CFG_DUPLICATE, CFG_RECONCILE, CFG_STALE_VOLTAGE };""")
     ct = cfg.read_text()
@@ -83,11 +84,17 @@ enum { CFG_NONE, CFG_PARSE, CFG_LUX, CFG_VOLTAGE, CFG_WRITE,
     ct = replace_once(ct,
         "    if (nc_port_nv_read(raw) && nc_cfg_parse(raw, 12, &nc.cfg) == NC_OK)\n"
         "        nc.cfg_present = 1;",
-        """    /* Candidate slot is independent of the immutable v0156 rollback record. */
-    if (nc_port_nv_read(raw)) {
-        if (nc_cfg_parse(raw, 12, &nc.cfg) == NC_OK) nc.cfg_present = 1;
-    } else if (nc_port_nv_read_legacy(raw) && raw[0] == 1 &&
-               nc_cfg_parse(raw, 12, &nc.cfg) == NC_OK) nc.cfg_present = 1;
+        """    /* Candidate slot is independent of the immutable v0156 rollback record.
+     * Only confirmed absence permits legacy fallback. A corrupt candidate
+     * is not silently treated as a fresh device. */
+    {
+        int result = nc_port_nv_read(raw);
+        if (result != 0) nc.cfg_slot = 1;
+        else result = nc_port_nv_read_legacy(raw);
+        if (result == 1 && (nc.cfg_slot || raw[0] == 1) &&
+            nc_cfg_parse(raw, 12, &nc.cfg) == NC_OK) nc.cfg_present = 1;
+        else if (result != 0) nc.cfg_uncertain = 1;
+    }
     nc_port_profile_apply();""")
     start = ct.index("uint8_t nc_configure(")
     end = ct.index("void nc_diagnostics(", start)
@@ -147,8 +154,23 @@ static uint8_t cfg_result(uint8_t stage, uint8_t status) {
 int nc_cfg_reconcile(void) {
     uint8_t raw[12];
     nc_cfg_t candidate;
+    int result, slot;
     if (!nc.cfg_uncertain) return 1;
-    if (!nc_port_nv_read(raw) || nc_cfg_parse(raw, 12, &candidate)) return 0;
+    result = nc_port_nv_read(raw);
+    slot = result != 0;
+    /* A previously known or corrupt candidate slot must not be silently
+     * replaced by the old rollback snapshot if the SDK deleted its record. */
+    if (!slot) {
+        if (nc.cfg_slot) return 0;
+        result = nc_port_nv_read_legacy(raw);
+    }
+    if (result < 0) return 0;
+    if (!result) {
+        if (nc.cfg_present) return 0;
+        nc.cfg_uncertain = 0; return 1;
+    }
+    if ((!slot && raw[0] != 1) || nc_cfg_parse(raw, 12, &candidate)) return 0;
+    nc.cfg_slot = slot;
     /* NV is the authority after an uncertain write; never rewrite on a read. */
     if (!nc.cfg_present || memcmp(raw, nc.cfg_attr + 1, 12)) cfg_commit(&candidate);
     else nc.cfg_uncertain = 0;
@@ -175,8 +197,9 @@ uint8_t nc_configure(const uint8_t *p, unsigned n) {
     /* A failed SDK write may have mutated flash too. Do not retry blindly. */
     nc.cfg_uncertain = 1;
     if (!nc_port_nv_write(p)) return cfg_result(CFG_WRITE, NC_HARDWARE_FAILURE);
-    if (!nc_port_nv_read(readback)) return cfg_result(CFG_READ, NC_HARDWARE_FAILURE);
+    if (nc_port_nv_read(readback) != 1) return cfg_result(CFG_READ, NC_HARDWARE_FAILURE);
     if (memcmp(p, readback, 12)) return cfg_result(CFG_COMPARE, NC_HARDWARE_FAILURE);
+    nc.cfg_slot = 1;
     cfg_commit(&candidate);
     return cfg_result(CFG_COMMITTED, NC_OK);
 }
@@ -187,20 +210,26 @@ uint8_t nc_configure(const uint8_t *p, unsigned n) {
     # deadlock subsequent writes: allow boot to restore the known defaults.
     # Until then retain the uncertainty flag and require read/reboot.
     ct = replace_once(ct, "    nc.last_aps = nc.last_zcl = 0xff;",
-        "    nc.config_diag[0] = 13; nc.config_diag[1] = 1;\n    nc.last_aps = nc.last_zcl = 0xff;")
+        "    nc.config_diag[0] = 14; nc.config_diag[1] = 1;\n    nc.last_aps = nc.last_zcl = 0xff;")
     ct = replace_once(ct,
         "if (nc.cfg_present && (nc.dst[i].caps & NC_LEVEL)) level++;",
         "if (nc.cfg_present && !(nc.cfg.flags & NC_PREVIOUS) && (nc.dst[i].caps & NC_LEVEL)) level++;")
     pt = port.read_text()
     pt = replace_once(pt,
         "return nv_flashReadNew(1, NV_MODULE_APP, NV_ITEM_APP_NATIVE_CFG, 12, raw) == NV_SUCC;",
-        """return nv_flashReadNew(1, NV_MODULE_APP, NV_ITEM_APP_NATIVE_CFG_V2, 12, raw) == NV_SUCC;
+        """nv_sts_t status = nv_flashReadNew(1, NV_MODULE_APP, NV_ITEM_APP_NATIVE_CFG_V2, 12, raw);
+    nc.config_diag[14] = status;
+    return status == NV_SUCC ? 1 : status == NV_ITEM_NOT_FOUND ? 0 : -1;
 }
 int nc_port_nv_read_legacy(uint8_t raw[12]) {
-    return nv_flashReadNew(1, NV_MODULE_APP, NV_ITEM_APP_NATIVE_CFG, 12, raw) == NV_SUCC;""")
+    nv_sts_t status = nv_flashReadNew(1, NV_MODULE_APP, NV_ITEM_APP_NATIVE_CFG, 12, raw);
+    nc.config_diag[14] = status;
+    return status == NV_SUCC ? 1 : status == NV_ITEM_NOT_FOUND ? 0 : -1;""")
     pt = replace_once(pt,
-        "nv_flashWriteNew(1, NV_MODULE_APP, NV_ITEM_APP_NATIVE_CFG, 12, (u8 *)raw)",
-        "nv_flashWriteNew(1, NV_MODULE_APP, NV_ITEM_APP_NATIVE_CFG_V2, 12, (u8 *)raw)")
+        "return nv_flashWriteNew(1, NV_MODULE_APP, NV_ITEM_APP_NATIVE_CFG, 12, (u8 *)raw) == NV_SUCC;",
+        """nv_sts_t status = nv_flashWriteNew(1, NV_MODULE_APP, NV_ITEM_APP_NATIVE_CFG_V2, 12, (u8 *)raw);
+    nc.config_diag[14] = status;
+    return status == NV_SUCC;""")
     pt = replace_once(pt, "void nc_port_fast_poll(void) { app_fastPollWindow(3000); }",
         """void nc_port_fast_poll(void) { app_fastPollWindow(3000); }
 void nc_port_profile_apply(void) {
@@ -248,6 +277,10 @@ void nc_port_profile_apply(void) {
     # remain the target's responsibility; per-sensor fade parity is not claimed.
     control = replace_once(ctrl.read_text(), "nc.cycle_native = nc.cfg_present;",
         "nc.cycle_native = nc.cfg_present ? ((nc.cfg.flags & NC_PREVIOUS) ? 2 : 1) : 0;")
+    control = replace_once(control, "    if (!nc_port_master()) return NC_MASTER_OFF;",
+        "    if (nc.cfg_uncertain && !nc.cfg_present) return NC_CONFIG_UNCERTAIN;\n"
+        "    if (!nc_port_master()) return NC_MASTER_OFF;")
+    ht = replace_once(ht, "NC_RESUMED, NC_NO_BINDING };", "NC_RESUMED, NC_NO_BINDING, NC_CONFIG_UNCERTAIN };")
     transport = replace_once(tx.read_text(),
         "(nc.want_native && (r->caps & NC_LEVEL))",
         "(nc.want_native == 1 && (r->caps & NC_LEVEL))")
@@ -285,6 +318,8 @@ void nc_port_profile_apply(void) {
         host_text = replace_once(host_text, "static uint8_t legacy[12], legacy_present;\n", "")
         host_text = replace_once(host_text, "nv_present = nv_failure = read_failure = seq = counter = 0;",
                                  "legacy_present = nv_present = nv_failure = read_failure = seq = counter = 0;")
+        host_text = replace_once(host_text, "if (!nv_present || read_failure) return 0;",
+                                 "if (read_failure) return -1; if (!nv_present) return 0;")
         output[host] = host_text
     return output
 
