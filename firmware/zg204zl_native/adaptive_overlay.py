@@ -187,7 +187,7 @@ uint8_t nc_configure(const uint8_t *p, unsigned n) {
     # deadlock subsequent writes: allow boot to restore the known defaults.
     # Until then retain the uncertainty flag and require read/reboot.
     ct = replace_once(ct, "    nc.last_aps = nc.last_zcl = 0xff;",
-        "    nc.config_diag[0] = 13; nc.config_diag[1] = 1;\\n    nc.last_aps = nc.last_zcl = 0xff;")
+        "    nc.config_diag[0] = 13; nc.config_diag[1] = 1;\n    nc.last_aps = nc.last_zcl = 0xff;")
     pt = port.read_text()
     pt = replace_once(pt,
         "return nv_flashReadNew(1, NV_MODULE_APP, NV_ITEM_APP_NATIVE_CFG, 12, raw) == NV_SUCC;",
@@ -258,8 +258,20 @@ void nc_port_profile_apply(void) {
                                  "lux_target = 13000; battery = 3000; nc_init(); nc_battery_sample();")
         host_text = replace_once(host_text, "void host_battery(uint16_t value) { battery = value; }",
                                  "void host_battery(uint16_t value) { battery = value; nc_battery_sample(); }")
+        host_text = replace_once(host_text, "void host_advance(uint32_t ms) { now += ms; }",
+                                 "void host_advance(uint32_t ms) { now += ms; nc_battery_sample(); }")
+        host_text = replace_once(host_text, "void host_time(uint32_t ms) { now = ms; }",
+                                 "void host_time(uint32_t ms) { now = ms; nc_battery_sample(); }")
+        host_text += "\nvoid host_stale_time(uint32_t ms) { now = ms; }\n"
         host_text += "\nvoid nc_port_profile_apply(void) {}\n"
-        host_text += "int nc_port_nv_read_legacy(uint8_t raw[12]) { (void)raw; return 0; }\n"
+        host_text += "static uint8_t legacy[12], legacy_present;\n"
+        host_text += "void host_legacy(const uint8_t *raw) { memcpy(legacy, raw, 12); legacy_present=1; }\n"
+        host_text += "int nc_port_nv_read_legacy(uint8_t raw[12]) { if (!legacy_present) return 0; memcpy(raw,legacy,12); return 1; }\n"
+        host_text = replace_once(host_text, "static uint8_t nv[12], nv_present, nv_failure, read_failure;",
+                                 "static uint8_t nv[12], nv_present, nv_failure, read_failure, legacy[12], legacy_present;")
+        host_text = replace_once(host_text, "static uint8_t legacy[12], legacy_present;\n", "")
+        host_text = replace_once(host_text, "nv_present = nv_failure = read_failure = seq = counter = 0;",
+                                 "legacy_present = nv_present = nv_failure = read_failure = seq = counter = 0;")
         output[host] = host_text
     return output
 
