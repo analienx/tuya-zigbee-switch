@@ -361,18 +361,78 @@ class Adaptive(unittest.TestCase):
         self.assertEqual(self.fw.host_count(), 1)
         self.ack(0, 0xa7)
         self.fw.host_advance(251); self.fw.nc_service()
-        self.assertEqual(self.fw.host_lighting_poll(), 0)
+        self.assertEqual(self.fw.host_lighting_poll(), 1000)
         self.assertEqual(self.frame(1)[0], 8)
+
+    def test_response_poll_falls_back_and_expires_at_own_deadline(self):
+        self.timed_setup()
+        self.fw.host_advance(3001)
+        self.ack(0, 0xa7)
+        self.fw.host_advance(251); self.fw.nc_service()
+        self.assertEqual(self.frame(1)[0], 8)
+        self.assertEqual(self.fw.host_lighting_poll(), 250)
+        self.fw.host_advance(1748); self.fw.nc_service()  # total 5000
+        self.assertEqual(self.fw.host_lighting_poll(), 1000)
+        self.fw.host_advance(1253); self.fw.nc_service()
+        self.assertEqual(self.fw.host_lighting_poll(), 0)
+        self.assertEqual(self.fw.host_inflight(), 1)  # stack still owns request
+
+    def test_retrigger_waits_for_actual_old_off_confirm(self):
+        self.timed_setup()
+        self.complete(0, 76, 8)
+        self.complete(1, 1, 6)
+        self.fw.nc_absence(); self.fw.nc_service()
+        self.complete(2, 103, 8)
+        self.complete(3, 1, 6)
+        self.assertEqual(self.frame(4)[1][3], 0)
+        self.fw.host_advance(100)
+        self.fw.nc_motion(); self.fw.nc_service()
+        self.assertEqual(self.fw.host_count(), 5)
+        self.ack(4)
+        self.complete(5, 87, 8)
+        self.complete(6, 1, 6)
+        self.assertEqual(self.frame(7)[1][3:], bytes([103,25,0]))
 
     def test_burst_stops_on_low_voltage_or_network_loss(self):
         self.timed_setup()
         self.fw.host_battery(2199); self.fw.nc_service()
-        self.assertEqual(self.fw.host_lighting_poll(), 0)
+        self.assertEqual(self.fw.host_lighting_poll(), 1000)
         self.fw.host_battery(3000); self.fw.nc_service()
         self.assertEqual(self.fw.host_lighting_poll(), 250)
         self.fw.host_joined(0); self.fw.nc_service()
         self.assertEqual(self.fw.host_lighting_poll(), 0)
         self.assertEqual(self.fw.host_inflight(), 1)
+
+    def test_timed_decisions_match_independent_oracle(self):
+        # Exhaustive decision table using real C and injected wire responses.
+        # The oracle knows nothing about transport or implementation state.
+        def oracle(intent, on, level):
+            if bool(intent) == bool(on):
+                return None
+            if level == 0:
+                return None
+            return level if intent else 0
+        for intent in (0, 1):
+            for on in (0, 1):
+                for level in (0, 1, 34, 127, 254):
+                    with self.subTest(intent=intent, on=on, level=level):
+                        self.fw.host_reset()
+                        self.timed_setup()
+                        start = 0
+                        if not intent:
+                            self.complete(0, 100, 8)
+                            self.complete(1, 1, 6)
+                            self.fw.nc_absence(); self.fw.nc_service()
+                            start = 2
+                        self.complete(start, level, 8)
+                        self.complete(start + 1, on, 6)
+                        expected = oracle(intent, on, level)
+                        if expected is None:
+                            self.assertEqual(self.fw.host_count(), start + 2)
+                        else:
+                            self.assertEqual(self.fw.host_count(), start + 3)
+                            self.assertEqual(self.frame(start + 2)[1][3],
+                                             expected)
 
     def test_target_owned_previous_unicast_only(self):
         self.assertEqual(self.config(version=2, flags=4), 0)
