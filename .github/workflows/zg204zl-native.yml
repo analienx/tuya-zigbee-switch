@@ -131,15 +131,6 @@ jobs:
           if-no-files-found: error
 
   v0157-image:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - profile: compact
-            required: true
-          - profile: aggressive
-            required: false
-    continue-on-error: ${{ !matrix.required }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -170,7 +161,7 @@ jobs:
           python control/firmware/zg204zl_native/startup_diagnostic.py --source upstream --profile v0156-safe-switches > evidence/diagnostic-overlay.json
           python control/firmware/zg204zl_native/adaptive_overlay.py --source upstream > evidence/adaptive-overlay.json
           grep -R -n -E 'NV_ITEM_NOT_FOUND|NV_NOT_FOUND|NV_ITEM_NOT_EXIST|NV_ITEM_NOT_EXISTED|NV_ITEM_NOT' upstream/SDK_z/proj | head -40 || true
-      - name: Build v0157 and verify the application and OTA envelope
+      - name: Compile v0157 development candidate (not deployable)
         run: |
           make -C upstream -f makefile \
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/sdk-size.mk" \
@@ -181,7 +172,7 @@ jobs:
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/unity.mk" \
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/safe-switches.mk" \
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/adaptive-size.mk" \
-            ADAPTIVE_SIZE_PROFILE=${{ matrix.profile }} \
+            ADAPTIVE_SIZE_PROFILE=reference \
             -j2 PROJECT_NAME=ZG204ZL POJECT_DEF="-DBOARD=BOARD_ZG204ZL" \
             VERSION_BIN=_v0157 ZNAME="Sonoff:ZG-204ZL-z" \
             LNK_FLAGS="--gc-sections -nostartfiles -Map=build/ZG204ZL.map" > evidence/build.log 2>&1 || { tail -100 evidence/build.log; exit 1; }
@@ -194,8 +185,11 @@ jobs:
           size = json.loads(Path('evidence/size.json').read_text())
           print('Top linked objects:', list(size['objects'].items())[:25])
           PY
+      - name: Enforce final flash and image-integrity gate (may fail during functional development)
+        run: |
           python control/firmware/zg204zl_native/verify_native.py --variant v0157 --directory evidence --source-commit "$CANDIDATE"
       - name: Enforce candidate RAM gate
+        if: always()
         run: |
           python - <<'PY'
           import json
@@ -207,6 +201,11 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: zg204zl-v0157-${{ matrix.profile }}-${{ github.event.pull_request.head.sha || github.sha }}
-          path: evidence/
+          name: zg204zl-v0157-development-evidence-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            evidence/*.json
+            evidence/*.log
+            evidence/*.map
+            evidence/*.lst
+          # No candidate flashable binary or OTA container is uploaded during functional development.
           if-no-files-found: error
