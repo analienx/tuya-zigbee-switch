@@ -150,7 +150,7 @@ static void previous_advance(nc_dst_t *r) {
         r->read_step = PREV_COMMAND;
     }
     r->state = TX_READY;
-    r->due = nc_port_now() + 3000u;
+    r->due = nc_port_now() + 1000u;
     /* Keep a single retry budget across the whole transaction. */
 }
 
@@ -162,9 +162,20 @@ void nc_previous_response(const nc_addr_t *addr, uint8_t seq,
         if (!previous_read(r) || (r->state != TX_FLY && r->state != TX_READ_WAIT) ||
             r->fly_gen != nc.generation || r->zcl != seq || !same(addr, &r->addr) ||
             cluster != (r->read_step == PREV_LEVEL ? 8 : 6) ||
-            r->read_value != PREV_UNKNOWN || nc_due(nc_port_now(),
+            r->read_value != PREV_UNKNOWN || (r->flags & NC_REJECTED) || nc_due(nc_port_now(),
                 r->state == TX_FLY ? r->due - 27000u : r->due)) continue;
         /* Read Attributes Response for exactly attribute 0, correct type. */
+        if (n == 3 && !nc_le16(p) && p[2]) {
+            /* A valid negative response is an application rejection, not loss.
+             * Keep the APS slot until real completion. */
+            r->flags |= NC_REJECTED;
+            nc.last_zcl = p[2];
+            if (r->state == TX_READ_WAIT) {
+                previous_error(r);
+                nc.last_zcl = p[2];
+            }
+            return;
+        }
         if (n != 5 || nc_le16(p) || p[2] ||
             p[3] != (cluster == 6 ? 0x10 : 0x20)) return;
         if (p[4] == 255) return; /* invalid sentinel, timeout */
@@ -175,11 +186,24 @@ void nc_previous_response(const nc_addr_t *addr, uint8_t seq,
 }
 
 void nc_confirm(''')
+    t = rep(t, 'if (status) { unsuccessful(r, status); return; }\n        nc.last_aps = 0;',
+        '''if (status && !(previous_read(r) && r->fly_gen == nc.generation &&
+            (r->read_value != PREV_UNKNOWN || (r->flags & NC_REJECTED)) &&
+            !nc_due(nc_port_now(), r->due - 27000u))) {
+            unsuccessful(r, status); return;
+        }
+        /* A correlated application response proves delivery even if its APS
+         * ACK was lost. This only runs after actual SDK completion. */
+        nc.last_aps = status;''')
     t = rep(t, 'if (r->fly_gen != nc.generation) {\n            r->state = TX_READY; r->due = nc_port_now(); r->tries = 0; return;\n        }',
         '''if (r->fly_gen != nc.generation) {
             restart_previous(r); r->state = TX_READY; r->due = nc_port_now(); r->tries = 0; return;
         }
         if (previous_read(r)) {
+            if (r->flags & NC_REJECTED) {
+                uint8_t rejected = nc.last_zcl;
+                previous_error(r); nc.last_zcl = rejected; return;
+            }
             r->state = TX_READ_WAIT; r->due -= 27000u;
             if (nc_due(nc_port_now(), r->due)) unsuccessful(r, 0xf2);
             else previous_advance(r);
@@ -190,6 +214,10 @@ void nc_confirm(''')
         if (nc.want_native == 3) r->prev_off = nc.on ? 0 : 2;
         r->flags |= NC_HOP_OK;''')
     t = rep(t, 'if (addr->group || !r->caps ||', 'if (previous_read(r) || addr->group || !r->caps ||')
+    t = rep(t, 'if (status) {\n            r->flags |= NC_REJECTED;',
+        '''if (status) {
+            if (nc.want_native == 3 && !r->fly_on) r->prev_off = 0;
+            r->flags |= NC_REJECTED;''')
     t = rep(t, 'int32_t remaining;\n        if (flying(r)) {', '''int32_t remaining;
         if (r->state == TX_READ_WAIT) {
             if (r->fly_gen != nc.generation) previous_advance(r);
@@ -201,6 +229,10 @@ void nc_confirm(''')
     t = rep(t, 'level = nc.want_native == 1 && (r->caps & NC_LEVEL);',
         '''if (nc.want_native == 3 && !r->read_step) restart_previous(r);
         if (nc.want_native == 3 && previous_read(r)) {
+            /* An observed level is useful only for the immediately following power read. */
+            if (r->read_step == PREV_ONOFF && r->state == TX_READY && nc_due(now, r->due)) {
+                restart_previous(r); unsuccessful(r, 0xf2); continue;
+            }
             uint16_t cluster = r->read_step == PREV_LEVEL ? 8 : 6;
             frame[0] = 0x10; frame[1] = nc_port_sequence();
             frame[2] = frame[3] = frame[4] = 0;
@@ -220,6 +252,8 @@ void nc_confirm(''')
     t = rep(t, 'frame[2] = 4; frame[3] = nc.on ? nc.want_level : 0;',
         '''frame[2] = 4; frame[3] = nc.on ? nc.want_level : 0;
             if (nc.want_native == 3) {
+                /* Request the application Default Response as well as APS ACK. */
+                frame[0] = 0x01;
                 if (r->read_step != PREV_COMMAND) { previous_error(r); continue; }
                 if (nc_due(now, r->due)) { restart_previous(r); unsuccessful(r, 0xf2); continue; }
                 frame[3] = nc.on ? r->read_value : 0;
@@ -232,9 +266,9 @@ void nc_confirm(''')
         '''else {
             r->aps = aps; r->state = TX_FLY; r->due = now + 30000u; in_flight++;
             if (nc.want_native == 3 && !nc.on) {
-                r->prev_off = 1;
-                if (nc.phase == NC_RELEASING && !r->tries)
+                if (!r->prev_off && nc.phase == NC_RELEASING)
                     nc.grace = now + (uint32_t)nc.fade_out * 100u + 2000u;
+                r->prev_off = 1;
             }
         }''')
     t = rep(t, 'if (r->state != TX_FLY && !(r->state == TX_WAIT && available &&',
