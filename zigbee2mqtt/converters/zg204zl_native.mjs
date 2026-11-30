@@ -149,7 +149,8 @@ function configStatus(raw) {
         'committed','duplicate','reconcile','stale_voltage'];
     return {version:b[0], stage:stages[b[1]] ?? 'unknown', status:b[2], transaction:b[3],
         sampled_mv:b.readUInt16LE(4), persistence_uncertain:!!b[6],
-        config_session_budget_active:!!b[7], normal_poll_seconds:b[8],
+        config_session_budget_active:!!(b[7] & 1), lighting_burst_requested:!!(b[7] & 2),
+        lighting_response_poll_requested:!!(b[7] & 4), normal_poll_seconds:b[8],
         responsiveness_mode:profiles[b[9]] ?? 'unknown', battery_sample_age_seconds:
             b.readUInt16LE(10) === 65535 ? null : b.readUInt16LE(10),
         brightness_mode:modes[b[12]] ?? 'unknown', previous_target_owned:b[12] === 1, last_sdk_nv_status:b[13]};
@@ -314,7 +315,7 @@ export default {
             .withDescription('Native decision/clock/transport record; APS success does not prove lamp state'),
         ...(adaptive(device) ? [
             e.enum('brightness_mode', ea.ALL, modes)
-                .withDescription('Experimental: previous_timed_unicast uses independent sensor fades with qualified dual-cluster unicast bindings; previous_target_owned uses target-stored fades, including groups. No forced default.'),
+                .withDescription('Experimental: previous_timed_unicast uses independent sensor fades with qualified dual-cluster unicast bindings; previous_target_owned uses qualified unicast On/Off with target-stored fades. Both previous modes exclude groups. No forced default.'),
             e.enum('responsiveness_mode', ea.ALL, profiles)
                 .withDescription('Legacy preserves acquisition-linked polling; battery_saver 20 s, balanced 5 s, responsive 3 s. Battery qualification pending.'),
             e.text('native_config_status', ea.STATE_GET).withCategory('diagnostic')
