@@ -369,7 +369,12 @@ void nc_port_profile_apply(void) {
         host_text += "\nvoid host_stale_time(uint32_t ms) { now = ms; }\n"
         host_text += "\nvoid nc_port_profile_apply(void) {}\n"
         # Host native fast-poll counters represent essential Time/Level requests.
-        host_text += "void nc_port_optional_poll(void) {}\n"
+        host_text = replace_once(host_text, "static unsigned count, nv_writes, lux_reads, fast_polls;",
+                                 "static unsigned count, nv_writes, lux_reads, fast_polls, optional_polls;")
+        host_text = replace_once(host_text, "now = count = nv_writes = lux_reads = fast_polls = arm_delay = 0;",
+                                 "now = count = nv_writes = lux_reads = fast_polls = optional_polls = arm_delay = 0;")
+        host_text += "void nc_port_optional_poll(void) { if (nc_optional_window(now)) optional_polls++; }\n"
+        host_text += "unsigned host_optional_polls(void) { return optional_polls; }\n"
         host_text += "static uint8_t legacy[12], legacy_present;\n"
         host_text += "void host_legacy(const uint8_t *raw) { memcpy(legacy, raw, 12); legacy_present=1; }\n"
         host_text += "int nc_port_nv_read_legacy(uint8_t raw[12]) { if (!legacy_present) return 0; memcpy(raw,legacy,12); return 1; }\n"
