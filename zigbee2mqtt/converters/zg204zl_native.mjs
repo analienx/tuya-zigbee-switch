@@ -28,7 +28,7 @@ const wireMaxFadeSeconds = 120;
 const scheduleKeys = ['time_enabled', 'lux_enabled', 'start', 'end', 'fade_in', 'fade_out'];
 const configProperties = ['native_lighting', 'native_lighting_schedule', 'native_brightness_percent',
     'brightness_mode', 'responsiveness_mode'];
-const modes = ['fixed', 'previous_target_owned'];
+const modes = ['fixed', 'previous_target_owned', 'previous_timed_unicast'];
 const profiles = ['legacy', 'battery_saver', 'balanced', 'responsive'];
 const adaptive = (device) => device?.softwareBuildID === '3001-0157';
 const candidateOptions = {...options, timeout: 8000};
@@ -57,8 +57,8 @@ function decode(raw) {
 function candidateFields(raw) {
     const b = bytes(raw);
     if (b[0] === 1) return {brightness_mode: 'fixed', responsiveness_mode: 'legacy'};
-    if (b[3] > 3 || (b[1] & ~7)) throw new Error('Unsupported candidate configuration flags');
-    return {brightness_mode: modes[Number(!!(b[1] & 4))], responsiveness_mode: profiles[b[3]]};
+    if (b[3] > 3 || (b[1] & ~15) || ((b[1] & 8) && !(b[1] & 4))) throw new Error('Unsupported candidate configuration flags');
+    return {brightness_mode: modes[b[1] & 8 ? 2 : Number(!!(b[1] & 4))], responsiveness_mode: profiles[b[3]]};
 }
 function configState(raw, isCandidate = false) {
     const lighting = decode(raw);
@@ -113,7 +113,7 @@ function encode(value, current, isCandidate = false) {
     const profile = isCandidate ? profiles.indexOf(value.responsiveness_mode) : 0;
     if (mode < 0 || profile < 0) throw new Error('Invalid brightness or responsiveness mode');
     return {version: isCandidate ? 2 : 1,
-        flags: Number(value.time_enabled) | Number(value.lux_enabled) << 1 | (mode << 2),
+        flags: Number(value.time_enabled) | Number(value.lux_enabled) << 1 | (mode === 2 ? 12 : mode << 2),
         level: Math.round(number('brightness_percent', 0.4, 100) * 254 / 100), reserved: profile,
         start, end, fadeIn: Math.round(fadeIn * 10), fadeOut: Math.round(fadeOut * 10)};
 }
@@ -152,7 +152,7 @@ function configStatus(raw) {
         config_session_budget_active:!!b[7], normal_poll_seconds:b[8],
         responsiveness_mode:profiles[b[9]] ?? 'unknown', battery_sample_age_seconds:
             b.readUInt16LE(10) === 65535 ? null : b.readUInt16LE(10),
-        previous_target_owned:!!b[12], last_sdk_nv_status:b[13]};
+        brightness_mode:modes[b[12]] ?? 'unknown', previous_target_owned:b[12] === 1, last_sdk_nv_status:b[13]};
 }
 
 function enqueue(device, task) {
@@ -301,7 +301,7 @@ export default {
             .withDescription('Native decision/clock/transport record; APS success does not prove lamp state'),
         ...(adaptive(device) ? [
             e.enum('brightness_mode', ea.ALL, modes)
-                .withDescription('Experimental previous_target_owned requires qualified On/Off bindings and target-stored fades; sensor fade durations do not control this path.'),
+                .withDescription('Experimental: previous_timed_unicast uses independent sensor fades with qualified dual-cluster unicast bindings; previous_target_owned uses target-stored fades, including groups. No forced default.'),
             e.enum('responsiveness_mode', ea.ALL, profiles)
                 .withDescription('Legacy preserves acquisition-linked polling; battery_saver 20 s, balanced 5 s, responsive 3 s. Battery qualification pending.'),
             e.text('native_config_status', ea.STATE_GET).withCategory('diagnostic')
