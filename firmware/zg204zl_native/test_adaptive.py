@@ -135,6 +135,25 @@ class Adaptive(unittest.TestCase):
         self.fw.nc_motion(); self.fw.nc_service()
         self.assertEqual(self.fw.host_count(), 0)
 
+    def test_optional_poll_budget_join_motion_and_rejoin(self):
+        self.fw.nc_service()
+        self.assertEqual(self.fw.host_optional_polls(), 1)
+        self.fw.host_bind(0, 123, 1, 3, 0)
+        self.fw.nc_motion(); self.fw.nc_service()
+        self.assertEqual(self.fw.host_optional_polls(), 1)
+        self.fw.host_joined(0); self.fw.nc_service()
+        self.fw.host_advance(60001)
+        self.fw.host_joined(1); self.fw.nc_service()
+        self.assertEqual(self.fw.host_optional_polls(), 2)
+
+    def test_optional_poll_low_voltage_does_not_consume_budget(self):
+        self.fw.host_battery(2199)
+        self.fw.nc_service()
+        self.assertEqual(self.fw.host_optional_polls(), 0)
+        self.fw.host_battery(3000)
+        self.fw.nc_motion(); self.fw.nc_service()
+        self.assertEqual(self.fw.host_optional_polls(), 1)
+
     def test_versioned_migration_and_profiles(self):
         legacy = struct.pack('<4B4H', 1, 0, 100, 0, 1020, 300, 25, 28)
         self.fw.host_legacy(legacy)
