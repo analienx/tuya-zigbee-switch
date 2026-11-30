@@ -187,22 +187,41 @@ class Adaptive(unittest.TestCase):
         self.ack(1)  # APS ACK before response
         self.assertEqual(self.fw.host_count(), 2)
         self.response(1, 76)
-        self.assertEqual(self.frame(2), (8, bytes.fromhex('1102044c1900')))
-        self.ack(2)
+        self.assertEqual(self.frame(2), (6, bytes.fromhex('1002000000')))
+        self.ack(2); self.response(2, 0)
+        self.assertEqual(self.frame(3), (8, bytes.fromhex('1103044c1900')))
+        self.ack(3)
         # User manually dims the target while active. Absence reads the actual
         # level (34) rather than the earlier sensor-issued level (76).
         self.fw.nc_absence(); self.fw.nc_service()
-        self.assertEqual(self.frame(3)[0], 6)
-        self.ack(3); self.response(3, 1)
-        self.assertEqual(self.frame(4)[0], 8)
-        self.ack(4); self.response(4, 34)
-        self.assertEqual(self.frame(5), (8, bytes.fromhex('110504001c00')))
-        self.ack(5)
+        self.assertEqual(self.frame(4)[0], 6)
+        self.ack(4); self.response(4, 1)
+        self.assertEqual(self.frame(5)[0], 8)
+        self.ack(5); self.response(5, 34)
+        self.assertEqual(self.frame(6), (8, bytes.fromhex('110604001c00')))
+        self.ack(6)
         self.fw.host_advance(5000); self.fw.nc_service()
         self.fw.nc_motion(); self.fw.nc_service()
-        self.ack(6); self.response(6, 0)
-        self.ack(7); self.response(7, 34)
-        self.assertEqual(self.frame(8), (8, bytes.fromhex('110804221900')))
+        self.ack(7); self.response(7, 0)
+        self.ack(8); self.response(8, 34)
+        self.ack(9); self.response(9, 0)
+        self.assertEqual(self.frame(10), (8, bytes.fromhex('110a04221900')))
+
+    def test_timed_previous_respects_manual_on_during_read(self):
+        self.timed_setup()
+        self.ack(0); self.response(0, 0)
+        self.ack(1); self.response(1, 76)
+        self.ack(2); self.response(2, 1)
+        self.assertEqual(self.fw.host_count(), 3)
+
+    def test_timed_previous_late_ack_does_not_use_stale_level(self):
+        self.timed_setup()
+        self.response(0, 0)
+        self.fw.host_advance(3001)
+        self.ack(0)
+        self.assertEqual(self.fw.host_count(), 1)
+        self.fw.host_advance(2001); self.fw.nc_service()
+        self.assertEqual(self.frame(1)[0], 6)
 
     def test_timed_previous_already_on_and_already_off_no_command(self):
         self.timed_setup()
@@ -276,8 +295,10 @@ class Adaptive(unittest.TestCase):
         self.ack(1); self.response(1, 0)
         self.ack(2); self.response(2, 25)
         self.ack(3); self.response(3, 200)
-        self.assertEqual(self.frame(4)[1][3:], bytes([25,25,0]))
-        self.assertEqual(self.frame(5)[1][3:], bytes([200,25,0]))
+        self.ack(4); self.response(4, 0)
+        self.ack(5); self.response(5, 0)
+        self.assertEqual(self.frame(6)[1][3:], bytes([25,25,0]))
+        self.assertEqual(self.frame(7)[1][3:], bytes([200,25,0]))
 
     def test_experimental_previous_never_sends_explicit_level(self):
         self.assertEqual(self.config(version=2, flags=4), 0)
