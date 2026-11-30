@@ -132,7 +132,7 @@ function diagnostics(raw) {
     const b = bytes(raw);
     if (b[0] !== 1) throw new Error('Unsupported lighting diagnostics record');
     const reasons = ['admitted', 'master_disabled', 'clock_unknown', 'outside_time_window',
-        'lux_threshold_missing', 'too_bright_or_lux_invalid', 'resumed_fade', 'no_binding'];
+        'lux_threshold_missing', 'too_bright_or_lux_invalid', 'resumed_fade', 'no_binding', 'configuration_uncertain'];
     return {version: b[0], phase: ['idle', 'active', 'releasing'][b[1] & 3],
         reason: reasons[b[1] >> 2] ?? 'unknown', clock_valid: !!b[2],
         clock_age_minutes: b.readUInt16LE(3), last_aps_status: b[5], last_zcl_status: b[6],
@@ -144,7 +144,7 @@ function diagnostics(raw) {
 
 function configStatus(raw) {
     const b = Buffer.from(raw?.data ?? raw);
-    if (b.length !== 13 || b[0] !== 1) throw new Error('Unsupported configuration status record');
+    if (b.length !== 14 || b[0] !== 1) throw new Error('Unsupported configuration status record');
     const stages = ['none','parse','lux','voltage','nv_write','nv_read','nv_compare',
         'committed','duplicate','reconcile','stale_voltage'];
     return {version:b[0], stage:stages[b[1]] ?? 'unknown', status:b[2], transaction:b[3],
@@ -152,7 +152,7 @@ function configStatus(raw) {
         config_session_budget_active:!!b[7], normal_poll_seconds:b[8],
         responsiveness_mode:profiles[b[9]] ?? 'unknown', battery_sample_age_seconds:
             b.readUInt16LE(10) === 65535 ? null : b.readUInt16LE(10),
-        previous_target_owned:!!b[12]};
+        previous_target_owned:!!b[12], last_sdk_nv_status:b[13]};
 }
 
 function writeConfig(entity, device, patch) {
