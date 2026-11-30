@@ -155,6 +155,21 @@ function configStatus(raw) {
         previous_target_owned:!!b[12], last_sdk_nv_status:b[13]};
 }
 
+function enqueue(device, task) {
+    // Bound queue growth; all requests read fresh state after the previous
+    // transaction, including errors. No Promise.race releases the radio slot.
+    let queue = pendingWrites.get(device);
+    if (!queue) {
+        queue = {tail: Promise.resolve(), count:0};
+        pendingWrites.set(device, queue);
+    }
+    if (queue.count >= 4) throw new Error('Configuration queue full; read back and retry later');
+    queue.count++;
+    const result = queue.tail.then(task);
+    queue.tail = result.then(() => {queue.count--;}, () => {queue.count--;});
+    return result;
+}
+
 function writeConfig(entity, device, patch) {
     const isCandidate = adaptive(device);
     const opts = isCandidate ? candidateOptions : options;
@@ -204,18 +219,7 @@ function writeConfig(entity, device, patch) {
         return {state: {...configState(result.configuration, isCandidate),
             ...(isCandidate ? {native_config_status:JSON.stringify(configStatus(result.configStatus))} : {})}};
     };
-    // Bound queue growth; all requests read fresh state after the previous
-    // transaction, including errors. No Promise.race releases the radio slot.
-    let queue = pendingWrites.get(device);
-    if (!queue) {
-        queue = {tail: Promise.resolve(), count:0};
-        pendingWrites.set(device, queue);
-    }
-    if (queue.count >= 4) throw new Error('Configuration queue full; read back and retry later');
-    queue.count++;
-    const result = queue.tail.then(write);
-    queue.tail = result.then(() => {queue.count--;}, () => {queue.count--;});
-    return result;
+    return enqueue(device, write);
 }
 
 const native = {
@@ -235,21 +239,30 @@ const native = {
             throw new Error('This firmware does not support candidate settings');
         const attrs = key === 'native_diagnostics' ? ['diagnostics'] : isCandidate ? ['configuration','configStatus'] : ['configuration'];
         // Read getters serialize behind in-flight writes, too.
-        const queue = pendingWrites.get(meta.device);
-        if (queue) await queue.tail;
-        await entity.read('nativeControl', attrs, isCandidate ? candidateOptions : options);
+        await enqueue(meta.device, () => entity.read('nativeControl', attrs, isCandidate ? candidateOptions : options));
     },
 };
 const remote = {
     key: ['remote_on_off'],
-    convertSet: async (entity, key, value) => {
+    convertSet: async (entity, key, value, meta) => {
         if (value !== 'ON' && value !== 'OFF') throw new Error('remote_on_off must be ON or OFF');
-        await entity.command('genOnOff', value.toLowerCase(), {}, {disableDefaultResponse: false});
-        const result = await entity.read('genOnOff', ['onOff']);
-        if (![0, 1, false, true].includes(result.onOff) || !!result.onOff !== (value === 'ON')) throw new Error('Remote-control enable readback differs');
-        return {state: {remote_on_off: value}};
+        const isCandidate = adaptive(meta?.device);
+        const opts = isCandidate ? {disableDefaultResponse: false, timeout: 8000} : {disableDefaultResponse: false};
+        const task = async () => {
+            let commandError;
+            try { await entity.command('genOnOff', value.toLowerCase(), {}, opts); }
+            catch (error) { if (!isCandidate) throw error; commandError = error; }
+            const result = await entity.read('genOnOff', ['onOff'], opts);
+            if (![0, 1, false, true].includes(result.onOff) || !!result.onOff !== (value === 'ON'))
+                throw new Error('Remote-control enable readback differs', {cause: commandError});
+            return {state: {remote_on_off: value}};
+        };
+        return meta?.device ? enqueue(meta.device, task) : task();
     },
-    convertGet: async (entity) => { await entity.read('genOnOff', ['onOff']); },
+    convertGet: async (entity, key, meta) => {
+        const task = () => entity.read('genOnOff', ['onOff']);
+        await (meta?.device ? enqueue(meta.device, task) : task());
+    },
 };
 
 export default {
