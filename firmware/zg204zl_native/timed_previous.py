@@ -124,7 +124,11 @@ static void unsuccessful(''')
  * Keep the command TSN until the next generation so a late rejection is seen. */
 static void previous_command_done(nc_dst_t *r) {
     r->state = TX_DONE;
-    r->flags &= ~(NC_PENDING | NC_OFF_UNKNOWN);
+    r->flags &= ~NC_PENDING;
+    /* ACK-only OFF is not confirmed acceptance. Reobserve it on the existing
+     * unresolved-OFF recovery path; never resend solely due to missing ZCL. */
+    if (nc.on || r->read_value == 0) r->flags &= ~NC_OFF_UNKNOWN;
+    else r->flags |= NC_OFF_UNKNOWN;
     r->flags |= NC_HOP_OK;
     r->prev_off = nc.on ? 0 : 2;
 }
@@ -252,7 +256,7 @@ void nc_confirm(''')
                 (r->state != TX_FLY && r->state != TX_BLOCKED &&
                  r->state != TX_READ_WAIT && r->state != TX_DONE)) continue;
             r->read_value = status;
-            if (!status && r->state == TX_READ_WAIT) previous_command_done(r);
+            if (!status && (r->state == TX_READ_WAIT || r->state == TX_DONE)) previous_command_done(r);
         }
         nc.last_zcl = status;
         nc.last_zcl_command''')
