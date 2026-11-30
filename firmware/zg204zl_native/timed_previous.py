@@ -32,10 +32,10 @@ void nc_rejection(''')
     t = rep(t, 'return (r->caps & NC_ONOFF) || (nc.want_native == 1 && (r->caps & NC_LEVEL));',
         '''if (nc.want_native == 3) return !r->addr.group && (r->caps & 3) == 3;
     return (r->caps & NC_ONOFF) || (nc.want_native == 1 && (r->caps & NC_LEVEL));''')
-    t = rep(t, 'static int flying(', '''enum { PREV_NONE, PREV_ONOFF, PREV_LEVEL, PREV_COMMAND };
+    t = rep(t, 'static int flying(', '''enum { PREV_NONE, PREV_ONOFF, PREV_LEVEL, PREV_VERIFY_ONOFF, PREV_COMMAND };
 enum { PREV_UNKNOWN = 255 };
 static int previous_read(const nc_dst_t *r) {
-    return r->read_step == PREV_ONOFF || r->read_step == PREV_LEVEL;
+    return r->read_step >= PREV_ONOFF && r->read_step <= PREV_VERIFY_ONOFF;
 }
 
 static int flying(''')
@@ -84,18 +84,23 @@ static void previous_error(nc_dst_t *r) {
  * stage until both are observed; stale generations cannot issue a command. */
 static void previous_advance(nc_dst_t *r) {
     uint8_t value = r->read_value;
+    int resume = nc.reason == NC_RESUMED && r->prev_off && !nc_due(nc_port_now(), nc.grace);
     if (r->fly_gen != nc.generation) {
         restart_previous(r); r->state = TX_READY; r->tries = 0; r->due = nc_port_now();
         return;
     }
     if (value == PREV_UNKNOWN) return;
-    if (r->read_step == PREV_ONOFF) {
+    if (r->read_step == PREV_VERIFY_ONOFF) {
+        if (value > 1) { previous_error(r); return; }
+        if (value) { previous_done(r); return; }
+        r->read_value = r->padding; r->read_step = PREV_COMMAND;
+    } else if (r->read_step == PREV_ONOFF) {
         if (value > 1) { previous_error(r); return; }
         if (!nc.on && !value) { previous_done(r); return; }
-        if (nc.on && value && !(nc.reason == NC_RESUMED && r->prev_off)) {
+        if (nc.on && value && !resume) {
             previous_done(r); return; /* already on: preserve manual brightness */
         }
-        if (nc.on && nc.reason == NC_RESUMED && r->prev_off && r->remembered) {
+        if (nc.on && resume && r->remembered) {
             /* Only our own still-releasing cycle may use its pre-fade snapshot. */
             r->read_value = r->remembered; r->read_step = PREV_COMMAND;
         } else {
@@ -103,11 +108,18 @@ static void previous_advance(nc_dst_t *r) {
         }
     } else {
         if (!value) { previous_error(r); return; } /* never force a default */
-        if (!nc.on && !r->prev_off) r->remembered = value;
-        r->read_step = PREV_COMMAND;
+        if (nc.on) {
+            /* Check that manual control did not turn the lamp on while we
+             * were reading its level. This cannot make cross-cluster reads atomic. */
+            r->padding = value; r->read_step = PREV_VERIFY_ONOFF;
+            r->read_value = PREV_UNKNOWN;
+        } else {
+            if (!r->prev_off) r->remembered = value;
+            r->read_step = PREV_COMMAND;
+        }
     }
     r->state = TX_READY;
-    r->due = nc_port_now();
+    r->due = nc_port_now() + 3000u;
     /* Keep a single retry budget across the whole transaction. */
 }
 
@@ -118,8 +130,9 @@ void nc_previous_response(const nc_addr_t *addr, uint8_t seq,
         nc_dst_t *r = &nc.dst[i];
         if (!previous_read(r) || (r->state != TX_FLY && r->state != TX_READ_WAIT) ||
             r->fly_gen != nc.generation || r->zcl != seq || !same(addr, &r->addr) ||
-            cluster != (r->read_step == PREV_ONOFF ? 6 : 8) ||
-            r->read_value != PREV_UNKNOWN) continue;
+            cluster != (r->read_step == PREV_LEVEL ? 8 : 6) ||
+            r->read_value != PREV_UNKNOWN || nc_due(nc_port_now(),
+                r->state == TX_FLY ? r->due - 27000u : r->due)) continue;
         /* Read Attributes Response for exactly attribute 0, correct type. */
         if (n != 5 || nc_le16(p) || p[2] ||
             p[3] != (cluster == 6 ? 0x10 : 0x20)) return;
@@ -136,9 +149,15 @@ void nc_confirm(''')
             restart_previous(r); r->state = TX_READY; r->due = nc_port_now(); r->tries = 0; return;
         }
         if (previous_read(r)) {
-            r->state = TX_READ_WAIT; r->due = nc_port_now() + 3000u;
-            previous_advance(r); return;
+            r->state = TX_READ_WAIT; r->due -= 27000u;
+            if (nc_due(nc_port_now(), r->due)) unsuccessful(r, 0xf2);
+            else previous_advance(r);
+            return;
         }''')
+    t = rep(t, 'r->flags &= ~NC_OFF_UNKNOWN;\n        r->flags |= NC_HOP_OK;',
+        '''r->flags &= ~NC_OFF_UNKNOWN;
+        if (nc.want_native == 3 && nc.on) r->prev_off = 0;
+        r->flags |= NC_HOP_OK;''')
     t = rep(t, 'if (addr->group || !r->caps ||', 'if (previous_read(r) || addr->group || !r->caps ||')
     t = rep(t, 'int32_t remaining;\n        if (flying(r)) {', '''int32_t remaining;
         if (r->state == TX_READ_WAIT) {
@@ -151,7 +170,7 @@ void nc_confirm(''')
     t = rep(t, 'level = nc.want_native == 1 && (r->caps & NC_LEVEL);',
         '''if (nc.want_native == 3 && !r->read_step) restart_previous(r);
         if (nc.want_native == 3 && previous_read(r)) {
-            uint16_t cluster = r->read_step == PREV_ONOFF ? 6 : 8;
+            uint16_t cluster = r->read_step == PREV_LEVEL ? 8 : 6;
             frame[0] = 0x10; frame[1] = nc_port_sequence();
             frame[2] = frame[3] = frame[4] = 0;
             r->fly_gen = nc.generation; r->fly_on = nc.on; r->zcl = frame[1];
@@ -170,6 +189,7 @@ void nc_confirm(''')
         '''frame[2] = 4; frame[3] = nc.on ? nc.want_level : 0;
             if (nc.want_native == 3) {
                 if (r->read_step != PREV_COMMAND) { previous_error(r); continue; }
+                if (nc_due(now, r->due)) { restart_previous(r); unsuccessful(r, 0xf2); continue; }
                 frame[3] = nc.on ? r->read_value : 0;
                 if (nc.on && !frame[3]) { previous_error(r); continue; }
                 /* First send uses the entire requested fade, after observation.
