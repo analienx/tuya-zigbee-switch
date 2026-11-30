@@ -21,7 +21,9 @@ flowchart TD
     T[Time / lux / master gating] --> S
     S --> F[Fixed level and sensor-specified fades]
     S --> B[Qualified target-owned On/Off]
-    S --> U[Timed unicast: read power and level]
+    S --> U[Timed unicast: read level then power]
+    U --> K[250 ms bounded lighting polling]
+    K --> P
     U --> X
     F --> X[Existing native transport]
     B --> X
@@ -81,6 +83,7 @@ start within 60 s of the first start. The existing timer arbitrates other
 fast-poll requests; this budget does not assert that the radio is currently
 awake. Initial delivery still depends on parent buffering and normal polling.
 Admitted motion and connected-state transitions share a separate 3 s optional window, at most once per 60 s, suppressed by low/stale battery. Essential time/target reads use the existing poll owner; it now compares remaining duration instead of original timer duration.
+Timed unicast requests a 250 ms poll for at most 5 s from the lighting intent, with a fresh sample at or above 2200 mV. Stop on completion, link loss, expiry or low/stale voltage. An outstanding response outside that window requests 1 s polling only until its own 3 s response deadline. These rates are requests to the existing owner: OTA and PollControl have priority. No new fast-poll timer is allocated for each lamp. New background Time requests defer while the lighting burst/response request is active; a Time exchange already owned by the stack is never interrupted.
 No extra battery ADC conversion is forced in the request handler.
 A stale sample (>120 s) or voltage below 2200 mV rejects new writes.
 
@@ -91,26 +94,34 @@ Two previous-brightness strategies are explicit, not interchangeable:
 
 - `previous_timed_unicast` (flags 4 + 8): requires On/Off and Level bindings
   to the same qualified unicast endpoint. The sensor asynchronously observes
-  target power and current level. Already-on targets are left alone; before
-  turning an off target on, power is checked again. On absence, read the
-  actual level and send Level with On/Off to zero using the configured fade.
+  current level, then target power. This reduces the healthy path to two reads
+  and one timed command; already-on targets are left alone. On absence, read
+  actual level then power and send Level with On/Off to zero using the fade.
   A qualified lamp must preserve and expose its previous nonzero CurrentLevel
   while off after that command. Unknown/zero/invalid levels cause deferral,
   never a fabricated default. An interrupted, still-current native fade may
   use its own pre-fade snapshot, not an intermediate ramp level. Requests use
   bounded response deadlines, peer/endpoint/TSN/cluster/security matching,
-  APS-completion ownership and cycle generation checks.
-- `previous_target_owned` (flag 4): standard On/Off for qualified targets
-  and groups, preserving each member's own level where supported. The lamp's
+  APS-completion ownership and cycle generation checks. Read/command failure
+  retries after 250 ms and 1 s, always re-observing both attributes; no stale
+  level reuse. Request an application Default Response for the timed command;
+  a correlated application reply proves delivery even if APS ACK was lost,
+  but the slot remains owned until actual SDK completion. After positive APS
+  completion, collect the application response until the original 3 s deadline
+  without monopolizing a radio slot. Missing Default Response is ACK-only,
+  not confirmed target execution and not a reason to blindly retransmit.
+  A correlated rejection is recorded and unresolved OFF remains recoverable.
+- `previous_target_owned` (flag 4): standard On/Off for qualified individual
+  targets, preserving the target's own level where supported. The lamp's
   stored transitions govern timing; these are not per-sensor fade settings.
 
 For multiple independently timed lamps, bind each eligible endpoint
-individually; timed mode deliberately does not send to group rows or
-incomplete bindings. Never mix a group fallback with duplicate unicast sends.
+individually. Both previous modes reject group rows; timed mode also rejects
+incomplete bindings. Fixed mode continues to support unicast and groups. Never mix a group fallback with duplicate unicast sends.
 No standard group read can determine all individual remembered levels.
 Neither strategy rewrites target transition attributes at runtime.
 
-Both remain hardware-unqualified. Cross-cluster reads cannot atomically
+Both remain hardware-unqualified. The 250 ms setting, response latency and battery cost must be measured on the TLSR8258; do not claim a particular end-to-end delay from host tests. A future target-side atomic previous-level command could eliminate read traffic and cross-cluster races, but requires corresponding compatible powered-target firmware and is not implemented here. Cross-cluster reads cannot atomically
 exclude concurrent manual changes; hardware must demonstrate acceptable
 behavior, including manual dimming, actual OFF, remembered level after OFF,
 per-sensor fade accuracy and reversal. If a lamp does not expose a valid
@@ -122,7 +133,7 @@ implementation is an alternative, not a silently substituted behavior.
 
 Read native_config_status on candidate build 3001-0157 only. It reports a
 separate v1, 14-byte diagnostic: stage, status, transaction counter, sampled
-mV, uncertainty, configuration session budget, normal polling interval,
+mV, uncertainty, poll request flags (bit 0 config budget, bit 1 lighting 250 ms burst, bit 2 lighting 1 s response fallback), normal polling interval,
 profile, sample age (65535 = unknown), selected brightness mode and last SDK NV
 status. Existing native diagnostics remain compatible. The converter limits queued requests, retries reads once and checks readback. A second idempotent command is allowed only after a fresh verified read finds the same original record and unchanged transaction counter following a command error; never retry uncertain persistence or an unexpected revision.
 
