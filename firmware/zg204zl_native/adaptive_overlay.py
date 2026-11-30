@@ -63,6 +63,8 @@ int nc_cfg_reconcile(void);
 int nc_config_window(uint32_t now);
 int nc_optional_window(uint32_t now);
 void nc_port_optional_poll(void);
+void nc_port_lighting_poll(void);
+void nc_lighting_burst_service(void);
 int nc_config_request(uint16_t source, uint16_t profile, int unicast, int secured,
                       const uint8_t *frame, unsigned length);
 uint32_t nc_normal_poll(uint32_t legacy_qs);
@@ -274,6 +276,7 @@ int nc_port_nv_read(uint8_t raw[12]) {""")
 void nc_port_optional_poll(void) {
     if (nc_optional_window(nc_port_now())) app_fastPollWindow(3000);
 }
+void nc_port_lighting_poll(void) { app_pollRateApply(); }
 void nc_port_profile_apply(void) {
     g_zcl_pollCtrlAttrs.longPollInterval =
         nc_normal_poll((u32)g_zcl_illuminanceAttrs.cfg.measureInterval * 4);
@@ -385,6 +388,8 @@ void nc_port_profile_apply(void) {
                                  "legacy_present = nv_present = nv_failure = read_failure = seq = counter = 0;")
         host_text = replace_once(host_text, "if (!nv_present || read_failure) return 0;",
                                  "if (read_failure) return -1; if (!nv_present) return 0;")
+        host_text += "void nc_port_lighting_poll(void) {}\n"
+        host_text += "unsigned host_lighting_poll(void) { return nc.config_window_seen & 8 ? 250 : 0; }\n"
         output[host] = host_text
     return timed_previous.apply(root, output)
 
@@ -414,12 +419,15 @@ def sources(root):
     # Keep one upstream poll owner, but compare remaining time, not the
     # timer's original duration. A later essential 3 s read must not inherit
     # a nearly expired 3 s window. Configuration/optional budgets stay separate.
-    zbt = replace_once(zcb.read_text(), "static ev_timer_event_t *timerFastPollEvt;",
+    zbt = replace_once(zcb.read_text(), '#include "tl_common.h"', '#include "tl_common.h"\n#include "nc.h"')
+    zbt = replace_once(zbt, "static ev_timer_event_t *timerFastPollEvt;",
         "static ev_timer_event_t *timerFastPollEvt;\nstatic u32 fastPollUntil;\nextern u32 rtcMs;")
     zbt = replace_once(zbt, "if(timerFastPollEvt->timeout >= ms)",
         "if((s32)(fastPollUntil - rtcMs) >= (s32)ms)")
     zbt = replace_once(zbt, "timerFastPollEvt = TL_ZB_TIMER_SCHEDULE(app_fastPollTimerCb, NULL, ms);",
         "timerFastPollEvt = TL_ZB_TIMER_SCHEDULE(app_fastPollTimerCb, NULL, ms);\n\tfastPollUntil = timerFastPollEvt ? rtcMs + ms : 0;")
+    zbt = replace_once(zbt, "\tif(timerFastPollEvt)\n\t\trate = 1000;",
+        "\tif(nc.config_window_seen & 8)\n\t\trate = 250;\n\telse if(timerFastPollEvt)\n\t\trate = 1000;")
     # Run only AFTER the pinned v0156 safe-switches overlay.
     return {
         version: replace_once(version.read_text(),
