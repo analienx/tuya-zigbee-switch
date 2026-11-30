@@ -10,6 +10,7 @@ const cluster = {
     attributes: {
         configuration: {name: 'configuration', ID: 0, type: 0x41},
         diagnostics: {name: 'diagnostics', ID: 1, type: 0x41},
+        configStatus: {name: 'configStatus', ID: 2, type: 0x41},
     },
     commands: {
         setConfig: {name: 'setConfig', ID: 0, parameters: [
@@ -25,12 +26,17 @@ const options = {manufacturerCode, disableDefaultResponse: false};
 const maxFadeSeconds = 10;
 const wireMaxFadeSeconds = 120;
 const scheduleKeys = ['time_enabled', 'lux_enabled', 'start', 'end', 'fade_in', 'fade_out'];
-const configProperties = ['native_lighting', 'native_lighting_schedule', 'native_brightness_percent'];
+const configProperties = ['native_lighting', 'native_lighting_schedule', 'native_brightness_percent',
+    'brightness_mode', 'responsiveness_mode'];
+const modes = ['fixed', 'previous_target_owned'];
+const profiles = ['legacy', 'battery_saver', 'balanced', 'responsive'];
+const adaptive = (device) => device?.softwareBuildID === '3001-0157';
+const candidateOptions = {...options, timeout: 8000};
 const pendingWrites = new WeakMap();
 
 function bytes(value) {
     const b = Buffer.from(value?.data ?? value);
-    if (b.length !== 12 || b[0] !== 1) throw new Error('Unsupported native-control record');
+    if (b.length !== 12 || (b[0] !== 1 && b[0] !== 2)) throw new Error('Unsupported native-control record');
     return b;
 }
 function minute(value) {
@@ -48,10 +54,17 @@ function decode(raw) {
         fade_in: b.readUInt16LE(8) / 10, fade_out: b.readUInt16LE(10) / 10,
     };
 }
-function configState(raw) {
+function candidateFields(raw) {
+    const b = bytes(raw);
+    if (b[0] === 1) return {brightness_mode: 'fixed', responsiveness_mode: 'legacy'};
+    if (b[3] > 3 || (b[1] & ~7)) throw new Error('Unsupported candidate configuration flags');
+    return {brightness_mode: modes[Number(!!(b[1] & 4))], responsiveness_mode: profiles[b[3]]};
+}
+function configState(raw, isCandidate = false) {
     const lighting = decode(raw);
     const {brightness_percent, ...schedule} = lighting;
-    return {native_lighting: lighting, native_lighting_schedule: schedule, native_brightness_percent: brightness_percent};
+    return {native_lighting: lighting, native_lighting_schedule: schedule, native_brightness_percent: brightness_percent,
+        ...(isCandidate || bytes(raw)[0] === 2 ? candidateFields(raw) : {})};
 }
 function configPatch(key, value, message) {
     const patch = {};
@@ -60,6 +73,10 @@ function configPatch(key, value, message) {
     for (const property of configProperties) {
         const update = property === key ? value : message?.[property];
         if (property !== key && update === undefined) continue;
+        if (property === 'brightness_mode' || property === 'responsiveness_mode') {
+            patch[property] = update;
+            continue;
+        }
         if (property === 'native_brightness_percent') {
             patch.brightness_percent = update;
             continue;
@@ -74,7 +91,7 @@ function configPatch(key, value, message) {
     }
     return patch;
 }
-function encode(value, current) {
+function encode(value, current, isCandidate = false) {
     const number = (key, min, max) => {
         const v = value[key];
         if (typeof v !== 'number' || !Number.isFinite(v) || v < min || v > max)
@@ -92,13 +109,17 @@ function encode(value, current) {
     if (Math.abs(fadeIn * 10 - Math.round(fadeIn * 10)) > 1e-8 ||
         Math.abs(fadeOut * 10 - Math.round(fadeOut * 10)) > 1e-8)
         throw new Error('Fade durations must use tenths of a second');
-    return {version: 1, flags: Number(value.time_enabled) | Number(value.lux_enabled) << 1,
-        level: Math.round(number('brightness_percent', 0.4, 100) * 254 / 100), reserved: 0,
+    const mode = isCandidate ? modes.indexOf(value.brightness_mode) : 0;
+    const profile = isCandidate ? profiles.indexOf(value.responsiveness_mode) : 0;
+    if (mode < 0 || profile < 0) throw new Error('Invalid brightness or responsiveness mode');
+    return {version: isCandidate ? 2 : 1,
+        flags: Number(value.time_enabled) | Number(value.lux_enabled) << 1 | (mode << 2),
+        level: Math.round(number('brightness_percent', 0.4, 100) * 254 / 100), reserved: profile,
         start, end, fadeIn: Math.round(fadeIn * 10), fadeOut: Math.round(fadeOut * 10)};
 }
 function wire(value) {
     const b = Buffer.alloc(12);
-    b[0] = value.version; b[1] = value.flags; b[2] = value.level;
+    b[0] = value.version; b[1] = value.flags; b[2] = value.level; b[3] = value.reserved;
     b.writeUInt16LE(value.start, 4); b.writeUInt16LE(value.end, 6);
     b.writeUInt16LE(value.fadeIn, 8); b.writeUInt16LE(value.fadeOut, 10);
     return b;
@@ -109,6 +130,7 @@ function setup(meta, entity) {
 }
 function diagnostics(raw) {
     const b = bytes(raw);
+    if (b[0] !== 1) throw new Error('Unsupported lighting diagnostics record');
     const reasons = ['admitted', 'master_disabled', 'clock_unknown', 'outside_time_window',
         'lux_threshold_missing', 'too_bright_or_lux_invalid', 'resumed_fade', 'no_binding'];
     return {version: b[0], phase: ['idle', 'active', 'releasing'][b[1] & 3],
@@ -120,41 +142,102 @@ function diagnostics(raw) {
         last_zcl_cluster: b[11] & 0x80 ? 8 : 6, last_zcl_command: b[11] & 0x7f};
 }
 
+function configStatus(raw) {
+    const b = Buffer.from(raw?.data ?? raw);
+    if (b.length !== 13 || b[0] !== 1) throw new Error('Unsupported configuration status record');
+    const stages = ['none','parse','lux','voltage','nv_write','nv_read','nv_compare',
+        'committed','duplicate','reconcile','stale_voltage'];
+    return {version:b[0], stage:stages[b[1]] ?? 'unknown', status:b[2], transaction:b[3],
+        sampled_mv:b.readUInt16LE(4), persistence_uncertain:!!b[6],
+        config_session_budget_active:!!b[7], normal_poll_seconds:b[8],
+        responsiveness_mode:profiles[b[9]] ?? 'unknown', battery_sample_age_seconds:
+            b.readUInt16LE(10) === 65535 ? null : b.readUInt16LE(10),
+        previous_target_owned:!!b[12]};
+}
+
 function writeConfig(entity, device, patch) {
-    // Schedule Apply and brightness commits can arrive back to back. Read the
-    // current record only after the preceding write has completed.
+    const isCandidate = adaptive(device);
+    const opts = isCandidate ? candidateOptions : options;
+    const attrs = isCandidate ? ['configuration', 'configStatus'] : ['configuration'];
+    const read = () => entity.read('nativeControl', attrs, opts);
+    const verified = (result) => {
+        if (isCandidate && configStatus(result.configStatus).persistence_uncertain)
+            throw new Error('Persistence uncertain; inspect config status before any retry');
+        return result;
+    };
     const write = async () => {
-        const old = await entity.read('nativeControl', ['configuration'], options);
-        const current = decode(old.configuration);
-        const candidate = encode({...current, ...patch}, current);
+        const old = verified(await read());
+        const current = {...decode(old.configuration), ...(isCandidate ? candidateFields(old.configuration) : {})};
+        const candidate = encode({...current, ...patch}, current, isCandidate);
+        if (isCandidate && bytes(old.configuration).equals(wire(candidate)))
+            return {state: {...configState(old.configuration, true),
+                native_config_status: JSON.stringify(configStatus(old.configStatus))}};
         if (candidate.flags & 2) {
             const threshold = await entity.read(0x0401, [0x0010]);
             const target = Object.values(threshold)[0];
             if (typeof target !== 'number' || target === 0xffff)
                 throw new Error('Set/read illuminance_threshold before enabling lux filtering');
         }
-        await entity.command('nativeControl', 'setConfig', candidate, options);
-        const result = await entity.read('nativeControl', ['configuration'], options);
-        if (!bytes(result.configuration).equals(wire(candidate)))
-            throw new Error('Configuration readback differs; inspect before binding or retrying');
-        return {state: configState(result.configuration)};
+        let commandError;
+        try {
+            await entity.command('nativeControl', 'setConfig', candidate, opts);
+        } catch (error) {
+            if (!isCandidate) throw error;
+            commandError = error;
+        }
+        let result;
+        try { result = await read(); }
+        catch (error) {
+            if (!isCandidate) throw error;
+            // Do not race or blindly resend an uncertain write. One independent
+            // read after the SDK operation has actually returned is allowed.
+            try { result = await read(); }
+            catch (retryError) {
+                throw new Error('Configuration outcome unknown: independent readback failed', {cause: retryError});
+            }
+        }
+        verified(result);
+        if (!bytes(result.configuration).equals(wire(candidate))) {
+            const details = isCandidate ? JSON.stringify(configStatus(result.configStatus)) : 'inspect before binding or retrying';
+            throw new Error('Configuration readback differs: ' + details, {cause: commandError});
+        }
+        return {state: {...configState(result.configuration, isCandidate),
+            ...(isCandidate ? {native_config_status:JSON.stringify(configStatus(result.configStatus))} : {})}};
     };
-    const result = (pendingWrites.get(device) ?? Promise.resolve()).then(write, write);
-    pendingWrites.set(device, result);
+    // Bound queue growth; all requests read fresh state after the previous
+    // transaction, including errors. No Promise.race releases the radio slot.
+    let queue = pendingWrites.get(device);
+    if (!queue) {
+        queue = {tail: Promise.resolve(), count:0};
+        pendingWrites.set(device, queue);
+    }
+    if (queue.count >= 4) throw new Error('Configuration queue full; read back and retry later');
+    queue.count++;
+    const result = queue.tail.then(write);
+    queue.tail = result.then(() => {queue.count--;}, () => {queue.count--;});
     return result;
 }
 
 const native = {
-    key: [...configProperties, 'native_diagnostics'],
+    key: [...configProperties, 'native_diagnostics', 'native_config_status'],
     convertSet: async (entity, key, value, meta) => {
         if (!configProperties.includes(key)) throw new Error('Native diagnostics are read-only');
         const patch = configPatch(key, value, meta.message);
+        if (!adaptive(meta.device) && ('brightness_mode' in patch || 'responsiveness_mode' in patch))
+            throw new Error('This firmware does not support candidate settings');
         setup(meta, entity);
         return writeConfig(entity, meta.device, patch);
     },
     convertGet: async (entity, key, meta) => {
         setup(meta, entity);
-        await entity.read('nativeControl', [key === 'native_diagnostics' ? 'diagnostics' : 'configuration'], options);
+        const isCandidate = adaptive(meta.device);
+        if (['native_config_status','brightness_mode','responsiveness_mode'].includes(key) && !isCandidate)
+            throw new Error('This firmware does not support candidate settings');
+        const attrs = key === 'native_diagnostics' ? ['diagnostics'] : isCandidate ? ['configuration','configStatus'] : ['configuration'];
+        // Read getters serialize behind in-flight writes, too.
+        const queue = pendingWrites.get(meta.device);
+        if (queue) await queue.tail;
+        await entity.read('nativeControl', attrs, isCandidate ? candidateOptions : options);
     },
 };
 const remote = {
@@ -163,7 +246,7 @@ const remote = {
         if (value !== 'ON' && value !== 'OFF') throw new Error('remote_on_off must be ON or OFF');
         await entity.command('genOnOff', value.toLowerCase(), {}, {disableDefaultResponse: false});
         const result = await entity.read('genOnOff', ['onOff']);
-        if (!!result.onOff !== (value === 'ON')) throw new Error('Remote-control enable readback differs');
+        if (![0, 1, false, true].includes(result.onOff) || !!result.onOff !== (value === 'ON')) throw new Error('Remote-control enable readback differs');
         return {state: {remote_on_off: value}};
     },
     convertGet: async (entity) => { await entity.read('genOnOff', ['onOff']); },
@@ -175,6 +258,7 @@ export default {
     fingerprint: [
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0149'},
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0156'},
+        {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0157'},
     ],
     model: 'ZG-204ZL-z', vendor: 'Custom devices (DiY)',
     description: 'Luminance motion sensor with native conditional binding and fades',
@@ -189,7 +273,7 @@ export default {
             unit: 'lx', valueMin: 0, valueMax: 1000000, access: 'ALL',
             description: 'Native illuminance threshold; lux condition can be disabled independently'}),
     ],
-    exposes: [
+    exposes: (device) => [
         e.binary('remote_on_off', ea.ALL, 'ON', 'OFF').withDescription('Enable the sensor\'s bound light control'),
         e.numeric('native_brightness_percent', ea.ALL).withUnit('%').withValueMin(0.4).withValueMax(100).withValueStep(0.1)
             .withDescription('Target brightness for native motion lighting. Changes are sent separately from Apply.'),
@@ -202,15 +286,24 @@ export default {
             .withFeature(e.numeric('fade_out', ea.SET).withUnit('s').withValueMin(0).withValueMax(maxFadeSeconds).withValueStep(0.1)),
         e.text('native_diagnostics', ea.STATE_GET).withCategory('diagnostic')
             .withDescription('Native decision/clock/transport record; APS success does not prove lamp state'),
+        ...(adaptive(device) ? [
+            e.enum('brightness_mode', ea.ALL, modes)
+                .withDescription('Experimental previous_target_owned requires qualified On/Off bindings and target-stored fades; sensor fade durations do not control this path.'),
+            e.enum('responsiveness_mode', ea.ALL, profiles)
+                .withDescription('Legacy preserves acquisition-linked polling; battery_saver 20 s, balanced 5 s, responsive 3 s. Battery qualification pending.'),
+            e.text('native_config_status', ea.STATE_GET).withCategory('diagnostic')
+                .withDescription('Last configuration transaction, persistence uncertainty, voltage sample age and normal poll interval'),
+        ] : []),
     ],
     fromZigbee: [
         {cluster: 'nativeControl', type: ['readResponse', 'attributeReport'], convert: (model, msg) => {
-            const result = msg.data.configuration === undefined ? {} : configState(msg.data.configuration);
+            const result = msg.data.configuration === undefined ? {} : configState(msg.data.configuration, adaptive(msg.device));
+            if (msg.data.configStatus !== undefined) result.native_config_status = JSON.stringify(configStatus(msg.data.configStatus));
             if (msg.data.diagnostics !== undefined) result.native_diagnostics = JSON.stringify(diagnostics(msg.data.diagnostics));
             return result;
         }},
         {cluster: 'genOnOff', type: ['readResponse', 'attributeReport'], convert: (model, msg) =>
-            msg.data.onOff === undefined ? {} : {remote_on_off: msg.data.onOff ? 'ON' : 'OFF'}},
+            ![0, 1, false, true].includes(msg.data.onOff) ? {} : {remote_on_off: msg.data.onOff ? 'ON' : 'OFF'}},
     ],
     toZigbee: [native, remote],
 };
