@@ -4,7 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from startup_diagnostic import replace_once
+from startup_diagnostic import replace_once, baseline
 
 def repair_onoff(text):
     start = text.index("void zcl_onoffConfig_save(int init) {")
@@ -47,37 +47,93 @@ def native_sources(root):
     cfg = root / "nc_cfg.c"
     port = root / "nc_port_tlsr.c"
     ph = root / "nc_port_tlsr.h"
+    ctrl = root / "nc_ctrl.c"
+    tx = root / "nc_tx.c"
     ht = h.read_text()
     ht = replace_once(ht, "    uint8_t cfg_attr[13], diag_attr[13];",
         """    uint8_t cfg_attr[13], diag_attr[13];
-    uint32_t config_window;
-    uint8_t config_window_seen, cfg_uncertain;
-    uint8_t config_diag[10];""")
+    uint32_t config_window, battery_sample_at;
+    uint8_t config_window_seen, cfg_uncertain, battery_seen;
+    uint8_t config_diag[14];""")
+    ht = replace_once(ht, "#define NC_LUX 2", "#define NC_LUX 2\n#define NC_PREVIOUS 4")
     ht = replace_once(ht, "void nc_cfg_export(void);",
         """void nc_cfg_export(void);
 int nc_cfg_reconcile(void);
 int nc_config_window(uint32_t now);
+int nc_config_request(uint16_t source, uint16_t profile, int unicast, int secured,
+                      const uint8_t *frame, unsigned length);
+uint32_t nc_normal_poll(uint32_t legacy_qs);
+void nc_battery_sample(void);
+void nc_port_profile_apply(void);
+int nc_port_nv_read_legacy(uint8_t raw[12]);
 enum { CFG_NONE, CFG_PARSE, CFG_LUX, CFG_VOLTAGE, CFG_WRITE,
-       CFG_READ, CFG_COMPARE, CFG_COMMITTED, CFG_DUPLICATE, CFG_RECONCILE };""")
+       CFG_READ, CFG_COMPARE, CFG_COMMITTED, CFG_DUPLICATE, CFG_RECONCILE, CFG_STALE_VOLTAGE };""")
     ct = cfg.read_text()
+    ct = replace_once(ct,
+        "    if (p[0] != 1 || p[3] || (p[1] & ~(NC_TIME | NC_LUX))) return NC_INVALID_FIELD;\n"
+        "    c.version = 1; c.flags = p[1]; c.level = p[2]; c.reserved = 0;",
+        """    if (p[0] == 1) {
+        if (p[3] || (p[1] & ~(NC_TIME | NC_LUX))) return NC_INVALID_FIELD;
+    } else if (p[0] != 2 || p[3] > 3 || (p[1] & ~(NC_TIME | NC_LUX | NC_PREVIOUS)))
+        return NC_INVALID_FIELD;
+    c.version = p[0]; c.flags = p[1]; c.level = p[2]; c.reserved = p[3];""")
+    ct = replace_once(ct,
+        "p[0] = 12; p[1] = 1; p[2] = nc.cfg.flags; p[3] = nc.cfg.level; p[4] = 0;",
+        "p[0] = 12; p[1] = nc.cfg.version; p[2] = nc.cfg.flags; p[3] = nc.cfg.level; p[4] = nc.cfg.reserved;")
+    ct = replace_once(ct,
+        "    if (nc_port_nv_read(raw) && nc_cfg_parse(raw, 12, &nc.cfg) == NC_OK)\n"
+        "        nc.cfg_present = 1;",
+        """    /* Candidate slot is independent of the immutable v0156 rollback record. */
+    if (nc_port_nv_read(raw)) {
+        if (nc_cfg_parse(raw, 12, &nc.cfg) == NC_OK) nc.cfg_present = 1;
+    } else if (nc_port_nv_read_legacy(raw) && raw[0] == 1 &&
+               nc_cfg_parse(raw, 12, &nc.cfg) == NC_OK) nc.cfg_present = 1;
+    nc_port_profile_apply();""")
     start = ct.index("uint8_t nc_configure(")
     end = ct.index("void nc_diagnostics(", start)
     old = ct[start:end]
     if old.count("nc_port_nv_write") != 1 or old.count("nc_cfg_parse") != 1:
         raise ValueError("configuration source anchor changed")
-    new = """/* A fixed 25 s fast-poll session, followed by a 5 s cooldown.
+    new = """/* A fixed 25 s fast-poll session, followed by a 35 s cooldown.
  * Unsigned elapsed time is safe across the RTC's 32-bit rollover. */
 int nc_config_window(uint32_t now) {
-    if (nc.config_window_seen && (uint32_t)(now - nc.config_window) < 30000u)
+    if (nc.config_window_seen && (uint32_t)(now - nc.config_window) < 60000u)
         return 0;
     nc.config_window = now;
     nc.config_window_seen = 1;
     return 1;
 }
 
+uint32_t nc_normal_poll(uint32_t legacy_qs) {
+    if (nc.cfg.reserved == 1) return 80;
+    if (nc.cfg.reserved == 2) return 20;
+    if (nc.cfg.reserved == 3) return 12;
+    return legacy_qs;
+}
+
+void nc_battery_sample(void) {
+    nc.battery_sample_at = nc_port_now();
+    nc.battery_seen = 1;
+}
+
+int nc_config_request(uint16_t source, uint16_t profile, int unicast, int secured,
+                      const uint8_t *f, unsigned n) {
+    unsigned i;
+    nc_cfg_t candidate;
+    if (source || profile != 0x0104 || !unicast || !secured || n < 5 ||
+        (f[0] != 4 && f[0] != 0x14 && f[0] != 5 && f[0] != 0x15) ||
+        nc_le16(f + 1) != NC_MANUFACTURER || f[4]) return 0;
+    if (f[0] & 1) return nc_cfg_parse(f + 5, n - 5, &candidate) == NC_OK;
+    if (n < 7 || ((n - 5) & 1)) return 0;
+    /* Only reads containing the config attribute start an awake session. */
+    for (i = 5; i < n; i += 2) if (!nc_le16(f + i)) return 1;
+    return 0;
+}
+
 static void cfg_commit(const nc_cfg_t *candidate) {
     nc.cfg = *candidate; nc.cfg_present = 1; nc.cfg_uncertain = 0;
     nc_cfg_export();
+    nc_port_profile_apply();
     if (!(candidate->flags & NC_TIME)) nc.clock.pending = nc.clock.valid = 0;
     else nc.clock.refresh = nc_port_now();
 }
@@ -108,8 +164,12 @@ uint8_t nc_configure(const uint8_t *p, unsigned n) {
     if ((candidate.flags & NC_LUX) && nc_port_lux_target() == 0xffff)
         return cfg_result(CFG_LUX, NC_INVALID_VALUE);
     if (!nc_cfg_reconcile()) return cfg_result(CFG_RECONCILE, NC_HARDWARE_FAILURE);
+    if (nc.cfg.version == 2 && candidate.version == 1)
+        return cfg_result(CFG_PARSE, NC_INVALID_FIELD);
     if (nc.cfg_present && !memcmp(p, nc.cfg_attr + 1, 12))
         return cfg_result(CFG_DUPLICATE, NC_OK);
+    if (!nc.battery_seen || nc_port_now() - nc.battery_sample_at > 120000u)
+        return cfg_result(CFG_STALE_VOLTAGE, NC_FAILURE);
     if (nc_le16(nc.config_diag + 5) < 2200)
         return cfg_result(CFG_VOLTAGE, NC_FAILURE);
     /* A failed SDK write may have mutated flash too. Do not retry blindly. */
@@ -127,25 +187,51 @@ uint8_t nc_configure(const uint8_t *p, unsigned n) {
     # deadlock subsequent writes: allow boot to restore the known defaults.
     # Until then retain the uncertainty flag and require read/reboot.
     ct = replace_once(ct, "    nc.last_aps = nc.last_zcl = 0xff;",
-        "    nc.config_diag[0] = 9; nc.config_diag[1] = 1;\\n    nc.last_aps = nc.last_zcl = 0xff;")
+        "    nc.config_diag[0] = 13; nc.config_diag[1] = 1;\\n    nc.last_aps = nc.last_zcl = 0xff;")
     pt = port.read_text()
+    pt = replace_once(pt,
+        "return nv_flashReadNew(1, NV_MODULE_APP, NV_ITEM_APP_NATIVE_CFG, 12, raw) == NV_SUCC;",
+        """return nv_flashReadNew(1, NV_MODULE_APP, NV_ITEM_APP_NATIVE_CFG_V2, 12, raw) == NV_SUCC;
+}
+int nc_port_nv_read_legacy(uint8_t raw[12]) {
+    return nv_flashReadNew(1, NV_MODULE_APP, NV_ITEM_APP_NATIVE_CFG, 12, raw) == NV_SUCC;""")
+    pt = replace_once(pt,
+        "nv_flashWriteNew(1, NV_MODULE_APP, NV_ITEM_APP_NATIVE_CFG, 12, (u8 *)raw)",
+        "nv_flashWriteNew(1, NV_MODULE_APP, NV_ITEM_APP_NATIVE_CFG_V2, 12, (u8 *)raw)")
+    pt = replace_once(pt, "void nc_port_fast_poll(void) { app_fastPollWindow(3000); }",
+        """void nc_port_fast_poll(void) { app_fastPollWindow(3000); }
+void nc_port_profile_apply(void) {
+    g_zcl_pollCtrlAttrs.longPollInterval =
+        nc_normal_poll((u32)g_zcl_illuminanceAttrs.cfg.measureInterval * 4);
+    app_pollRateApply();
+}""")
     pt = replace_once(pt,
         "    if (m->indInfo.cluster_id == NC_CLUSTER) nc_diagnostics();",
         """    if (m->indInfo.cluster_id == NC_CLUSTER) {
         const u8 *f = m->asdu;
         /* Only secured coordinator-origin manufacturer-specific config reads
          * and writes may consume the candidate's awake budget. */
-        if (m->asduLen >= 5 && UNICAST_MSG(m) &&
-            m->indInfo.src_short_addr == 0 && m->indInfo.profile_id == HA_PROFILE_ID &&
-            (m->indInfo.security_status & SECURITY_IN_NWKLAYER) &&
-            (f[0] == 4 || f[0] == 0x14 || f[0] == 5 || f[0] == 0x15) &&
-            nc_le16(f + 1) == NC_MANUFACTURER && f[4] == 0) {
+        int authorized = UNICAST_MSG(m) && !m->indInfo.src_short_addr &&
+            m->indInfo.profile_id == HA_PROFILE_ID &&
+            (m->indInfo.security_status & SECURITY_IN_NWKLAYER);
+        /* Do not disclose manufacturer-specific configuration on other reads. */
+        if (!authorized && m->asduLen && !(f[0] & 3)) {
+            ev_buf_free(message); return;
+        }
+        if (nc_config_request(m->indInfo.src_short_addr, m->indInfo.profile_id,
+                UNICAST_MSG(m), authorized, f, m->asduLen)) {
             if (nc_config_window(nc_port_now())) app_fastPollWindow(25000);
             if (!(f[0] & 1)) nc_cfg_reconcile();
         }
         nc.config_diag[7] = nc.cfg_uncertain;
         nc.config_diag[8] = nc.config_window_seen &&
             (uint32_t)(nc_port_now() - nc.config_window) < 25000u;
+        nc.config_diag[9] = g_zcl_pollCtrlAttrs.longPollInterval >> 2;
+        nc.config_diag[10] = nc.cfg.reserved;
+        nc_put16(nc.config_diag + 11, !nc.battery_seen ? 65535 :
+            (uint16_t)((nc_port_now() - nc.battery_sample_at) / 1000u > 65534u ?
+            65534u : (nc_port_now() - nc.battery_sample_at) / 1000u));
+        nc.config_diag[13] = !!(nc.cfg.flags & NC_PREVIOUS);
         nc_diagnostics();
     }""")
     pt = replace_once(pt, "const zclAttrInfo_t nc_attrs[2] = {",
@@ -154,12 +240,51 @@ uint8_t nc_configure(const uint8_t *p, unsigned n) {
         """    {1, ZCL_DATA_TYPE_OCTET_STR, ACCESS_CONTROL_READ, nc.diag_attr},
     {2, ZCL_DATA_TYPE_OCTET_STR, ACCESS_CONTROL_READ, nc.config_diag},""")
     pht = replace_once(ph.read_text(), "nc_attrs[2]", "nc_attrs[3]")
-    return {h: ht, cfg: ct, port: pt, ph: pht}
+    # Previous target-owned mode is deliberately experimental. It sends only
+    # standard On/Off, never a fabricated or cached brightness. Actual fades
+    # remain the target's responsibility; per-sensor fade parity is not claimed.
+    control = replace_once(ctrl.read_text(), "nc.cycle_native = nc.cfg_present;",
+        "nc.cycle_native = nc.cfg_present ? ((nc.cfg.flags & NC_PREVIOUS) ? 2 : 1) : 0;")
+    transport = replace_once(tx.read_text(),
+        "(nc.want_native && (r->caps & NC_LEVEL))",
+        "(nc.want_native == 1 && (r->caps & NC_LEVEL))")
+    transport = replace_once(transport, "nc.want_native = !!native;", "nc.want_native = native;")
+    transport = replace_once(transport, "if (native && r->addr.group", "if (native == 1 && r->addr.group")
+    transport = replace_once(transport, "level = nc.want_native &&", "level = nc.want_native == 1 &&")
+    output = {h: ht, cfg: ct, port: pt, ph: pht, ctrl: control, tx: transport}
+    host = root.parent / "host/nc_port_host.c"
+    if host.exists():
+        host_text = replace_once(host.read_text(), "lux_target = 13000; battery = 3000; nc_init();",
+                                 "lux_target = 13000; battery = 3000; nc_init(); nc_battery_sample();")
+        host_text = replace_once(host_text, "void host_battery(uint16_t value) { battery = value; }",
+                                 "void host_battery(uint16_t value) { battery = value; nc_battery_sample(); }")
+        host_text += "\nvoid nc_port_profile_apply(void) {}\n"
+        host_text += "int nc_port_nv_read_legacy(uint8_t raw[12]) { (void)raw; return 0; }\n"
+        output[host] = host_text
+    return output
 
 
 def sources(root):
     version = root / "src/version_cfg.h"
     ep = root / "src/app_EpCfg.c"
+    app_cfg = root / "src/app_cfg.h"
+    cb = root / "src/zcl_appCb.c"
+    battery = root / "src/battery.c"
+    if baseline.git_blob_sha(battery.read_bytes()) != "a33788beff6f8aac8bcfa568f24d73c2f7ff5cb4":
+        raise ValueError("Battery source pin changed")
+    batt = replace_once(battery.read_text(), '#include "battery.h"', '#include "battery.h"\n#include "nc.h"')
+    batt = replace_once(batt, "measured_battery.mv = get_adc_mv(0);",
+                         "measured_battery.mv = get_adc_mv(0);\n\tnc_battery_sample();")
+    callback = replace_once(cb.read_text(),
+        "g_zcl_pollCtrlAttrs.longPollInterval = measureInterval << 2;",
+        "g_zcl_pollCtrlAttrs.longPollInterval = nc_normal_poll(measureInterval << 2);")
+    callback = replace_once(callback,
+        "return test_set_measure_longpoll_interval(pCmd->newLongPollInterval >> 2);",
+        """/* Native selected profiles do not alter acquisition cadence. */
+    if (nc.cfg.reserved)
+        return pCmd->newLongPollInterval == g_zcl_pollCtrlAttrs.longPollInterval ?
+            ZCL_STA_SUCCESS : ZCL_STA_INVALID_VALUE;
+    return test_set_measure_longpoll_interval(pCmd->newLongPollInterval >> 2);""")
     # Run only AFTER the pinned v0156 safe-switches overlay.
     return {
         version: replace_once(version.read_text(),
@@ -168,6 +293,10 @@ def sources(root):
         ep: replace_once(repair_onoff(ep.read_text()),
                          "{NC_CLUSTER, NC_MANUFACTURER, 2, nc_attrs",
                          "{NC_CLUSTER, NC_MANUFACTURER, 3, nc_attrs"),
+        app_cfg: replace_once(app_cfg.read_text(), "NV_ITEM_APP_NATIVE_CFG\n",
+                              "NV_ITEM_APP_NATIVE_CFG,\n\tNV_ITEM_APP_NATIVE_CFG_V2\n"),
+        cb: callback,
+        battery: batt,
         **native_sources(root / "src"),
     }
 
