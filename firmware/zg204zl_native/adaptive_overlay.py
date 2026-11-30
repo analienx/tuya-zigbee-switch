@@ -188,6 +188,9 @@ uint8_t nc_configure(const uint8_t *p, unsigned n) {
     # Until then retain the uncertainty flag and require read/reboot.
     ct = replace_once(ct, "    nc.last_aps = nc.last_zcl = 0xff;",
         "    nc.config_diag[0] = 13; nc.config_diag[1] = 1;\n    nc.last_aps = nc.last_zcl = 0xff;")
+    ct = replace_once(ct,
+        "if (nc.cfg_present && (nc.dst[i].caps & NC_LEVEL)) level++;",
+        "if (nc.cfg_present && !(nc.cfg.flags & NC_PREVIOUS) && (nc.dst[i].caps & NC_LEVEL)) level++;")
     pt = port.read_text()
     pt = replace_once(pt,
         "return nv_flashReadNew(1, NV_MODULE_APP, NV_ITEM_APP_NATIVE_CFG, 12, raw) == NV_SUCC;",
@@ -251,6 +254,16 @@ void nc_port_profile_apply(void) {
     transport = replace_once(transport, "nc.want_native = !!native;", "nc.want_native = native;")
     transport = replace_once(transport, "if (native && r->addr.group", "if (native == 1 && r->addr.group")
     transport = replace_once(transport, "level = nc.want_native &&", "level = nc.want_native == 1 &&")
+    transport = replace_once(transport,
+        "        if (!(r->caps & 3)) continue;\n        if (unresolved_only",
+        """        if (!(r->caps & 3)) continue;
+        if (!eligible(r)) {
+            /* Preserve uncertainty from a prior mode, but never start a new
+             * unsupported transmission or mark an unsent OFF as unresolved. */
+            r->flags &= ~(NC_PENDING | NC_REPEAT);
+            continue;
+        }
+        if (unresolved_only""")
     output = {h: ht, cfg: ct, port: pt, ph: pht, ctrl: control, tx: transport}
     host = root.parent / "host/nc_port_host.c"
     if host.exists():
@@ -320,5 +333,5 @@ if __name__ == "__main__":
     output = native_sources(args.source) if args.native_only else sources(args.source)
     for path, data in output.items():
         path.write_text(data)
-    print(json.dumps({str(p.relative_to(args.source)): hashlib.sha256(
+    print(json.dumps({str(p.relative_to(args.source.parent if args.native_only else args.source)): hashlib.sha256(
         data.encode()).hexdigest() for p, data in output.items()}, indent=2))
