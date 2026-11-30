@@ -78,23 +78,46 @@ enum { CFG_NONE, CFG_PARSE, CFG_LUX, CFG_VOLTAGE, CFG_WRITE,
     } else if (p[0] != 2 || p[3] > 3 || (p[1] & ~(NC_TIME | NC_LUX | NC_PREVIOUS)))
         return NC_INVALID_FIELD;
     c.version = p[0]; c.flags = p[1]; c.level = p[2]; c.reserved = p[3];""")
+    # TLSR8258 and hosted x86 are little-endian; the config ABI is 12 bytes
+    # with four single-byte fields followed by four aligned uint16_t values.
     ct = replace_once(ct,
-        "p[0] = 12; p[1] = 1; p[2] = nc.cfg.flags; p[3] = nc.cfg.level; p[4] = 0;",
-        "p[0] = 12; p[1] = nc.cfg.version; p[2] = nc.cfg.flags; p[3] = nc.cfg.level; p[4] = nc.cfg.reserved;")
+        "c.version = p[0]; c.flags = p[1]; c.level = p[2]; c.reserved = p[3];\n"
+        "    c.start = nc_le16(p + 4); c.end = nc_le16(p + 6);\n"
+        "    c.fade_in = nc_le16(p + 8); c.fade_out = nc_le16(p + 10);",
+        "memcpy(&c, p, sizeof(c));")
+    ct = replace_once(ct,
+        "p[0] = 12; p[1] = 1; p[2] = nc.cfg.flags; p[3] = nc.cfg.level; p[4] = 0;\n"
+        "    nc_put16(p + 5, nc.cfg.start); nc_put16(p + 7, nc.cfg.end);\n"
+        "    nc_put16(p + 9, nc.cfg.fade_in); nc_put16(p + 11, nc.cfg.fade_out);",
+        "p[0] = 12; memcpy(p + 1, &nc.cfg, sizeof(nc.cfg));")
+    ht = replace_once(ht,
+        "typedef char nc_config_is_12_bytes[(sizeof(nc_cfg_t) == 12) ? 1 : -1];",
+        """typedef char nc_config_is_12_bytes[(sizeof(nc_cfg_t) == 12 &&
+    __builtin_offsetof(nc_cfg_t, start) == 4 &&
+    __builtin_offsetof(nc_cfg_t, fade_out) == 10) ? 1 : -1];""")
+    ct = replace_once(ct, "void nc_init(void) {\n    uint8_t raw[12];",
+        """static int cfg_load(nc_cfg_t *out) {
+    uint8_t raw[12];
+    int result = nc_port_nv_read(raw);
+    if (result) nc.cfg_slot = 1;
+    else {
+        /* Do not silently downgrade a previously known candidate record. */
+        if (nc.cfg_slot) return -1;
+        result = nc_port_nv_read_legacy(raw);
+    }
+    if (result == 1 && ((!nc.cfg_slot && raw[0] != 1) ||
+                         nc_cfg_parse(raw, 12, out))) return -1;
+    return result;
+}
+
+void nc_init(void) {
+    int result;""")
     ct = replace_once(ct,
         "    if (nc_port_nv_read(raw) && nc_cfg_parse(raw, 12, &nc.cfg) == NC_OK)\n"
         "        nc.cfg_present = 1;",
-        """    /* Candidate slot is independent of the immutable v0156 rollback record.
-     * Only confirmed absence permits legacy fallback. A corrupt candidate
-     * is not silently treated as a fresh device. */
-    {
-        int result = nc_port_nv_read(raw);
-        if (result != 0) nc.cfg_slot = 1;
-        else result = nc_port_nv_read_legacy(raw);
-        if (result == 1 && (nc.cfg_slot || raw[0] == 1) &&
-            nc_cfg_parse(raw, 12, &nc.cfg) == NC_OK) nc.cfg_present = 1;
-        else if (result != 0) nc.cfg_uncertain = 1;
-    }
+        """    result = cfg_load(&nc.cfg);
+    nc.cfg_present = result == 1;
+    nc.cfg_uncertain = result < 0;
     nc_port_profile_apply();""")
     start = ct.index("uint8_t nc_configure(")
     end = ct.index("void nc_diagnostics(", start)
@@ -138,9 +161,10 @@ int nc_config_request(uint16_t source, uint16_t profile, int unicast, int secure
 }
 
 static void cfg_commit(const nc_cfg_t *candidate) {
+    int profile_changed = nc.cfg.reserved != candidate->reserved;
     nc.cfg = *candidate; nc.cfg_present = 1; nc.cfg_uncertain = 0;
     nc_cfg_export();
-    nc_port_profile_apply();
+    if (profile_changed) nc_port_profile_apply();
     if (!(candidate->flags & NC_TIME)) nc.clock.pending = nc.clock.valid = 0;
     else nc.clock.refresh = nc_port_now();
 }
@@ -152,28 +176,15 @@ static uint8_t cfg_result(uint8_t stage, uint8_t status) {
 }
 
 int nc_cfg_reconcile(void) {
-    uint8_t raw[12];
     nc_cfg_t candidate;
-    int result, slot;
+    int result;
     if (!nc.cfg_uncertain) return 1;
-    result = nc_port_nv_read(raw);
-    slot = result != 0;
-    /* A previously known or corrupt candidate slot must not be silently
-     * replaced by the old rollback snapshot if the SDK deleted its record. */
-    if (!slot) {
-        if (nc.cfg_slot) return 0;
-        result = nc_port_nv_read_legacy(raw);
-    }
-    if (result < 0) return 0;
-    if (!result) {
-        if (nc.cfg_present) return 0;
-        nc.cfg_uncertain = 0; return 1;
-    }
-    if ((!slot && raw[0] != 1) || nc_cfg_parse(raw, 12, &candidate)) return 0;
-    nc.cfg_slot = slot;
+    result = cfg_load(&candidate);
+    if (result < 0 || (!result && nc.cfg_present)) return 0;
     /* NV is the authority after an uncertain write; never rewrite on a read. */
-    if (!nc.cfg_present || memcmp(raw, nc.cfg_attr + 1, 12)) cfg_commit(&candidate);
-    else nc.cfg_uncertain = 0;
+    if (result && (!nc.cfg_present || memcmp(&candidate, &nc.cfg, sizeof(candidate))))
+        cfg_commit(&candidate);
+    nc.cfg_uncertain = 0;
     return 1;
 }
 
@@ -217,14 +228,17 @@ uint8_t nc_configure(const uint8_t *p, unsigned n) {
     pt = port.read_text()
     pt = replace_once(pt,
         "return nv_flashReadNew(1, NV_MODULE_APP, NV_ITEM_APP_NATIVE_CFG, 12, raw) == NV_SUCC;",
-        """nv_sts_t status = nv_flashReadNew(1, NV_MODULE_APP, NV_ITEM_APP_NATIVE_CFG_V2, 12, raw);
+        """return cfg_read_item(NV_ITEM_APP_NATIVE_CFG_V2, raw);
+}
+int nc_port_nv_read_legacy(uint8_t raw[12]) {
+    return cfg_read_item(NV_ITEM_APP_NATIVE_CFG, raw);""")
+    pt = replace_once(pt, "int nc_port_nv_read(uint8_t raw[12]) {",
+        """static int cfg_read_item(u8 item, uint8_t raw[12]) {
+    nv_sts_t status = nv_flashReadNew(1, NV_MODULE_APP, item, 12, raw);
     nc.config_diag[14] = status;
     return status == NV_SUCC ? 1 : status == NV_ITEM_NOT_FOUND ? 0 : -1;
 }
-int nc_port_nv_read_legacy(uint8_t raw[12]) {
-    nv_sts_t status = nv_flashReadNew(1, NV_MODULE_APP, NV_ITEM_APP_NATIVE_CFG, 12, raw);
-    nc.config_diag[14] = status;
-    return status == NV_SUCC ? 1 : status == NV_ITEM_NOT_FOUND ? 0 : -1;""")
+int nc_port_nv_read(uint8_t raw[12]) {""")
     pt = replace_once(pt,
         "return nv_flashWriteNew(1, NV_MODULE_APP, NV_ITEM_APP_NATIVE_CFG, 12, (u8 *)raw) == NV_SUCC;",
         """nv_sts_t status = nv_flashWriteNew(1, NV_MODULE_APP, NV_ITEM_APP_NATIVE_CFG_V2, 12, (u8 *)raw);
@@ -255,14 +269,14 @@ void nc_port_profile_apply(void) {
             if (nc_config_window(nc_port_now())) app_fastPollWindow(25000);
             if (!(f[0] & 1)) nc_cfg_reconcile();
         }
-        nc.config_diag[7] = nc.cfg_uncertain;
-        nc.config_diag[8] = nc.config_window_seen &&
-            (uint32_t)(nc_port_now() - nc.config_window) < 25000u;
-        nc.config_diag[9] = g_zcl_pollCtrlAttrs.longPollInterval >> 2;
-        nc.config_diag[10] = nc.cfg.reserved;
-        nc_put16(nc.config_diag + 11, !nc.battery_seen ? 65535 :
-            (uint16_t)((nc_port_now() - nc.battery_sample_at) / 1000u > 65534u ?
-            65534u : (nc_port_now() - nc.battery_sample_at) / 1000u));
+        {
+            uint32_t now = nc_port_now(), age = (now - nc.battery_sample_at) / 1000u;
+            nc.config_diag[7] = nc.cfg_uncertain;
+            nc.config_diag[8] = nc.config_window_seen && now - nc.config_window < 25000u;
+            nc.config_diag[9] = g_zcl_pollCtrlAttrs.longPollInterval >> 2;
+            nc.config_diag[10] = nc.cfg.reserved;
+            nc_put16(nc.config_diag + 11, !nc.battery_seen ? 65535 : age > 65534 ? 65534 : (uint16_t)age);
+        }
         nc.config_diag[13] = !!(nc.cfg.flags & NC_PREVIOUS);
         nc_diagnostics();
     }""")
