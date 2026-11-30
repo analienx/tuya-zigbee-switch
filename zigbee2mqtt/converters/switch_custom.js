@@ -59,6 +59,37 @@ const bseedSocketRelayOnOff = () => {
 };
 // BSEED_SOCKET_RECONNECT_READ_END
 
+// AVATTO_RECONNECT_READ_START
+// Availability passes the default controller endpoint without an endpoint name.
+// Read each physical relay; named MQTT reads retain their exact relay target.
+const avattoRelayOnOff = (relayEndpoints) => {
+    const extension = onOff({ endpointNames: Object.keys(relayEndpoints) });
+    const stateConverter = extension.toZigbee.find((converter) => converter.key.includes("state"));
+    const originalGet = stateConverter.convertGet;
+    stateConverter.convertGet = async (endpoint, key, meta) => {
+        const name = meta.endpoint_name;
+        const ids = Object.values(relayEndpoints);
+        let targets;
+        if (name !== undefined && name !== null) {
+            if (!Object.prototype.hasOwnProperty.call(relayEndpoints, name)) throw new Error("Unknown AVATTO relay endpoint: " + name);
+            targets = [relayEndpoints[name]];
+        } else {
+            // A named endpoint may be passed directly by callers; default EP1
+            // has no relay state and is the reconnect/all-relay case.
+            targets = ids.includes(endpoint?.ID) ? [endpoint.ID] : ids;
+        }
+        const relays = targets.map((id) => {
+            const relay = meta.device?.getEndpoint(id);
+            if (!relay) throw new Error("AVATTO relay endpoint " + id + " unavailable for state read");
+            return relay;
+        });
+        for (const relay of relays) await originalGet(relay, key, meta);
+    };
+    extension.toZigbee.push({key: ["state"], convertGet: stateConverter.convertGet});
+    return extension;
+};
+// AVATTO_RECONNECT_READ_END
+
 // BSEED_PM_METER_START
 // Legacy v8u4 Routers use different scales. Fixed scales are safe only for
 // explicit build contracts; unknown builds must use actual scale reads.
@@ -1998,7 +2029,7 @@ const definitions = [
             romasku.deviceConfig("device_config", "switch"),
             romasku.multiPressResetCount("multi_press_reset_count", "switch"),
             romasku.networkIndicator("network_led", "switch"),
-            onOff({ endpointNames: ["relay"] }),
+            avattoRelayOnOff({"relay": 2}),
             romasku.pressAction("switch_press_action", "switch"),
             romasku.switchMode("switch_mode", "switch"),
             romasku.switchAction("switch_action_mode", "switch"),
@@ -2061,7 +2092,7 @@ const definitions = [
             romasku.deviceConfig("device_config", "switch_left"),
             romasku.multiPressResetCount("multi_press_reset_count", "switch_left"),
             romasku.networkIndicator("network_led", "switch_left"),
-            onOff({ endpointNames: ["relay_left", "relay_right"] }),
+            avattoRelayOnOff({"relay_left": 3, "relay_right": 4}),
             romasku.pressAction("switch_left_press_action", "switch_left"),
             romasku.switchMode("switch_left_mode", "switch_left"),
             romasku.switchAction("switch_left_action_mode", "switch_left"),
