@@ -29,18 +29,21 @@ class Adaptive(unittest.TestCase):
         lib = base / 'adaptive.so'
         subprocess.run(['cc', '-shared', '-fPIC', '-std=c99', '-Os', '-Wall',
                         '-Wextra', '-Werror', '-fsanitize=undefined',
-                        '-fno-sanitize-recover=all', '-DNC_HOST',
+                        '-fno-sanitize-recover=all', '-DNC_HOST', '-I', str(base / 'native'),
                         str(harness), '-o', str(lib)], check=True)
         cls.fw = C.CDLL(str(lib))
         cls.fw.nc_configure.argtypes = [C.c_void_p, C.c_uint]
         cls.fw.nc_configure.restype = C.c_uint8
         cls.fw.nc_config_window.argtypes = [C.c_uint32]
+        cls.fw.nc_config_request.argtypes = [C.c_uint16, C.c_uint16, C.c_int, C.c_int, C.c_void_p, C.c_uint]
+        cls.fw.host_legacy.argtypes = [C.c_void_p]
+        cls.fw.host_stale_time.argtypes = [C.c_uint32]
 
     def setUp(self):
         self.fw.host_reset()
 
-    def config(self, level=127, flags=0):
-        raw = struct.pack('<4B4H', 1, flags, level, 0, 1020, 300, 25, 28)
+    def config(self, level=127, flags=0, version=1, profile=0):
+        raw = struct.pack('<4B4H', version, flags, level, profile, 1020, 300, 25, 28)
         return self.fw.nc_configure(raw, len(raw))
 
     def test_stages_and_duplicate(self):
@@ -93,9 +96,63 @@ class Adaptive(unittest.TestCase):
     def test_bounded_session_and_wrap(self):
         t = 0xfffffff0
         self.assertEqual(self.fw.nc_config_window(t), 1)
-        for delta in (1, 1000, 24999, 25000, 29999):
+        for delta in (1, 1000, 24999, 25000, 59999):
             self.assertEqual(self.fw.nc_config_window((t + delta) & 0xffffffff), 0)
-        self.assertEqual(self.fw.nc_config_window((t + 30000) & 0xffffffff), 1)
+        self.assertEqual(self.fw.nc_config_window((t + 60000) & 0xffffffff), 1)
+
+    def test_authenticated_config_requests(self):
+        read = bytes.fromhex('04141100000000')
+        for args in ((1,0x104,1,1), (0,0x104,0,1), (0,0x104,1,0), (0,1,1,1)):
+            self.assertEqual(self.fw.nc_config_request(*args, read, len(read)), 0)
+        self.assertEqual(self.fw.nc_config_request(0,0x104,1,1,read,len(read)), 1)
+        for invalid in (read[:-1], bytes.fromhex('04141100000100'),
+                        bytes.fromhex('04151100000000'), bytes.fromhex('0c141100000000')):
+            self.assertEqual(self.fw.nc_config_request(0,0x104,1,1,invalid,len(invalid)), 0)
+
+    def test_versioned_migration_and_profiles(self):
+        legacy = struct.pack('<4B4H', 1, 0, 100, 0, 1020, 300, 25, 28)
+        self.fw.host_legacy(legacy)
+        self.fw.nc_init()
+        out = C.create_string_buffer(12)
+        self.fw.host_config(out)
+        self.assertEqual(out.raw, legacy)
+        self.fw.host_battery(3000)
+        for profile, qs in ((0, 100), (1, 80), (2, 20), (3, 12)):
+            self.assertEqual(self.config(version=2,profile=profile), 0)
+            self.assertEqual(self.fw.nc_normal_poll(100), qs)
+        self.assertEqual(self.config(version=2,profile=4), 0x85)
+        self.assertEqual(self.config(version=1), 0x85)
+        self.fw.nc_init()
+        self.assertEqual(self.fw.nc_normal_poll(100), 12)
+
+    def test_stale_battery_and_fresh_sample(self):
+        self.fw.host_stale_time(120001)
+        self.assertEqual(self.config(), 1)
+        self.assertEqual(self.fw.stage(), 10)
+        self.assertEqual(self.fw.host_writes(), 0)
+        self.fw.host_battery(3000)
+        self.assertEqual(self.config(), 0)
+
+    def test_experimental_previous_never_sends_explicit_level(self):
+        self.assertEqual(self.config(version=2, flags=4), 0)
+        self.fw.host_bind(0, 123, 1, 3, 0)
+        self.fw.host_bind(1, 321, 0, 3, 1)
+        self.fw.host_bind(2, 456, 1, 2, 0)  # Level-only destination excluded
+        self.fw.nc_motion(); self.fw.nc_service()
+        self.assertEqual(self.fw.host_count(), 2)
+        out = C.create_string_buffer(32)
+        for i in range(2):
+            self.assertEqual(self.fw.host_cluster(i), 6)
+            self.assertEqual(self.fw.host_frame(i,out), 3)
+            self.assertEqual(out.raw[2], 1)
+            self.fw.host_ack(i, 0)
+        self.fw.nc_absence(); self.fw.nc_service()
+        self.assertEqual(self.fw.host_count(), 4)
+        for i in range(2,4):
+            self.assertEqual(self.fw.host_cluster(i), 6)
+            self.assertEqual(self.fw.host_frame(i,out), 3)
+            self.assertEqual(out.raw[2], 0)
+        # Transport test only: target-owned fades and level retention need real lamps.
 
 class OnOffRestore(unittest.TestCase):
     def test_real_upstream_replacement(self):
