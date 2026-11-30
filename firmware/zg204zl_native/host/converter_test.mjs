@@ -8,19 +8,23 @@ const vectors = JSON.parse(fs.readFileSync(new URL('../vectors.json', import.met
 const setter = definition.toZigbee.find(c => c.key.includes('native_lighting'));
 const base = Buffer.from(vectors.configurations[0].hex, 'hex');
 let current, registered, frames, rejectReadback, candidateStatus, loseCommandResponse;
+let dropCommands = 0, failReads = 0;
 const device = {addCustomCluster: (name, cluster) => { registered = cluster; }};
 const entity = {
     ID: 1,
     read: async (cluster, attrs) => {
+        if (failReads > 0) { failReads--; throw new Error('simulated read timeout'); }
         if (cluster === 0x0401) return {16: 13000};
-        return {configuration: rejectReadback ? base : current, ...(attrs?.includes('configStatus') ? {configStatus:candidateStatus} : {})};
+        return {configuration: rejectReadback ? base : current, ...(attrs?.includes('configStatus') ? {configStatus:Buffer.from(candidateStatus)} : {})};
     },
     command: async (name, command, payload, options) => {
         assert.equal(name, 'nativeControl'); assert.equal(command, 'setConfig');
         assert.equal(options.manufacturerCode, 0x1141); assert.equal(options.disableDefaultResponse, false);
         const frame = Zcl.Frame.create(1, 0, false, options.manufacturerCode, 0, command,
             registered, payload, {}).toBuffer();
-        frames.push(frame); current = frame.subarray(5);
+        frames.push(frame);
+        if (dropCommands > 0) { dropCommands--; throw new Error('simulated missing command'); }
+        current = frame.subarray(5);
         if (loseCommandResponse) throw new Error('simulated lost response');
     },
 };
@@ -105,6 +109,16 @@ candidateStatus[6] = 1;
 await assert.rejects(setter.convertSet(entity,'brightness_mode','fixed',{device:candidateDevice}), /Persistence uncertain/);
 assert.equal(frames.length, 2);
 candidateStatus[6] = 0;
+const timed = await setter.convertSet(entity, 'brightness_mode', 'previous_timed_unicast', {device:candidateDevice});
+assert.equal(timed.state.brightness_mode, 'previous_timed_unicast');
+assert.equal(current[1] & 12, 12);
+const before = frames.length;
+dropCommands = 1;
+failReads = 1;
+const retried = await setter.convertSet(entity, 'responsiveness_mode', 'balanced', {device:candidateDevice});
+assert.equal(retried.state.responsiveness_mode, 'balanced');
+assert.equal(frames.length, before + 2);
+assert.deepEqual(frames[before].subarray(5), frames[before+1].subarray(5));
 await assert.rejects(setter.convertSet(entity,'brightness_mode','fixed',{device}), /does not support/);
 const onoffReport = definition.fromZigbee.find(c => c.cluster === 'genOnOff');
 assert.deepEqual(onoffReport.convert(null,{data:{onOff:192}}), {});
