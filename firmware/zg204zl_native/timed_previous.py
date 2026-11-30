@@ -33,6 +33,14 @@ void nc_rejection(''')
         '''if (nc.want_native == 3) return !r->addr.group && (r->caps & 3) == 3;
     if (nc.want_native == 2) return !r->addr.group && (r->caps & NC_ONOFF);
     return (r->caps & NC_ONOFF) || (nc.want_native == 1 && (r->caps & NC_LEVEL));''')
+    control = rep(control, "    nc_tx_service();\n    nc_time_service();",
+        "    nc_lighting_burst_service();\n    nc_tx_service();\n    nc_lighting_burst_service();\n    nc_time_service();")
+    control = rep(control, "    delay = nc_tx_delay();",
+        """    delay = nc_tx_delay();
+    if (nc.config_window_seen & 8) {
+        uint32_t d = 5000u - (nc_port_now() - nc.born);
+        if (!delay || d < delay) delay = d;
+    }""")
     t = rep(t, 'static int flying(', '''enum { PREV_NONE, PREV_LEVEL, PREV_ONOFF, PREV_COMMAND };
 enum { PREV_UNKNOWN = 255 };
 static int previous_read(const nc_dst_t *r) {
@@ -50,6 +58,32 @@ static int flying(''')
         }
         if (!on && native == 3 && !unresolved_only) r->prev_off = 0;
         if (native != 3 || (on && nc.reason != NC_RESUMED)) r->prev_off = 0;''')
+    t = rep(t, 'unsigned nc_tx_inflight(void) {', '''/* The same 5 s hard budget covers all destinations and retries for a
+ * lighting intent; no restart from each received packet. Stop on no work,
+ * network loss, stale/low VBAT, or expiry. The SDK's OTA/PollControl
+ * priorities remain higher than this candidate fast-poll request. */
+void nc_lighting_burst_service(void) {
+    unsigned i;
+    int active = 0;
+    uint32_t now = nc_port_now();
+    if (nc.want_native == 3 && now - nc.born < 5000u &&
+        nc_port_joined() && nc.battery_seen &&
+        now - nc.battery_sample_at <= 120000u && nc_port_battery() >= 2200) {
+        for (i = 0; i < NC_MAX_DST; i++) {
+            nc_dst_t *r = &nc.dst[i];
+            if (eligible(r) && (r->flags & NC_PENDING) &&
+                r->state != TX_BLOCKED && r->state != TX_FAILED &&
+                r->state != TX_DONE) { active = 1; break; }
+        }
+    }
+    if (active != !!(nc.config_window_seen & 8)) {
+        if (active) nc.config_window_seen |= 8;
+        else nc.config_window_seen &= ~8;
+        nc_port_lighting_poll();
+    }
+}
+
+unsigned nc_tx_inflight(void) {''')
     t = rep(t, 'n += flying(&nc.dst[i]);',
         'n += flying(&nc.dst[i]) || nc.dst[i].state == TX_READ_WAIT;')
     t = rep(t, 'static void unsuccessful(', '''static void restart_previous(nc_dst_t *r) {
@@ -177,7 +211,8 @@ void nc_confirm(''')
             if (status) unsuccessful(r, status);
             else {
                 r->aps = aps; r->state = TX_FLY; r->due = now + 30000u;
-                in_flight++; nc_port_fast_poll();
+                in_flight++;
+                if (!(nc.config_window_seen & 8)) nc_port_fast_poll();
             }
             continue;
         }
@@ -214,7 +249,12 @@ void nc_confirm(''')
         return 1;
     }
     owned = cluster == 10 ||''')
-    output.update({h: ht, cfg: ct, ctrl: control, tx: t, rx: rt})
+    # Defer new background Time requests while a timed lighting transaction
+    # is outstanding, including retry waits, but only within its fast budget.
+    tm = root / 'nc_time.c'
+    time_text = rep(tm.read_text(), '!nc_port_joined() || nc_tx_inflight())',
+        '!nc_port_joined() || nc_tx_inflight() || (nc.config_window_seen & 8))')
+    output.update({h: ht, cfg: ct, ctrl: control, tx: t, rx: rt, tm: time_text})
     host = root.parent / 'host/nc_port_host.c'
     if host in output:
         output[host] += """
