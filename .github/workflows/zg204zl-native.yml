@@ -125,3 +125,67 @@ jobs:
           name: zg204zl-v0156-${{ github.event.pull_request.head.sha || github.sha }}
           path: evidence/
           if-no-files-found: error
+
+  v0157-image:
+    needs: host
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: control
+      - uses: actions/checkout@v4
+        with:
+          repository: pvvx/ZigbeeTLc
+          ref: c249d8a7caddb5012d06aba580d4a53d1957f9c1
+          path: upstream
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Apply pinned source and install pinned SDK/compiler
+        run: |
+          test "$(git -C control rev-parse HEAD)" = "$CANDIDATE"
+          mkdir -p evidence
+          python control/firmware/zg204zl_native/apply_native.py --source upstream > evidence/native-overlay.json
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends make unzip bzip2 libc6-i386 lib32z1
+          make -C upstream install
+          python control/firmware/zg204zl_native/specialize_ota.py --source upstream > evidence/ota-client.json
+          python control/firmware/zg204zl_native/startup_diagnostic.py --source upstream --profile v0156-safe-switches > evidence/diagnostic-overlay.json
+          python control/firmware/zg204zl_native/adaptive_overlay.py --source upstream > evidence/adaptive-overlay.json
+      - name: Build v0157 and verify the application and OTA envelope
+        run: |
+          make -C upstream -f makefile \
+            -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/sdk-size.mk" \
+            -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/app-size.mk" \
+            -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/compact-protocol.mk" \
+            -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/storage-size.mk" \
+            -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/native-size.mk" \
+            -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/unity.mk" \
+            -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/safe-switches.mk" \
+            -j2 PROJECT_NAME=ZG204ZL POJECT_DEF="-DBOARD=BOARD_ZG204ZL" \
+            VERSION_BIN=_v0157 ZNAME="Sonoff:ZG-204ZL-z" \
+            LNK_FLAGS="--gc-sections -nostartfiles -Map=build/ZG204ZL.map" > evidence/build.log 2>&1 || { tail -100 evidence/build.log; exit 1; }
+          cp upstream/bin/*v0157.bin upstream/bin/*01573001* evidence/
+          cp upstream/build/ZG204ZL.{elf,map,lst} evidence/
+          python control/firmware/zg204zl_native/size_report.py --image evidence/ZG204ZL_v0157.bin --map evidence/ZG204ZL.map --output evidence/size.json
+          python control/firmware/zg204zl_native/verify_native.py --variant v0157 --directory evidence --source-commit "$CANDIDATE"
+      - name: Enforce candidate RAM gate
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          size = json.loads(Path('evidence/size.json').read_text())
+          if size['new_ram_budgeted_bytes'] > 512:
+              raise SystemExit('Native RAM state exceeds the 512-byte budget')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zg204zl-v0157-${{ github.event.pull_request.head.sha || github.sha }}
+          path: evidence/
+          if-no-files-found: error
