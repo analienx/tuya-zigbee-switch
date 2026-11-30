@@ -36,6 +36,7 @@ class Adaptive(unittest.TestCase):
         cls.fw.nc_configure.restype = C.c_uint8
         cls.fw.nc_config_window.argtypes = [C.c_uint32]
         cls.fw.nc_config_request.argtypes = [C.c_uint16, C.c_uint16, C.c_int, C.c_int, C.c_void_p, C.c_uint]
+        cls.fw.nc_master_request.argtypes = [C.c_void_p, C.c_uint]
         cls.fw.host_legacy.argtypes = [C.c_void_p]
         cls.fw.host_stale_time.argtypes = [C.c_uint32]
 
@@ -108,6 +109,31 @@ class Adaptive(unittest.TestCase):
         for invalid in (read[:-1], bytes.fromhex('04411100000100'),
                         bytes.fromhex('04421100000000'), bytes.fromhex('0c411100000000')):
             self.assertEqual(self.fw.nc_config_request(0,0x104,1,1,invalid,len(invalid)), 0)
+
+    def test_master_request_frames(self):
+        for raw in ('010001', '110000', '0000000000', '10000001000000'):
+            frame = bytes.fromhex(raw)
+            self.assertEqual(self.fw.nc_master_request(frame, len(frame)), 1, raw)
+        for raw in ('', '0100', '010002', '090001', '01000100',
+                    '0000000100', '10000000', '1800000000', '0000010000'):
+            frame = bytes.fromhex(raw)
+            self.assertEqual(self.fw.nc_master_request(frame, len(frame)), 0, raw)
+
+    def test_first_failed_write_confirmed_absent_can_retry(self):
+        self.fw.host_nv_fail(1)
+        self.assertEqual(self.config(), 0xc0)
+        self.fw.host_nv_fail(0)
+        self.assertEqual(self.fw.nc_cfg_reconcile(), 1)
+        self.assertEqual(self.fw.uncertain(), 0)
+        self.assertEqual(self.config(), 0)
+
+    def test_unreadable_config_at_boot_blocks_motion(self):
+        self.fw.host_read_fail(1)
+        self.fw.nc_init()
+        self.assertEqual(self.fw.uncertain(), 1)
+        self.fw.host_bind(0, 123, 1, 3, 0)
+        self.fw.nc_motion(); self.fw.nc_service()
+        self.assertEqual(self.fw.host_count(), 0)
 
     def test_versioned_migration_and_profiles(self):
         legacy = struct.pack('<4B4H', 1, 0, 100, 0, 1020, 300, 25, 28)
