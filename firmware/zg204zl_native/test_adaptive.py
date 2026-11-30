@@ -101,12 +101,12 @@ class Adaptive(unittest.TestCase):
         self.assertEqual(self.fw.nc_config_window((t + 60000) & 0xffffffff), 1)
 
     def test_authenticated_config_requests(self):
-        read = bytes.fromhex('04141100000000')
+        read = bytes.fromhex('04411100000000')
         for args in ((1,0x104,1,1), (0,0x104,0,1), (0,0x104,1,0), (0,1,1,1)):
             self.assertEqual(self.fw.nc_config_request(*args, read, len(read)), 0)
         self.assertEqual(self.fw.nc_config_request(0,0x104,1,1,read,len(read)), 1)
-        for invalid in (read[:-1], bytes.fromhex('04141100000100'),
-                        bytes.fromhex('04151100000000'), bytes.fromhex('0c141100000000')):
+        for invalid in (read[:-1], bytes.fromhex('04411100000100'),
+                        bytes.fromhex('04421100000000'), bytes.fromhex('0c411100000000')):
             self.assertEqual(self.fw.nc_config_request(0,0x104,1,1,invalid,len(invalid)), 0)
 
     def test_versioned_migration_and_profiles(self):
