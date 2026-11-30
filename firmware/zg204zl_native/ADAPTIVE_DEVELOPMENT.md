@@ -20,7 +20,9 @@ flowchart TD
     C --> S[Snapshot on admitted motion cycle]
     T[Time / lux / master gating] --> S
     S --> F[Fixed level and sensor-specified fades]
-    S --> B[Experimental target-owned On/Off]
+    S --> B[Qualified target-owned On/Off]
+    S --> U[Timed unicast: read power and level]
+    U --> X
     F --> X[Existing native transport]
     B --> X
     X --> L[Qualified bound lamps / groups]
@@ -43,7 +45,7 @@ Configuration is 12 bytes, little-endian:
 | Offset | Meaning |
 |---|---|
 | 0 | Version 1 (legacy) or 2 |
-| 1 | Flags: time 1, lux 2, experimental target-owned brightness 4 (v2 only) |
+| 1 | Flags: time 1, lux 2, previous brightness 4, timed unicast selector 8 (v2 only; 8 requires 4) |
 | 2 | Fixed target level, 1–254 |
 | 3 | v1 reserved zero; v2 responsiveness profile 0–3 |
 | 4–5 | Start local minute |
@@ -78,34 +80,51 @@ fast-poll window at approximately 1 s intervals. Another session cannot
 start within 60 s of the first start. The existing timer arbitrates other
 fast-poll requests; this budget does not assert that the radio is currently
 awake. Initial delivery still depends on parent buffering and normal polling.
+Admitted motion and connected-state transitions share a separate 3 s optional window, at most once per 60 s, suppressed by low/stale battery. Essential time/target reads use the existing poll owner; it now compares remaining duration instead of original timer duration.
 No extra battery ADC conversion is forced in the request handler.
 A stale sample (>120 s) or voltage below 2200 mV rejects new writes.
 
 ## Brightness contract
 
 Fixed mode retains the sensor-specified level and both fade durations.
-Experimental previous_target_owned sends only On/Off to eligible On/Off
-bindings; it does not guess the level, overwrite target brightness, or send
-a Level command to a Level-only destination. The target must actually retain
-its prior level and implement its own transitions. Its behavior differs
-across lamps. This is explicitly **not** an implementation of independent
-sensor-configured fades in previous-brightness mode.
+Two previous-brightness strategies are explicit, not interchangeable:
 
-Qualify on actual targets: manual dimming while on, manual off/on, previous
-level after a completed native off cycle, retrigger during fade-out, differing
-group member levels, unreachable/late targets, and independent requested
-fade-in/out. Until the full contract is implemented and qualified, the
-previous-brightness requirement is open.
+- `previous_timed_unicast` (flags 4 + 8): requires On/Off and Level bindings
+  to the same qualified unicast endpoint. The sensor asynchronously observes
+  target power and current level. Already-on targets are left alone; before
+  turning an off target on, power is checked again. On absence, read the
+  actual level and send Level with On/Off to zero using the configured fade.
+  A qualified lamp must preserve and expose its previous nonzero CurrentLevel
+  while off after that command. Unknown/zero/invalid levels cause deferral,
+  never a fabricated default. An interrupted, still-current native fade may
+  use its own pre-fade snapshot, not an intermediate ramp level. Requests use
+  bounded response deadlines, peer/endpoint/TSN/cluster/security matching,
+  APS-completion ownership and cycle generation checks.
+- `previous_target_owned` (flag 4): standard On/Off for qualified targets
+  and groups, preserving each member's own level where supported. The lamp's
+  stored transitions govern timing; these are not per-sensor fade settings.
+
+For multiple independently timed lamps, bind each eligible endpoint
+individually; timed mode deliberately does not send to group rows or
+incomplete bindings. Never mix a group fallback with duplicate unicast sends.
+No standard group read can determine all individual remembered levels.
+Neither strategy rewrites target transition attributes at runtime.
+
+Both remain hardware-unqualified. Cross-cluster reads cannot atomically
+exclude concurrent manual changes; hardware must demonstrate acceptable
+behavior, including manual dimming, actual OFF, remembered level after OFF,
+per-sensor fade accuracy and reversal. If a lamp does not expose a valid
+remembered level, the timed path is unsuitable; a powered target-side
+implementation is an alternative, not a silently substituted behavior.
+
 
 ## Diagnostics
 
 Read native_config_status on candidate build 3001-0157 only. It reports a
 separate v1, 14-byte diagnostic: stage, status, transaction counter, sampled
 mV, uncertainty, configuration session budget, normal polling interval,
-profile, sample age (65535 = unknown), experimental mode and last SDK NV
-status. Existing native diagnostics remain compatible. The converter limits
-queued requests and checks readback; a timeout alone proves neither failure
-nor success. An uncertain readback must not trigger repeated writes.
+profile, sample age (65535 = unknown), selected brightness mode and last SDK NV
+status. Existing native diagnostics remain compatible. The converter limits queued requests, retries reads once and checks readback. A second idempotent command is allowed only after a fresh verified read finds the same original record and unchanged transaction counter following a command error; never retry uncertain persistence or an unexpected revision.
 
 ## Multi-PIR design
 
@@ -120,6 +139,7 @@ independent OFF senders to the same target and claim occupancy aggregation.
 
 - GitHub-hosted tests of actual native C and real converter protocol on the
   exact candidate source; unchanged v0156 reproducibility gate.
+- Functional development uses the reference compiler profile first. The compile step is separate from the final size gate; development evidence uploads logs/maps/listings, not flashable binaries. Optimization follows functional completion.
 - TC32 image maximum 130,816 bytes (256 bytes of reserve within 131,072).
   New-state RAM budget 512 bytes, including safety allowance. No relaxing
   either gate and no removing OTA or mandatory transport/security.
