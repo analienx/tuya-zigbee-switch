@@ -86,7 +86,7 @@ rejectReadback = false;
 assert.equal((await setter.convertSet(entity, 'native_brightness_percent', 60, {device})).state.native_brightness_percent, 59.8);
 assert.equal(definition.ota, true);
 const candidateDevice = {...device, softwareBuildID:'3001-0157'};
-current = base; frames = []; candidateStatus = Buffer.from([1,7,0,1,0xb8,0x0b,0,1,5,2,0,0,1]);
+current = base; frames = []; candidateStatus = Buffer.from([1,7,0,1,0xb8,0x0b,0,1,5,2,0,0,1,0]);
 const candidateResult = await setter.convertSet(entity, 'brightness_mode', 'previous_target_owned',
     {device:candidateDevice, message:{brightness_mode:'previous_target_owned', responsiveness_mode:'balanced'}});
 assert.equal(frames[0][5], 2);
