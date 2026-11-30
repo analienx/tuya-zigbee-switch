@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from startup_diagnostic import replace_once, baseline
+import timed_previous
 
 def repair_onoff(text):
     start = text.index("void zcl_onoffConfig_save(int init) {")
@@ -288,7 +289,7 @@ void nc_port_profile_apply(void) {
             nc.config_diag[10] = nc.cfg.reserved;
             nc_put16(nc.config_diag + 11, !nc.battery_seen ? 65535 : age > 65534 ? 65534 : (uint16_t)age);
         }
-        nc.config_diag[13] = !!(nc.cfg.flags & NC_PREVIOUS);
+        nc.config_diag[13] = (nc.cfg.flags & NC_PREVIOUS_TIMED) ? 2 : !!(nc.cfg.flags & NC_PREVIOUS);
         nc_diagnostics();
     } else if (m->indInfo.cluster_id == 6 && UNICAST_MSG(m) &&
                !m->indInfo.src_short_addr && m->indInfo.profile_id == HA_PROFILE_ID &&
@@ -351,7 +352,7 @@ void nc_port_profile_apply(void) {
         host_text = replace_once(host_text, "if (!nv_present || read_failure) return 0;",
                                  "if (read_failure) return -1; if (!nv_present) return 0;")
         output[host] = host_text
-    return output
+    return timed_previous.apply(root, output)
 
 
 def sources(root):
