@@ -181,10 +181,19 @@ function writeConfig(entity, device, patch) {
         return result;
     };
     const write = async () => {
-        const old = verified(await read());
+        const readWithRetry = async () => {
+            try { return await read(); }
+            catch (error) {
+                if (!isCandidate) throw error;
+                // Only repeat a read, not a possibly executed write.
+                return read();
+            }
+        };
+        const old = verified(await readWithRetry());
         const current = {...decode(old.configuration), ...(isCandidate ? candidateFields(old.configuration) : {})};
         const candidate = encode({...current, ...patch}, current, isCandidate);
-        if (isCandidate && bytes(old.configuration).equals(wire(candidate)))
+        const wanted = wire(candidate);
+        if (isCandidate && bytes(old.configuration).equals(wanted))
             return {state: {...configState(old.configuration, true),
                 native_config_status: JSON.stringify(configStatus(old.configStatus))}};
         if (candidate.flags & 2) {
@@ -193,28 +202,32 @@ function writeConfig(entity, device, patch) {
             if (typeof target !== 'number' || target === 0xffff)
                 throw new Error('Set/read illuminance_threshold before enabling lux filtering');
         }
-        let commandError;
-        try {
-            await entity.command('nativeControl', 'setConfig', candidate, opts);
-        } catch (error) {
-            if (!isCandidate) throw error;
-            commandError = error;
-        }
         let result;
-        try { result = await read(); }
-        catch (error) {
-            if (!isCandidate) throw error;
-            // Do not race or blindly resend an uncertain write. One independent
-            // read after the SDK operation has actually returned is allowed.
-            try { result = await read(); }
-            catch (retryError) {
-                throw new Error('Configuration outcome unknown: independent readback failed', {cause: retryError});
+        for (let attempt = 0; attempt < (isCandidate ? 2 : 1); attempt++) {
+            let commandError;
+            try {
+                await entity.command('nativeControl', 'setConfig', candidate, opts);
+            } catch (error) {
+                if (!isCandidate) throw error;
+                commandError = error;
             }
-        }
-        verified(result);
-        if (!bytes(result.configuration).equals(wire(candidate))) {
-            const details = isCandidate ? JSON.stringify(configStatus(result.configStatus)) : 'inspect before binding or retrying';
-            throw new Error('Configuration readback differs: ' + details, {cause: commandError});
+            try { result = verified(await readWithRetry()); }
+            catch (error) {
+                if (!isCandidate || error.message.includes('Persistence uncertain')) throw error;
+                throw new Error('Configuration outcome unknown: independent readback failed', {cause: error});
+            }
+            if (bytes(result.configuration).equals(wanted)) break;
+            const details = isCandidate ? configStatus(result.configStatus) : null;
+            // A second idempotent write is permitted only after an independent
+            // read proves unchanged configuration AND unchanged transaction
+            // counter. Never overwrite unexpected state or retry a device
+            // rejection, low voltage or uncertain persistence.
+            if (isCandidate && attempt === 0 && commandError &&
+                bytes(result.configuration).equals(bytes(old.configuration)) &&
+                details.transaction === configStatus(old.configStatus).transaction)
+                continue;
+            throw new Error('Configuration readback differs: ' +
+                (details ? JSON.stringify(details) : 'inspect before binding or retrying'), {cause: commandError});
         }
         return {state: {...configState(result.configuration, isCandidate),
             ...(isCandidate ? {native_config_status:JSON.stringify(configStatus(result.configStatus))} : {})}};
