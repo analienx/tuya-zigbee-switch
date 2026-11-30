@@ -159,6 +159,126 @@ class Adaptive(unittest.TestCase):
         self.fw.host_battery(3000)
         self.assertEqual(self.config(), 0)
 
+    def frame(self, i):
+        out = C.create_string_buffer(32)
+        length = self.fw.host_frame(i, out)
+        return self.fw.host_cluster(i), out.raw[:length]
+
+    def response(self, i, value, *, secured=1, unicast=1, wrong_peer=0, wrong_seq=0, wrong_type=0):
+        self.fw.host_previous_response(i, value, secured, unicast, wrong_peer, wrong_seq, wrong_type)
+        self.fw.nc_service()
+
+    def ack(self, i, status=0):
+        self.fw.host_ack(i, status)
+        self.fw.nc_service()
+
+    def timed_setup(self):
+        self.assertEqual(self.config(version=2, flags=12), 0)
+        self.fw.host_bind(0, 123, 1, 3, 0)
+        self.fw.nc_motion(); self.fw.nc_service()
+        self.assertEqual(self.frame(0), (6, bytes.fromhex('1000000000')))
+
+    def test_timed_previous_full_cycle_observes_manual_level(self):
+        self.timed_setup()
+        self.response(0, 0)  # response before APS ACK
+        self.assertEqual(self.fw.host_count(), 1)
+        self.ack(0)
+        self.assertEqual(self.frame(1), (8, bytes.fromhex('1001000000')))
+        self.ack(1)  # APS ACK before response
+        self.assertEqual(self.fw.host_count(), 2)
+        self.response(1, 76)
+        self.assertEqual(self.frame(2), (8, bytes.fromhex('1102044c1900')))
+        self.ack(2)
+        # User manually dims the target while active. Absence reads the actual
+        # level (34) rather than the earlier sensor-issued level (76).
+        self.fw.nc_absence(); self.fw.nc_service()
+        self.assertEqual(self.frame(3)[0], 6)
+        self.ack(3); self.response(3, 1)
+        self.assertEqual(self.frame(4)[0], 8)
+        self.ack(4); self.response(4, 34)
+        self.assertEqual(self.frame(5), (8, bytes.fromhex('110504001c00')))
+        self.ack(5)
+        self.fw.host_advance(5000); self.fw.nc_service()
+        self.fw.nc_motion(); self.fw.nc_service()
+        self.ack(6); self.response(6, 0)
+        self.ack(7); self.response(7, 34)
+        self.assertEqual(self.frame(8), (8, bytes.fromhex('110804221900')))
+
+    def test_timed_previous_already_on_and_already_off_no_command(self):
+        self.timed_setup()
+        self.ack(0); self.response(0, 1)
+        self.assertEqual(self.fw.host_count(), 1)
+        self.fw.nc_absence(); self.fw.nc_service()
+        self.ack(1); self.response(1, 0)
+        self.assertEqual(self.fw.host_count(), 2)
+
+    def test_timed_previous_unknown_level_never_forces_default(self):
+        self.timed_setup()
+        self.ack(0); self.response(0, 0)
+        self.ack(1); self.response(1, 0)
+        self.assertEqual(self.fw.host_count(), 2)
+        self.fw.host_advance(20000); self.fw.nc_service()
+        self.assertEqual(self.fw.host_count(), 2)
+
+    def test_timed_previous_ignores_invalid_responses_and_times_out(self):
+        self.timed_setup()
+        self.ack(0)
+        for kw in ({'secured':0}, {'unicast':0}, {'wrong_peer':1},
+                   {'wrong_seq':1}, {'wrong_type':1}):
+            self.response(0, 0, **kw)
+        self.assertEqual(self.fw.host_count(), 1)
+        self.fw.host_advance(3001); self.fw.nc_service()
+        self.fw.host_advance(2001); self.fw.nc_service()
+        self.assertEqual(self.fw.host_count(), 2)
+        self.assertEqual(self.frame(1)[0], 6)
+        self.response(0, 0)  # stale TSN must not advance second attempt
+        self.assertEqual(self.fw.host_count(), 2)
+
+    def test_timed_previous_retrigger_uses_only_pre_fade_snapshot(self):
+        self.timed_setup()
+        self.ack(0); self.response(0, 1)
+        self.fw.nc_absence(); self.fw.nc_service()
+        self.ack(1); self.response(1, 1)
+        self.ack(2); self.response(2, 103)
+        self.assertEqual(self.frame(3)[1][3], 0)
+        self.ack(3)
+        self.fw.host_advance(1000)
+        self.fw.nc_motion(); self.fw.nc_service()
+        self.ack(4); self.response(4, 1)
+        self.assertEqual(self.frame(5)[1][3:], bytes([103,25,0]))
+
+    def test_timed_previous_generation_change_quarantines_old_read(self):
+        self.timed_setup()
+        self.fw.nc_absence(); self.fw.nc_service()
+        self.response(0, 0)
+        self.assertEqual(self.fw.host_count(), 1)
+        self.ack(0)
+        self.assertEqual(self.frame(1)[0], 6)
+        self.ack(1); self.response(1, 0)
+        self.assertEqual(self.fw.host_count(), 2)
+
+    def test_timed_previous_rejects_group_and_incomplete_bindings(self):
+        self.assertEqual(self.config(version=2, flags=8), 0x85)
+        self.assertEqual(self.config(version=2, flags=12), 0)
+        self.fw.host_bind(0, 123, 1, 2, 0)
+        self.fw.host_bind(1, 456, 0, 3, 1)
+        self.fw.host_bind(2, 789, 1, 1, 0)
+        self.fw.nc_motion(); self.fw.nc_service()
+        self.assertEqual(self.fw.host_count(), 0)
+
+    def test_timed_previous_multiple_targets_observe_independent_levels(self):
+        self.assertEqual(self.config(version=2, flags=12), 0)
+        self.fw.host_bind(0, 123, 1, 3, 0)
+        self.fw.host_bind(1, 456, 1, 3, 0)
+        self.fw.nc_motion(); self.fw.nc_service()
+        self.assertEqual(self.fw.host_count(), 2)
+        self.ack(0); self.response(0, 0)
+        self.ack(1); self.response(1, 0)
+        self.ack(2); self.response(2, 25)
+        self.ack(3); self.response(3, 200)
+        self.assertEqual(self.frame(4)[1][3:], bytes([25,25,0]))
+        self.assertEqual(self.frame(5)[1][3:], bytes([200,25,0]))
+
     def test_experimental_previous_never_sends_explicit_level(self):
         self.assertEqual(self.config(version=2, flags=4), 0)
         self.fw.host_bind(0, 123, 1, 3, 0)
