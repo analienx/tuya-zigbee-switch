@@ -1,0 +1,202 @@
+"""Functional candidate overlay for target-authoritative timed unicast.
+
+The reference source stays immutable. No group-level read or guessed brightness.
+Enable timed mode only on targets qualified to preserve and expose CurrentLevel
+while OFF after MoveToLevelWithOnOff(0). No target attributes are rewritten.
+"""
+from startup_diagnostic import replace_once as rep
+
+
+def apply(root, output):
+    h, cfg, ctrl, tx, rx = (root / n for n in
+        ('nc.h', 'nc_cfg.c', 'nc_ctrl.c', 'nc_tx.c', 'nc_rx.c'))
+    ht, ct, control, t = (output[p] for p in (h, cfg, ctrl, tx))
+    ht = rep(ht, '#define NC_PREVIOUS 4', '#define NC_PREVIOUS 4\n#define NC_PREVIOUS_TIMED 8')
+    ht = rep(ht, 'TX_FAILED, TX_BLOCKED };', 'TX_FAILED, TX_BLOCKED, TX_READ_WAIT };')
+    ht = rep(ht, 'uint8_t flags, aps, zcl, fly_on, tries, padding;',
+        'uint8_t flags, aps, zcl, fly_on, tries, padding;\n'
+        '    uint8_t read_step, read_value, remembered, prev_off;')
+    ht = rep(ht, 'void nc_rejection(', '''void nc_previous_response(const nc_addr_t *addr, uint8_t seq,
+                          uint16_t cluster, const uint8_t *payload, unsigned n);
+void nc_rejection(''')
+    ct = rep(ct, '(NC_TIME | NC_LUX | NC_PREVIOUS)))',
+        '(NC_TIME | NC_LUX | NC_PREVIOUS | NC_PREVIOUS_TIMED)))')
+    ct = rep(ct, 'memcpy(&c, p, sizeof(c));',
+        '''if ((p[1] & NC_PREVIOUS_TIMED) && !(p[1] & NC_PREVIOUS)) return NC_INVALID_FIELD;
+    memcpy(&c, p, sizeof(c));''')
+    ct = rep(ct, '!(nc.cfg.flags & NC_PREVIOUS) && (nc.dst[i].caps & NC_LEVEL)',
+        '(!(nc.cfg.flags & NC_PREVIOUS) || (nc.cfg.flags & NC_PREVIOUS_TIMED)) && (nc.dst[i].caps & NC_LEVEL)')
+    control = rep(control, '((nc.cfg.flags & NC_PREVIOUS) ? 2 : 1)',
+        '((nc.cfg.flags & NC_PREVIOUS_TIMED) ? 3 : (nc.cfg.flags & NC_PREVIOUS) ? 2 : 1)')
+    # Timed mode deliberately requires both clusters on the same unicast endpoint.
+    t = rep(t, 'return (r->caps & NC_ONOFF) || (nc.want_native == 1 && (r->caps & NC_LEVEL));',
+        '''if (nc.want_native == 3) return !r->addr.group && (r->caps & 3) == 3;
+    return (r->caps & NC_ONOFF) || (nc.want_native == 1 && (r->caps & NC_LEVEL));''')
+    t = rep(t, 'static int flying(', '''enum { PREV_NONE, PREV_ONOFF, PREV_LEVEL, PREV_COMMAND, PREV_RETRY };
+enum { PREV_UNKNOWN = 255, PREV_BAD = 254 };
+/* PREV_BAD is used only for the boolean read; level 254 remains valid. */
+static int previous_read(const nc_dst_t *r) {
+    return r->read_step == PREV_ONOFF || r->read_step == PREV_LEVEL;
+}
+
+static int flying(''')
+    t = rep(t, 'if (!eligible(r)) {', '''if (!eligible(r)) {
+            if (native == 3) nc.last_zcl = 0x81; /* unsupported binding */''')
+    t = rep(t, 'if (!flying(r)) { r->state = TX_READY; r->tries = 0; r->due = nc.born; }',
+        '''if (!flying(r)) {
+            r->state = TX_READY; r->tries = 0; r->due = nc.born;
+            r->read_step = native == 3 ? PREV_ONOFF : PREV_NONE;
+            r->read_value = PREV_UNKNOWN;
+        }
+        if (!on && native == 3 && !unresolved_only) r->prev_off = 0;
+        if (native != 3 || (on && nc.reason != NC_RESUMED)) r->prev_off = 0;''')
+    t = rep(t, 'n += flying(&nc.dst[i]);',
+        'n += flying(&nc.dst[i]) || nc.dst[i].state == TX_READ_WAIT;')
+    t = rep(t, 'static void unsuccessful(', '''static void restart_previous(nc_dst_t *r) {
+    r->read_step = nc.want_native == 3 ? PREV_ONOFF : PREV_NONE;
+    r->read_value = PREV_UNKNOWN;
+}
+
+static void unsuccessful(''')
+    t = rep(t, 'r->state = TX_READY; r->tries = 0; r->due = nc_port_now(); return;',
+        'restart_previous(r); r->state = TX_READY; r->tries = 0; r->due = nc_port_now(); return;')
+    t = rep(t, 'if (++r->tries > 2) {', '''if (previous_read(r)) r->read_value = PREV_UNKNOWN;
+    else if (nc.want_native == 3) {
+        /* Re-observe after an uncertain command: never blindly force old ON level. */
+        restart_previous(r);
+    }
+    if (++r->tries > 2) {''')
+    t = rep(t, 'void nc_confirm(', '''static void previous_done(nc_dst_t *r) {
+    r->state = TX_DONE;
+    r->flags &= ~(NC_PENDING | NC_OFF_UNKNOWN);
+    r->read_step = PREV_NONE;
+    r->prev_off = 0;
+}
+
+static void previous_error(nc_dst_t *r) {
+    r->state = TX_FAILED;
+    r->flags &= ~NC_PENDING;
+    if (!nc.on) r->flags |= NC_OFF_UNKNOWN;
+    r->read_step = PREV_NONE;
+    nc.last_zcl = 0x87; /* invalid/unknown target state; not a target ACK */
+}
+
+/* A response and an APS confirm are independent. Do not advance to the next
+ * stage until both are observed; stale generations cannot issue a command. */
+static void previous_advance(nc_dst_t *r) {
+    uint8_t value = r->read_value;
+    if (r->fly_gen != nc.generation) {
+        restart_previous(r); r->state = TX_READY; r->tries = 0; r->due = nc_port_now();
+        return;
+    }
+    if (value == PREV_UNKNOWN) return;
+    if (r->read_step == PREV_ONOFF) {
+        if (value > 1) { previous_error(r); return; }
+        if (!nc.on && !value) { previous_done(r); return; }
+        if (nc.on && value && !(nc.reason == NC_RESUMED && r->prev_off)) {
+            previous_done(r); return; /* already on: preserve manual brightness */
+        }
+        if (nc.on && nc.reason == NC_RESUMED && r->prev_off && r->remembered) {
+            /* Only our own still-releasing cycle may use its pre-fade snapshot. */
+            r->read_value = r->remembered; r->read_step = PREV_COMMAND;
+        } else {
+            r->read_step = PREV_LEVEL; r->read_value = PREV_UNKNOWN;
+        }
+    } else {
+        if (!value) { previous_error(r); return; } /* never force a default */
+        if (!nc.on && !r->prev_off) r->remembered = value;
+        r->read_step = PREV_COMMAND;
+    }
+    r->state = TX_READY;
+    r->due = nc_port_now();
+    /* Keep a single retry budget across the whole transaction. */
+}
+
+void nc_previous_response(const nc_addr_t *addr, uint8_t seq,
+                          uint16_t cluster, const uint8_t *p, unsigned n) {
+    unsigned i;
+    for (i = 0; i < NC_MAX_DST; i++) {
+        nc_dst_t *r = &nc.dst[i];
+        if (!previous_read(r) || (r->state != TX_FLY && r->state != TX_READ_WAIT) ||
+            r->fly_gen != nc.generation || r->zcl != seq || !same(addr, &r->addr) ||
+            cluster != (r->read_step == PREV_ONOFF ? 6 : 8) ||
+            r->read_value != PREV_UNKNOWN) continue;
+        /* Read Attributes Response for exactly attribute 0, correct type. */
+        if (n != 5 || nc_le16(p) || p[2] ||
+            p[3] != (cluster == 6 ? 0x10 : 0x20)) return;
+        if (p[4] == 255) return; /* invalid sentinel, timeout */
+        r->read_value = p[4];
+        if (r->state == TX_READ_WAIT) previous_advance(r);
+        return;
+    }
+}
+
+void nc_confirm(''')
+    t = rep(t, 'if (r->fly_gen != nc.generation) {\n            r->state = TX_READY; r->due = nc_port_now(); r->tries = 0; return;\n        }',
+        '''if (r->fly_gen != nc.generation) {
+            restart_previous(r); r->state = TX_READY; r->due = nc_port_now(); r->tries = 0; return;
+        }
+        if (previous_read(r)) {
+            r->state = TX_READ_WAIT; r->due = nc_port_now() + 3000u;
+            previous_advance(r); return;
+        }''')
+    t = rep(t, 'if (addr->group || !r->caps ||', 'if (previous_read(r) || addr->group || !r->caps ||')
+    t = rep(t, 'int32_t remaining;\n        if (flying(r)) {', '''int32_t remaining;
+        if (r->state == TX_READ_WAIT) {
+            if (r->fly_gen != nc.generation) previous_advance(r);
+            else if (nc_due(now, r->due)) unsuccessful(r, 0xf2);
+            else previous_advance(r);
+            continue;
+        }
+        if (flying(r)) {''')
+    t = rep(t, 'level = nc.want_native == 1 && (r->caps & NC_LEVEL);',
+        '''if (nc.want_native == 3 && !r->read_step) restart_previous(r);
+        if (nc.want_native == 3 && previous_read(r)) {
+            uint16_t cluster = r->read_step == PREV_ONOFF ? 6 : 8;
+            frame[0] = 0x10; frame[1] = nc_port_sequence();
+            frame[2] = frame[3] = frame[4] = 0;
+            r->fly_gen = nc.generation; r->fly_on = nc.on; r->zcl = frame[1];
+            r->read_value = PREV_UNKNOWN;
+            r->flags = (r->flags & ~(NC_FLY_LEVEL | NC_REJECTED)) | (cluster == 8 ? NC_FLY_LEVEL : 0);
+            status = nc_port_send(&r->addr, cluster, frame, 5, 1, &aps);
+            if (status) unsuccessful(r, status);
+            else {
+                r->aps = aps; r->state = TX_FLY; r->due = now + 30000u;
+                in_flight++; nc_port_fast_poll();
+            }
+            continue;
+        }
+        level = (nc.want_native == 1 || nc.want_native == 3) && (r->caps & NC_LEVEL);''')
+    t = rep(t, 'frame[2] = 4; frame[3] = nc.on ? nc.want_level : 0;',
+        '''frame[2] = 4; frame[3] = nc.on ? nc.want_level : 0;
+            if (nc.want_native == 3) {
+                if (r->read_step != PREV_COMMAND) { previous_error(r); continue; }
+                frame[3] = nc.on ? r->read_value : 0;
+                if (nc.on && !frame[3]) { previous_error(r); continue; }
+                /* First send uses the entire requested fade, after observation.
+                 * Retries after uncertain delivery use the remaining deadline. */
+                if (!r->tries) t = nc.on ? nc.fade_in : nc.fade_out;
+            }''')
+    t = rep(t, 'else { r->aps = aps; r->state = TX_FLY; r->due = now + 30000u; in_flight++; }',
+        '''else {
+            r->aps = aps; r->state = TX_FLY; r->due = now + 30000u; in_flight++;
+            if (nc.want_native == 3 && !nc.on) {
+                r->prev_off = 1;
+                if (nc.phase == NC_RELEASING && !r->tries)
+                    nc.grace = now + (uint32_t)nc.fade_out * 100u + 2000u;
+            }
+        }''')
+    t = rep(t, 'if (r->state != TX_FLY && !(r->state == TX_WAIT && available &&',
+        'if (r->state != TX_FLY && r->state != TX_READ_WAIT && !(r->state == TX_WAIT && available &&')
+    # A read-response is consumed before SDK parsing, only authenticated unicast
+    # and only exact peer/endpoint/TSN in the transport state machine.
+    rt = rep(rx.read_text(), '    owned = cluster == 10 ||',
+        '''    if ((cluster == 6 || cluster == 8) && !(frame[0] & 3) && frame[header - 1] == 1) {
+        if ((frame[0] & 0xef) == 8 && profile == 0x0104 && unicast && secured && address)
+            nc_previous_response(address, frame[1], cluster, frame + 3, n - 3);
+        /* The native client owns these responses. */
+        return 1;
+    }
+    owned = cluster == 10 ||''')
+    output.update({h: ht, cfg: ct, ctrl: control, tx: t, rx: rt})
+    return output
