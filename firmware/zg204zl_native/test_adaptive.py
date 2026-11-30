@@ -187,9 +187,16 @@ class Adaptive(unittest.TestCase):
         self.fw.host_previous_response(i, value, secured, unicast, wrong_peer, wrong_seq, wrong_type)
         self.fw.nc_service()
 
-    def ack(self, i, status=0):
+    def default_response(self, i, status=0, secured=1, unicast=1):
+        self.fw.host_previous_default(i, status, secured, unicast)
+        self.fw.nc_service()
+
+    def ack(self, i, status=0, application=True):
         self.fw.host_ack(i, status)
         self.fw.nc_service()
+        cluster, frame = self.frame(i)
+        if application and not status and cluster == 8 and frame[0] == 1 and frame[2] == 4:
+            self.default_response(i)
 
     def timed_setup(self):
         self.assertEqual(self.config(version=2, flags=12), 0)
@@ -281,6 +288,57 @@ class Adaptive(unittest.TestCase):
         self.ack(0, 0xa7)  # actual SDK failure completion; response already seen
         self.complete(1, 0, 6)
         self.assertEqual(self.frame(2)[1][3:], bytes([76,25,0]))
+
+    def test_timed_application_success_proves_command_despite_lost_aps(self):
+        self.timed_setup()
+        self.complete(0, 76, 8)
+        self.complete(1, 0, 6)
+        self.default_response(2)
+        self.assertEqual(self.fw.host_inflight(), 1)
+        self.ack(2, 0xa7)
+        self.assertEqual(self.fw.host_inflight(), 0)
+        self.assertEqual(self.fw.host_lighting_poll(), 0)
+        self.fw.host_advance(1000); self.fw.nc_service()
+        self.assertEqual(self.fw.host_count(), 3)
+
+    def test_timed_missing_application_response_is_not_a_blind_retry(self):
+        self.timed_setup()
+        self.complete(0, 76, 8)
+        self.complete(1, 0, 6)
+        self.ack(2, application=False)
+        self.assertEqual(self.fw.host_inflight(), 0)
+        self.assertEqual(self.fw.host_lighting_poll(), 250)
+        self.default_response(2, secured=0)
+        self.assertEqual(self.fw.host_lighting_poll(), 250)
+        self.fw.host_advance(3001); self.fw.nc_service()
+        self.assertEqual(self.fw.host_lighting_poll(), 0)
+        self.assertEqual(self.fw.host_count(), 3)
+        self.fw.host_advance(10000); self.fw.nc_service()
+        self.assertEqual(self.fw.host_count(), 3)
+
+    def test_timed_application_rejection_retires_only_after_aps_completion(self):
+        self.timed_setup()
+        self.complete(0, 76, 8)
+        self.complete(1, 0, 6)
+        self.default_response(2, 0x81)
+        self.assertEqual(self.fw.host_inflight(), 1)
+        self.ack(2, application=False)
+        self.assertEqual(self.fw.host_inflight(), 0)
+        self.assertEqual(self.fw.host_lighting_poll(), 0)
+        self.assertEqual(self.fw.host_count(), 3)
+
+    def test_timed_application_wait_does_not_block_third_lamp(self):
+        self.assertEqual(self.config(version=2, flags=12), 0)
+        for i in range(3):
+            self.fw.host_bind(i, 123 + i, 1, 3, 0)
+        self.fw.nc_motion(); self.fw.nc_service()
+        self.complete(0, 76, 8)
+        self.complete(1, 100, 8)
+        self.complete(2, 0, 6)
+        self.ack(4, application=False)
+        self.assertEqual(self.frame(5)[0], 8)
+        self.assertEqual(self.frame(5)[1][2], 0)  # third lamp's read
+        self.assertEqual(self.fw.host_inflight(), 2)
 
     def test_timed_previous_failed_power_read_reobserves_level(self):
         self.timed_setup()
