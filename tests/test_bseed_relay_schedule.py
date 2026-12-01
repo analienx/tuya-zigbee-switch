@@ -13,6 +13,8 @@ def test_relay_schedule_runtime(tmp_path):
 #include "hal/nvm.h"
 #include "zigbee/consts.h"
 #include "zigbee/relay_schedule.h"
+#include "zigbee/cluster_common.h"
+#include "zigbee/zcl_write_string_gate.h"
 
 static uint8_t stored[RELAY_SCHEDULE_CAPACITY];
 static unsigned writes, actions;
@@ -77,6 +79,16 @@ static bool sync_time(uint32_t utc, int32_t zone, uint32_t start, uint32_t end,
 int main(void) {
     relay_schedule_init(&cluster);
     assert(!relay_schedule_enabled());
+    hal_zigbee_attribute attrs[1] = {0};
+    SETUP_ATTR_FOR_TABLE(attrs, 0, RELAY_SCHEDULE_ATTR, ZCL_DATA_TYPE_OCTET_STR,
+                         ATTR_WRITABLE, relay_schedule_attribute);
+    hal_zigbee_cluster server = {.cluster_id = ZCL_CLUSTER_ON_OFF,
+        .is_server = 1, .attribute_count = 1, .attributes = attrs};
+    hal_zigbee_endpoint endpoint = {.endpoint = 2, .cluster_count = 1, .clusters = &server};
+    uint8_t write[42] = {0, 0, 2, 5, 0xff, 0x41, 34};
+    assert(zcl_write_string_gate_allows(write, 41, 2, ZCL_CLUSTER_ON_OFF, &endpoint, 1));
+    write[6]++;
+    assert(!zcl_write_string_gate_allows(write, sizeof(write), 2, ZCL_CLUSTER_ON_OFF, &endpoint, 1));
 
     // Unsorted Monday 06:01 OFF, Monday 06:00 ON. October 26, 2026 is Monday.
     const uint8_t monday[] = {10, 1, 2, 1, 105, 1, 0, 1, 104, 1, 1};
@@ -164,7 +176,7 @@ int main(void) {
 
     // A changed schedule may land exactly at its due second.
     const uint8_t just_on[] = {6, 1, 1, 1, 104, 1, 1};
-    assert(sync_time(monday_0559, 0, UINT32_MAX, UINT32_MAX, 0, overnight + 61000));
+    assert(sync_time(monday_0559 + 3600u, 0, UINT32_MAX, UINT32_MAX, 0, overnight + 61000));
     config(just_on, sizeof(just_on));
     relay_schedule_tick(overnight + 121000);
     assert(actions == 6 && relay.on);
@@ -188,7 +200,7 @@ int main(void) {
     subprocess.run(
         ["cc", "-std=c99", "-Wall", "-Wextra", "-Werror", "-DHAL_STUB",
          "-I", ROOT / "src", harness, ROOT / "src/zigbee/relay_schedule.c",
-         "-o", binary],
+         ROOT / "src/zigbee/zcl_write_string_gate.c", "-o", binary],
         check=True, capture_output=True, text=True,
     )
     subprocess.run([binary], check=True, timeout=10)
@@ -238,7 +250,7 @@ const property = "relay_schedule";
         await assert.rejects(converter.convertSet(null, property, [first, first], {device}), /overlap/);
         await assert.rejects(converter.convertSet(null, property, [null], {device}), /objects/);
         const decoder = definition.fromZigbee.find(c => c.cluster === "genOnOff" &&
-            c.convert(definition, {endpoint, device, data: {0xff06: 64801}})?.relay_schedule_clock);
+            c.convert(definition, {endpoint, device, data: {0xff06: 64801}}, () => {}, {}, {})?.relay_schedule_clock);
         assert.deepEqual(decoder.convert(definition, {endpoint, device,
             data: {0xff05: [1, 1, 0, 0, 0, 1], 0xff06: 0}}), {relay_schedule_clock: "expired"});
         assert.equal(writes, 1);
