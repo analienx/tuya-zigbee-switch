@@ -23,6 +23,9 @@ void telink_zigbee_hal_network_init(void);
 void telink_zigbee_hal_router_recovery_tick(void);
 void telink_zigbee_hal_router_note_inbound(void);
 bool telink_zigbee_hal_router_ota_in_progress(void);
+#ifdef BSEED_RELAY_SCHEDULE
+void telink_zigbee_hal_relay_schedule_tick(void);
+#endif
 
 #endif
 /* Re-arms SDK recovery ownership after a terminal, quiet operation. */

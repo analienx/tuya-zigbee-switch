@@ -83,6 +83,9 @@ int real_main(startup_state_e state) {
         tl_zbTaskProcedure();
         drv_wd_clear();
         app_task();
+#ifdef BSEED_RELAY_SCHEDULE
+        telink_zigbee_hal_relay_schedule_tick();
+#endif
         hal_firmware_health_update();
         hal_telink_routing_health_update();
         telink_zigbee_hal_sdk_owner_rearm_tick();
