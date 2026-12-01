@@ -285,9 +285,13 @@ over SWire with the pinned reader's activation and then **proves** the pause: CP
 control register `0x602` must read `0x05` twice before any flash read starts. The
 activation also drives RTS/DTR, so leave those pins disconnected unless their reset
 circuit is independently qualified. `--retry-seconds N` (with `--halt`, up to 900)
-keeps trying for N seconds; switch the target's 3.3 V off and on meanwhile and an
-attempt catches the CPU as it starts. Only failures before any flash access are
-retried. Progress (bytes and rate) is printed every 5 seconds. `--single` takes one
+keeps trying within the connection window. Wait for `CAPTURE ACTIVE` and then
+cycle the qualified target's 3.3 V supply during the active stop-command burst,
+which is normally 12 seconds. Keep the USB adapter and SWire contacts fixed.
+Once `Capture ended` appears, leave target power on during verification.
+The retry gap is one second. Missing UART echo points to the USB-UART/junction
+path; valid echo without repeated target register responses is not a verified
+link. Only failures before any flash access are retried. Progress (bytes and rate) is printed every 5 seconds. `--single` takes one
 read (`READ_SINGLE`), enough to check bytes after a write; it is never accepted as
 a recovery baseline. No restart is requested by `read`; power-cycle the target
 afterwards.
