@@ -235,7 +235,11 @@ def readback(port, output, reader, backup_receipt, report, *, address=0, size=FL
 
 
 def preflight_without_backup(port, reader, folder, report, retry_seconds):
-    halt = swire.await_cpu_halted(port, reader, retry_seconds=retry_seconds, out=report)
+    def capture(port, reader, out):
+        return swire.verify_cpu_halted(port, reader, out, activation_ms=8000 if retry_seconds >= 8 else 3000)
+
+    halt = swire.await_cpu_halted(port, reader, retry_seconds=retry_seconds, out=report,
+                                halt_check=capture, stop_on_unstable_echo=True)
     receipt = {'haltChecks': [halt]}
     for address in (0, *ALTERNATE_SLOTS):
         header = folder / f'header-{address:05x}.bin'
@@ -505,6 +509,8 @@ def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False, a
         except BaseException as error:
             state['failedPhase'] = state['phase']
             state['lastError'] = str(error)
+            if isinstance(error, swire.RecoveryError):
+                state.update(errorCode=error.code, errorDetails=error.details)
             save('FAILED')
             report('STOPPED. ' + ('Write may have changed flash. Do not retry or power-cycle until inspected.'
                                   if state['writeAttempted'] else 'No firmware write was attempted.'))

@@ -29,6 +29,23 @@ behavior, latency, RF performance and battery life require separate measurement.
 If the write was sent and the readback failed, keep the same board powered
 and recheck it with `py -3.12 .\flash_zg204zl.py COM3 --verify-only`.
 
+### Diagnose a missing reply before writing
+
+If the launcher reports incomplete or mismatched UART echo during the layout
+check, end that attempt before opening a second command on the same COM port.
+Disconnect the sensor from the adapter and keep the adapter's TXD resistor to
+RXD junction connected. Run this five-second adapter test from the kit:
+
+```powershell
+py -3.12 .\telink_swire_recovery.py test-link --port COM3 --phase adapter --baud 921600 --out (Join-Path $env:TEMP ("zg204zl-adapter-" + (Get-Date -Format yyyyMMdd-HHmmss) + ".json"))
+```
+
+`ADAPTER_ECHO_OK` confirms the adapter loopback at the launcher baud rate.
+Reconnect the sensor using the wiring below. If the launcher then reports
+that echo is present but no target replies, check SWS on PA7, common ground
+and the 3.3 V supply at the board. When trying a cold boot, switch target
+power back on at the `Activate` message and keep it on during the reply scan.
+
 ## Flash v0156
 
 From the repository root in Windows Command Prompt or PowerShell, with Python

@@ -1895,6 +1895,22 @@ def test_echo_only_reads_explain_missing_target_samples(tmp_path):
     assert any('1/9 UART samples (adapter echo only)' in message for message in messages)
 
 
+def test_short_uart_echo_aborts_divider_discovery_with_counts():
+    class TruncatedEcho(DiagnosticPort):
+        def write(self, data):
+            super().write(data)
+            self.rx.clear()
+            return len(data)
+
+    probe = quick_probe(TruncatedEcho(), 921600)
+    with pytest.raises(RecoveryError) as error:
+        probe.find_divider()
+    assert error.value.code == 'UART_ECHO_TIMEOUT'
+    assert error.value.details == {'expectedBytes': 70, 'receivedBytes': 0}
+    assert probe.stats['dividerAttempts'] == 1
+    assert probe.stats['targetBytesDecoded'] == 0
+
+
 def test_no_more_serial_cleanup_traffic_after_read_io_failure():
     class BrokenRead(DiagnosticPort):
         def read(self, size):
@@ -2069,7 +2085,7 @@ def test_pause_retries_through_a_power_cycle_then_gives_up():
                                    halt_check=scripted_pause('SWIRE_RESPONSE_TIMEOUT', 'TARGET_NOT_HALTED', 'paused'),
                                    **timing)
     assert record['attempts'] == 3 and sleeps == [10, 10]
-    assert any('off and on' in message for message in messages)
+    assert any('back on at the next Activate' in message for message in messages)
     clock[0] = 0.0
     with pytest.raises(RecoveryError) as error:
         tool.await_cpu_halted('COM5', Path('r.py'), retry_seconds=15,
@@ -2079,6 +2095,18 @@ def test_pause_retries_through_a_power_cycle_then_gives_up():
         tool.await_cpu_halted('COM5', Path('r.py'), retry_seconds=300,
                               halt_check=scripted_pause('PORT_LOCKED'), **timing)
     assert error.value.code == 'PORT_LOCKED'
+
+
+def test_flash_launcher_pause_stops_on_two_consecutive_echo_faults():
+    timer, sleep = watch_timer()
+    messages = []
+    with pytest.raises(RecoveryError, match='adapter-only link test') as error:
+        tool.await_cpu_halted(
+            'COM5', Path('r.py'), retry_seconds=300, out=messages.append,
+            halt_check=scripted_pause('UART_ECHO_TIMEOUT', 'UART_ECHO_MISMATCH', 'paused'),
+            clock=timer, sleep=sleep, stop_on_unstable_echo=True)
+    assert len(error.value.details['attempts']) == 2
+    assert not any('switch target power' in message for message in messages)
 
 
 def test_paused_read_allowed_after_a_finished_flash_but_not_while_staged(tmp_path, monkeypatch):

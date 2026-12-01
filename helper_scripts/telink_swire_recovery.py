@@ -1460,7 +1460,17 @@ class SwireDiagnostic:
 
     def echo(self, data):
         self.transmit(data)
-        if self.read_exact(len(data)) != data:
+        try:
+            echoed = self.read_exact(len(data))
+        except RecoveryError as error:
+            if error.code != 'SWIRE_RESPONSE_TIMEOUT':
+                raise
+            counts = error.details
+            raise RecoveryError(
+                f'UART echo incomplete ({counts["receivedBytes"]}/{counts["expectedBytes"]} bytes); '
+                'check the adapter RXD connection to the SWS junction',
+                code='UART_ECHO_TIMEOUT', retry_safe=False, details=counts) from error
+        if echoed != data:
             raise RecoveryError('UART echo differs; check the RX junction, TTL mode and input loading',
                                 code='UART_ECHO_MISMATCH', retry_safe=False)
         self.stats['echoBytesVerified'] += len(data)
@@ -1545,7 +1555,9 @@ class SwireDiagnostic:
                 self.progress('divider-found', f'Divider {divider}: three matching target register replies', divider=divider)
                 return divider
         raise RecoveryError('adapter echo is present but no consistent target SWire response was found',
-                            code='NO_SWIRE_TARGET_RESPONSE', retry_safe=False)
+                            code='NO_SWIRE_TARGET_RESPONSE', retry_safe=False,
+                            details={'dividerAttempts': self.stats['dividerAttempts'],
+                                     'lastTargetResponse': self.stats['lastTargetResponse']})
 
     def flash_header(self, address):
         if not self.flash_access_safe or address not in (0, 0x40000):
@@ -2115,7 +2127,8 @@ def read_flash(port, output, **kwargs):
 # Failures before any flash access that a power-cycle of the target can cure.
 HALT_RETRY_CODES = ('TARGET_NOT_HALTED', 'SWIRE_RESPONSE_TIMEOUT', 'NO_SWIRE_TARGET_RESPONSE', 'SWIRE_FRAMING',
                     'UNSTABLE_SWIRE_READBACK', 'UART_RESPONSE_LENGTH', 'UART_ECHO_MISMATCH', 'LINK_TEST_TIMEOUT',
-                    'HALT_ATTEMPT_FAILED')
+                    'HALT_ATTEMPT_FAILED', 'UART_ECHO_TIMEOUT')
+HALT_ECHO_ERRORS = ('UART_ECHO_TIMEOUT', 'UART_ECHO_MISMATCH')
 
 
 def load_pinned_reader(reader):
@@ -2149,7 +2162,7 @@ class _Lines:
         self.pending = ''
 
 
-def verify_cpu_halted(port, reader, out=None):
+def verify_cpu_halted(port, reader, out=None, *, activation_ms=3000):
     """Pause the CPU over SWire and prove it: CPU control 0x602 must read 0x05 twice.
 
     Uses the pinned reader's own activation (it sends SWire stop commands; RTS
@@ -2163,8 +2176,10 @@ def verify_cpu_halted(port, reader, out=None):
         with open_port(port, timeout=0.02, baud=921600) as control:
             control.write_timeout = 2
             sink = _Lines(report)
+            if activation_ms > 3000:
+                report(f'  Cold-boot capture lasts {activation_ms / 1000:g} s. If power is off, turn it on at Activate.')
             with contextlib.redirect_stdout(sink):
-                pinned.activate(control, 3000)
+                pinned.activate(control, activation_ms)
             sink.flush()
             report('  CPU stop requested; scanning for the target reply.')
             check = SwireDiagnostic(control, 921600)
@@ -2185,7 +2200,7 @@ def verify_cpu_halted(port, reader, out=None):
 
 
 def await_cpu_halted(port, reader, *, retry_seconds=0, halt_check=verify_cpu_halted, out=None,
-                     clock=time.monotonic, sleep=time.sleep):
+                     clock=time.monotonic, sleep=time.sleep, stop_on_unstable_echo=False):
     """Retry the verified pause for up to retry_seconds, so a power-cycle can be caught.
 
     Only failures before any flash access are retried (HALT_RETRY_CODES): no
@@ -2194,6 +2209,7 @@ def await_cpu_halted(port, reader, *, retry_seconds=0, halt_check=verify_cpu_hal
     """
     report = out or (lambda _message: None)
     deadline, attempts = clock() + max(0, retry_seconds), []
+    echo_failures = 0
     while True:
         try:
             record = halt_check(port, reader, out)
@@ -2204,13 +2220,20 @@ def await_cpu_halted(port, reader, *, retry_seconds=0, halt_check=verify_cpu_hal
         except RecoveryError as error:
             if error.code not in HALT_RETRY_CODES:
                 raise
-            attempts.append({'errorCode': error.code, 'error': str(error)})
+            attempts.append({'errorCode': error.code, 'error': str(error), 'details': error.details})
+            echo_failures = echo_failures + 1 if error.code in HALT_ECHO_ERRORS else 0
+            if stop_on_unstable_echo and echo_failures >= 2:
+                raise RecoveryError(f'{error}. Run the adapter-only link test with the sensor disconnected.',
+                                    code=error.code, retry_safe=True,
+                                    details={'attempts': attempts[-20:]}) from error
             if clock() + HALT_RETRY_PAUSE > deadline:
                 raise RecoveryError(f'{error} ({len(attempts)} attempt(s) in the retry window)',
                                     code=error.code, retry_safe=True,
                                     details={'attempts': attempts[-20:]}) from error
-            report(f'Attempt {len(attempts)}: {error}. Switch the target 3.3 V off and on now; '
-                   f'retrying in {HALT_RETRY_PAUSE} s ({deadline - clock():.0f} s left).')
+            report(f'Attempt {len(attempts)}: {error}. Retrying in {HALT_RETRY_PAUSE} s '
+                   f'({deadline - clock():.0f} s left).')
+            if not echo_failures and error.code != 'HALT_ATTEMPT_FAILED':
+                report('  To catch a cold boot, switch target power off now and back on at the next Activate message.')
             sleep(HALT_RETRY_PAUSE)
 
 

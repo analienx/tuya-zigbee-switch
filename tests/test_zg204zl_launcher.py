@@ -390,6 +390,26 @@ def application_only(bench, monkeypatch):
 APP_ONLY_VARIANTS = [(version, version) for version in ('v0156', 'v0157')]
 
 
+@pytest.mark.parametrize('bench', ['v0157'], indirect=True)
+def test_v0157_echo_fault_preserves_prewrite_receipt(bench, monkeypatch):
+    events, *_ = bench
+
+    def failed_pause(*_args, stop_on_unstable_echo, **_kwargs):
+        assert stop_on_unstable_echo
+        raise launcher.swire.RecoveryError('UART echo incomplete', code='UART_ECHO_TIMEOUT',
+                                           details={'expectedBytes': 70, 'receivedBytes': 60})
+
+    monkeypatch.setattr(launcher.swire, 'await_cpu_halted', failed_pause)
+    with pytest.raises(launcher.swire.RecoveryError, match='UART echo incomplete'):
+        launcher.run('COM3', 20, 'v0157', launcher.IMAGE, skip_backup=True)
+    outcome = launcher.swire.read_json(next(launcher.RUNS.glob('*/summary.json')))
+    assert events == []
+    assert outcome['phase'] == 'FAILED' and outcome['failedPhase'] == 'LAYOUT_CHECK'
+    assert not outcome['writeAttempted']
+    assert outcome['errorCode'] == 'UART_ECHO_TIMEOUT'
+    assert outcome['errorDetails'] == {'expectedBytes': 70, 'receivedBytes': 60}
+
+
 @pytest.mark.parametrize('bench,version', APP_ONLY_VARIANTS, indirect=['bench'])
 def test_skip_backup_reads_only_layout_then_verifies_app_once(application_only, version):
     launcher.run('COM3', 20, version, launcher.IMAGE, skip_backup=True)
