@@ -52,7 +52,6 @@ typedef struct { u16 attrID; } zclWriteRec_t;
 typedef struct { u8 numAttr; zclWriteRec_t attrList[2]; } zclWriteCmd_t;
 static zcl_pollCtrlAttr_t g_zcl_pollCtrlAttrs = {80, 2};
 static struct { int linkDown; } g_sensorAppCtx;
-static struct { unsigned config_window_seen; } nc;
 u32 rtcMs;
 
 static zcl_pollCtrlAttr_t *zcl_pollCtrlAttrGet(void) { return &g_zcl_pollCtrlAttrs; }
@@ -82,40 +81,36 @@ int main(void) {
     write.attrList[0].attrID = ZCL_ATTRID_CHK_IN_INTERVAL;
     sensorDevice_zclWriteReqCmd(ZCL_CLUSTER_GEN_POLL_CONTROL, &write);
     assert(check_ins == 1);
-    app_fastPollWindow(25000);
-    assert(rate == 1000 && schedules == 1 && cancels == 0);
+    app_fastPollWindow(20000);
+    assert(rate == 500 && schedules == 1 && cancels == 0);
 
     /* A 3s Time request extends the configuration window with 2s left. */
-    rtcMs = 23000;
+    rtcMs = 18000;
     app_fastPollWindow(3000);
     assert(schedules == 2 && cancels == 1 && timer.timeout == 3000);
     app_fastPollWindow(1000);
     assert(schedules == 2 && cancels == 1);
 
-    nc.config_window_seen = 8;
-    app_pollRateApply();
-    assert(rate == 250);
+    /* OTA and Poll Control keep priority over bounded 500 ms fast poll. */
     poll_ctrl_wrk.isFastPollMode = 1;
     app_pollRateApply();
     assert(rate == 500);
+    assert(sensorDevice_zclPollCtrlSetShortPollIntervalCmdHandler(&update) == ZCL_STA_SUCCESS);
+    assert(rate == 750 && g_zcl_pollCtrlAttrs.shortPollInterval == 3);
     zcl_attr_imageUpgradeStatus = IMAGE_UPGRADE_STATUS_DOWNLOAD_IN_PROGRESS;
     app_pollRateApply();
     assert(rate == QUEUE_POLL_RATE);
     assert(sensorDevice_zclPollCtrlSetShortPollIntervalCmdHandler(&update) == ZCL_STA_SUCCESS);
-    assert(rate == QUEUE_POLL_RATE && g_zcl_pollCtrlAttrs.shortPollInterval == 3);
+    assert(rate == QUEUE_POLL_RATE);
     zcl_attr_imageUpgradeStatus = 0;
     app_pollRateApply();
     assert(rate == 750);
     poll_ctrl_wrk.isFastPollMode = 0;
     app_pollRateApply();
-    assert(rate == 250);
+    assert(rate == 500);
 
-    nc.config_window_seen = 16;
     assert(timer.callback(NULL) == -1);
-    assert(rate == 1000 && timerFastPollEvt == NULL);
-    nc.config_window_seen = 0;
-    app_pollRateApply();
-    assert(rate == 20000);
+    assert(rate == 20000 && timerFastPollEvt == NULL);
 
     rtcMs = UINT32_MAX - 200;
     app_fastPollWindow(3000);

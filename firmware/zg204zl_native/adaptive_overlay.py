@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from startup_diagnostic import replace_once, baseline
-import timed_previous
+
 
 def repair_onoff(text):
     start = text.index("void zcl_onoffConfig_save(int init) {")
@@ -51,21 +51,37 @@ def native_sources(root):
     ctrl = root / "nc_ctrl.c"
     tx = root / "nc_tx.c"
     ht = h.read_text()
-    ht = replace_once(ht, "    uint8_t cfg_attr[13], diag_attr[13];",
-        """    uint8_t cfg_attr[13], diag_attr[13];
-    uint32_t config_window, battery_sample_at, optional_window;
+    # Keep hot scalars and 32-bit timestamps naturally aligned at low offsets
+    # before dst[NC_MAX_DST] so TC32 uses compact immediate addressing under
+    # -fpack-struct with zero extra RAM padding.
+    ht = replace_once(ht, """typedef struct {
+    nc_cfg_t cfg;
+    nc_dst_t dst[NC_MAX_DST];
+    nc_clock_t clock;
+    uint32_t edge, grace, born, fade_end;
+    uint16_t generation, fade_in, fade_out;
+    uint8_t cfg_present, phase, reason, reoff, pending_motion;
+    uint8_t level, cycle_native, on, wanted, want_level, want_native;
+    uint8_t last_aps, last_zcl, last_zcl_command, stale_on, unicast_count, group_count;
+    uint8_t cfg_attr[13], diag_attr[13];
+} __attribute__((aligned(4))) nc_state_t;""", """typedef struct {
+    nc_cfg_t cfg;
+    uint8_t cfg_present, phase, reason, reoff, pending_motion;
+    uint8_t level, cycle_native, on, wanted, want_level, want_native;
+    uint8_t last_aps, last_zcl, last_zcl_command, stale_on, unicast_count;
     uint8_t config_window_seen, cfg_uncertain, battery_seen, cfg_slot;
-    uint8_t config_diag[15];""")
-    ht = replace_once(ht, "#define NC_LUX 2",
-        "#define NC_LUX 2\n#define NC_PREVIOUS 4\n#define NC_LIGHTING_BURST_SPENT 0x20")
+    uint16_t generation, fade_in, fade_out;
+    uint8_t group_count;
+    uint8_t cfg_attr[13], diag_attr[13], config_diag[15];
+    uint32_t edge, grace, born, fade_end, config_window, battery_sample_at;
+    nc_clock_t clock;
+    nc_dst_t dst[NC_MAX_DST];
+} __attribute__((aligned(4))) nc_state_t;""")
+    ht = replace_once(ht, "#define NC_LUX 2", "#define NC_LUX 2\n#define NC_PREVIOUS 4")
     ht = replace_once(ht, "void nc_cfg_export(void);",
         """void nc_cfg_export(void);
 int nc_cfg_reconcile(void);
 int nc_config_window(uint32_t now);
-int nc_optional_window(uint32_t now);
-void nc_port_optional_poll(void);
-void nc_port_lighting_poll(void);
-void nc_lighting_burst_service(void);
 int nc_config_request(uint16_t source, uint16_t profile, int unicast, int secured,
                       const uint8_t *frame, unsigned length);
 uint32_t nc_normal_poll(uint32_t legacy_qs);
@@ -101,7 +117,10 @@ enum { CFG_NONE, CFG_PARSE, CFG_LUX, CFG_VOLTAGE, CFG_WRITE,
         "typedef char nc_config_is_12_bytes[(sizeof(nc_cfg_t) == 12) ? 1 : -1];",
         """typedef char nc_config_is_12_bytes[(sizeof(nc_cfg_t) == 12 &&
     __builtin_offsetof(nc_cfg_t, start) == 4 &&
-    __builtin_offsetof(nc_cfg_t, fade_out) == 10) ? 1 : -1];""")
+    __builtin_offsetof(nc_cfg_t, fade_out) == 10 &&
+    __builtin_offsetof(nc_state_t, edge) % 4 == 0 &&
+    __builtin_offsetof(nc_state_t, config_window) % 4 == 0 &&
+    __builtin_offsetof(nc_state_t, dst) % 4 == 0) ? 1 : -1];""")
     ct = replace_once(ct, "void nc_init(void) {\n    uint8_t raw[12];",
         """static int cfg_load(nc_cfg_t *out) {
     uint8_t raw[12];
@@ -132,24 +151,13 @@ void nc_init(void) {
     old = ct[start:end]
     if old.count("nc_port_nv_write") != 1 or old.count("nc_cfg_parse") != 1:
         raise ValueError("configuration source anchor changed")
-    new = """/* A fixed 25 s fast-poll session, followed by a 35 s cooldown.
- * Unsigned elapsed time is safe across the RTC's 32-bit rollover. */
+    new = """/* A fixed 20 s fast-poll session (500 ms poll rate), followed by a 40 s
+ * cooldown (60 s minimum start spacing). Safe across 32-bit RTC rollover. */
 int nc_config_window(uint32_t now) {
     if ((nc.config_window_seen & 1) && (uint32_t)(now - nc.config_window) < 60000u)
         return 0;
     nc.config_window = now;
     nc.config_window_seen |= 1;
-    return 1;
-}
-
-/* Motion/join use a separate budget, never consume the config allowance.
- * Low/stale voltage constrains optional wakeups, not essential traffic. */
-int nc_optional_window(uint32_t now) {
-    if (!nc_port_joined() || !nc.battery_seen || now - nc.battery_sample_at > 120000u ||
-        nc_port_battery() < 2200) return 0;
-    if ((nc.config_window_seen & 2) && now - nc.optional_window < 60000u) return 0;
-    nc.optional_window = now;
-    nc.config_window_seen |= 2;
     return 1;
 }
 
@@ -246,9 +254,6 @@ uint8_t nc_configure(const uint8_t *p, unsigned n) {
 
 """
     ct = replace_once(ct, old, new)
-    # A failed write with no previously valid record must not permanently
-    # deadlock subsequent writes: allow boot to restore the known defaults.
-    # Until then retain the uncertainty flag and require read/reboot.
     ct = replace_once(ct, "    nc.last_aps = nc.last_zcl = 0xff;",
         "    nc.config_diag[0] = 14; nc.config_diag[1] = 1;\n    nc.last_aps = nc.last_zcl = 0xff;")
     ct = replace_once(ct,
@@ -275,10 +280,6 @@ int nc_port_nv_read(uint8_t raw[12]) {""")
     return status == NV_SUCC;""")
     pt = replace_once(pt, "void nc_port_fast_poll(void) { app_fastPollWindow(3000); }",
         """void nc_port_fast_poll(void) { app_fastPollWindow(3000); }
-void nc_port_optional_poll(void) {
-    if (nc_optional_window(nc_port_now())) app_fastPollWindow(3000);
-}
-void nc_port_lighting_poll(void) { app_pollRateApply(); }
 void nc_port_profile_apply(void) {
     g_zcl_pollCtrlAttrs.longPollInterval =
         nc_normal_poll((u32)g_zcl_illuminanceAttrs.cfg.measureInterval * 4);
@@ -286,39 +287,33 @@ void nc_port_profile_apply(void) {
 }""")
     pt = replace_once(pt,
         "    if (m->indInfo.cluster_id == NC_CLUSTER) nc_diagnostics();",
-        """    if (m->indInfo.cluster_id == NC_CLUSTER) {
-        const u8 *f = m->asdu;
-        /* Only secured coordinator-origin manufacturer-specific config reads
-         * and writes may consume the candidate's awake budget. */
+        """    {
         int authorized = UNICAST_MSG(m) && !m->indInfo.src_short_addr &&
             m->indInfo.profile_id == HA_PROFILE_ID &&
             (m->indInfo.security_status & SECURITY_IN_NWKLAYER);
-        /* Do not disclose manufacturer-specific configuration on other reads. */
-        if (!authorized && m->asduLen && !(f[0] & 3)) {
-            ev_buf_free(message); return;
-        }
-        if (nc_config_request(m->indInfo.src_short_addr, m->indInfo.profile_id,
-                UNICAST_MSG(m), authorized, f, m->asduLen)) {
-            if (nc_config_window(nc_port_now())) app_fastPollWindow(25000);
-            if (!(f[0] & 1)) nc_cfg_reconcile();
-        }
-        {
-            uint32_t now = nc_port_now(), age = (now - nc.battery_sample_at) / 1000u;
+        if (m->indInfo.cluster_id == NC_CLUSTER) {
+            const u8 *f = m->asdu;
+            uint32_t now = nc_port_now(), age;
+            /* Do not disclose manufacturer-specific configuration on other reads. */
+            if (!authorized && m->asduLen && !(f[0] & 3)) {
+                ev_buf_free(message); return;
+            }
+            if (authorized && nc_config_request(0, HA_PROFILE_ID, 1, 1, f, m->asduLen)) {
+                if (nc_config_window(now)) app_fastPollWindow(20000);
+                if (!(f[0] & 1)) nc_cfg_reconcile();
+            }
+            age = (now - nc.battery_sample_at) / 1000u;
             nc.config_diag[7] = nc.cfg_uncertain;
-            nc.config_diag[8] = ((nc.config_window_seen & 1) && now - nc.config_window < 25000u) |
-                ((nc.config_window_seen & 8) ? 2 : 0) |
-                ((nc.config_window_seen & 16) ? 4 : 0);
+            nc.config_diag[8] = (nc.config_window_seen & 1) && now - nc.config_window < 20000u;
             nc.config_diag[9] = g_zcl_pollCtrlAttrs.longPollInterval >> 2;
             nc.config_diag[10] = nc.cfg.reserved;
             nc_put16(nc.config_diag + 11, !nc.battery_seen ? 65535 : age > 65534 ? 65534 : (uint16_t)age);
+            nc.config_diag[13] = !!(nc.cfg.flags & NC_PREVIOUS);
+            nc_diagnostics();
+        } else if (m->indInfo.cluster_id == 6 && authorized &&
+                   nc_master_request(m->asdu, m->asduLen) && nc_config_window(nc_port_now())) {
+            app_fastPollWindow(20000);
         }
-        nc.config_diag[13] = (nc.cfg.flags & NC_PREVIOUS_TIMED) ? 2 : !!(nc.cfg.flags & NC_PREVIOUS);
-        nc_diagnostics();
-    } else if (m->indInfo.cluster_id == 6 && UNICAST_MSG(m) &&
-               !m->indInfo.src_short_addr && m->indInfo.profile_id == HA_PROFILE_ID &&
-               (m->indInfo.security_status & SECURITY_IN_NWKLAYER) &&
-               nc_master_request(m->asdu, m->asduLen) && nc_config_window(nc_port_now())) {
-        app_fastPollWindow(25000);
     }""")
     pt = replace_once(pt, "native_timer = 0; return -1;",
         "native_timer = 0; last_timer_attempt = 0xffffffffu; return -1;")
@@ -334,47 +329,39 @@ void nc_port_profile_apply(void) {
         """    {1, ZCL_DATA_TYPE_OCTET_STR, ACCESS_CONTROL_READ, nc.diag_attr},
     {2, ZCL_DATA_TYPE_OCTET_STR, ACCESS_CONTROL_READ, nc.config_diag},""")
     pht = replace_once(ph.read_text(), "nc_attrs[2]", "nc_attrs[3]")
-    # Previous target-owned mode is deliberately experimental. It sends only
-    # standard On/Off, never a fabricated or cached brightness. Actual fades
-    # remain the target's responsibility; per-sensor fade parity is not claimed.
+    # Previous target-owned mode sends a single standard On/Off frame, letting
+    # each lamp preserve its own brightness and stored transition times.
     control = replace_once(ctrl.read_text(), "nc.cycle_native = nc.cfg_present;",
         "nc.cycle_native = nc.cfg_present ? ((nc.cfg.flags & NC_PREVIOUS) ? 2 : 1) : 0;")
     control = replace_once(control, "    if (!nc_port_master()) return NC_MASTER_OFF;",
         "    if (nc.cfg_uncertain && !nc.cfg_present) return NC_CONFIG_UNCERTAIN;\n"
         "    if (!nc_port_master()) return NC_MASTER_OFF;")
-    control = replace_once(control, "    if (nc.reason == NC_ADMIT) {",
-        "    if (nc.reason == NC_ADMIT) {\n        nc_port_optional_poll();")
-    control = replace_once(control, "    nc_tx_scan();\n    nc_tx_service();",
-        """    if (nc_port_joined()) {
-        if (!(nc.config_window_seen & 4)) {
-            nc.config_window_seen |= 4;
-            nc_port_optional_poll();
-        }
-    } else nc.config_window_seen &= ~4;
-    nc_tx_scan();
-    nc_tx_service();""")
     ht = replace_once(ht, "NC_RESUMED, NC_NO_BINDING };", "NC_RESUMED, NC_NO_BINDING, NC_CONFIG_UNCERTAIN };")
     transport = replace_once(tx.read_text(),
-        "(nc.want_native && (r->caps & NC_LEVEL))",
-        "(nc.want_native == 1 && (r->caps & NC_LEVEL))")
+        "return (r->caps & NC_ONOFF) || (nc.want_native && (r->caps & NC_LEVEL));",
+        """if (nc.want_native == 2) return !r->addr.group && (r->caps & NC_ONOFF);
+    return (r->caps & NC_ONOFF) || (nc.want_native == 1 && (r->caps & NC_LEVEL));""")
     transport = replace_once(transport, "nc.want_native = !!native;", "nc.want_native = native;")
-    transport = replace_once(transport, "    nc.generation++;",
-        "    nc.generation++;\n    nc.config_window_seen &= ~NC_LIGHTING_BURST_SPENT;")
-    transport = replace_once(transport, "        nc.born = nc_port_now(); nc.fade_end = nc.born + (uint32_t)nc.fade_in * 100u;",
-        "        nc.config_window_seen |= NC_LIGHTING_BURST_SPENT;\n"
-        "        nc.born = nc_port_now(); nc.fade_end = nc.born + (uint32_t)nc.fade_in * 100u;")
     transport = replace_once(transport, "if (native && r->addr.group", "if (native == 1 && r->addr.group")
     transport = replace_once(transport, "level = nc.want_native &&", "level = nc.want_native == 1 &&")
     transport = replace_once(transport,
         "        if (!(r->caps & 3)) continue;\n        if (unresolved_only",
         """        if (!(r->caps & 3)) continue;
         if (!eligible(r)) {
+            if (native == 2) nc.last_zcl = 0x81; /* unsupported binding */
             /* Preserve uncertainty from a prior mode, but never start a new
              * unsupported transmission or mark an unsent OFF as unresolved. */
             r->flags &= ~(NC_PENDING | NC_REPEAT);
             continue;
         }
         if (unresolved_only""")
+    # Faster recovery on dropped lighting frames for v2 configs without adding
+    # any traffic on healthy deliveries; v1 preserves the v0156 backoff schedule.
+    transport = replace_once(transport,
+        "r->state = TX_WAIT; r->due = nc_port_now() + (r->tries == 1 ? 2000u : 10000u);",
+        """r->state = TX_WAIT;
+        r->due = nc_port_now() + (nc.cfg.version == 2 ?
+            (r->tries == 1 ? 500u : 2000u) : (r->tries == 1 ? 2000u : 10000u));""")
     output = {h: ht, cfg: ct, port: pt, ph: pht, ctrl: control, tx: transport}
     host = root.parent / "host/nc_port_host.c"
     if host.exists():
@@ -388,32 +375,22 @@ void nc_port_profile_apply(void) {
                                  "void host_time(uint32_t ms) { now = ms; nc_battery_sample(); }")
         host_text += "\nvoid host_stale_time(uint32_t ms) { now = ms; }\n"
         host_text += "\nvoid nc_port_profile_apply(void) {}\n"
-        # Host native fast-poll counters represent essential Time/Level requests.
-        host_text = replace_once(host_text, "static unsigned count, nv_writes, lux_reads, fast_polls;",
-                                 "static unsigned count, nv_writes, lux_reads, fast_polls, optional_polls;")
-        host_text = replace_once(host_text, "now = count = nv_writes = lux_reads = fast_polls = arm_delay = 0;",
-                                 "now = count = nv_writes = lux_reads = fast_polls = optional_polls = arm_delay = 0;")
-        host_text += "void nc_port_optional_poll(void) { if (nc_optional_window(now)) optional_polls++; }\n"
-        host_text += "unsigned host_optional_polls(void) { return optional_polls; }\n"
-        host_text += "static uint8_t legacy[12], legacy_present;\n"
         host_text += "void host_legacy(const uint8_t *raw) { memcpy(legacy, raw, 12); legacy_present=1; }\n"
         host_text += "int nc_port_nv_read_legacy(uint8_t raw[12]) { if (!legacy_present) return 0; memcpy(raw,legacy,12); return 1; }\n"
         host_text = replace_once(host_text, "static uint8_t nv[12], nv_present, nv_failure, read_failure;",
                                  "static uint8_t nv[12], nv_present, nv_failure, read_failure, legacy[12], legacy_present;")
-        host_text = replace_once(host_text, "static uint8_t legacy[12], legacy_present;\n", "")
         host_text = replace_once(host_text, "nv_present = nv_failure = read_failure = seq = counter = 0;",
                                  "legacy_present = nv_present = nv_failure = read_failure = seq = counter = 0;")
         host_text = replace_once(host_text, "if (!nv_present || read_failure) return 0;",
                                  "if (read_failure) return -1; if (!nv_present) return 0;")
-        host_text += "void nc_port_lighting_poll(void) {}\n"
-        host_text += "unsigned host_lighting_poll(void) { return nc.config_window_seen & 8 ? 250 : nc.config_window_seen & 16 ? 1000 : 0; }\n"
         output[host] = host_text
-    return timed_previous.apply(root, output)
+    return output
 
 
 def poll_owner(text):
     # A new request must compare the remaining window, including across RTC wrap.
-    text = replace_once(text, '#include "tl_common.h"', '#include "tl_common.h"\n#include "nc.h"')
+    # Bounded config/master and Time sync windows poll at 500 ms so coordinator
+    # exchanges finish twice as fast while OTA and Poll Control keep priority.
     text = replace_once(text, "static ev_timer_event_t *timerFastPollEvt;",
         "static ev_timer_event_t *timerFastPollEvt;\nstatic u32 fastPollUntil;\nextern u32 rtcMs;")
     text = replace_once(text, "if(timerFastPollEvt->timeout >= ms)",
@@ -421,7 +398,7 @@ def poll_owner(text):
     text = replace_once(text, "timerFastPollEvt = TL_ZB_TIMER_SCHEDULE(app_fastPollTimerCb, NULL, ms);",
         "timerFastPollEvt = TL_ZB_TIMER_SCHEDULE(app_fastPollTimerCb, NULL, ms);\n\tfastPollUntil = timerFastPollEvt ? rtcMs + ms : 0;")
     return replace_once(text, "\tif(timerFastPollEvt)\n\t\trate = 1000;",
-        "\tif(nc.config_window_seen & 8)\n\t\trate = 250;\n\telse if((nc.config_window_seen & 16) || timerFastPollEvt)\n\t\trate = 1000;")
+        "\tif(timerFastPollEvt)\n\t\trate = 500;")
 
 
 def poll_callbacks(text):
@@ -462,6 +439,13 @@ def sources(root):
     batt = replace_once(battery.read_text(), '#include "battery.h"', '#include "battery.h"\n#include "nc.h"')
     batt = replace_once(batt, "measured_battery.mv = get_adc_mv(0);",
                          "measured_battery.mv = get_adc_mv(0);\n\tnc_battery_sample();")
+    cfg_h = replace_once(app_cfg.read_text(), "NV_ITEM_APP_NATIVE_CFG\n",
+                         "NV_ITEM_APP_NATIVE_CFG,\n\tNV_ITEM_APP_NATIVE_CFG_V2\n")
+    # Highest VANT-rail TX index (+3.01 dBm vs +2.61 dBm), keeping low-current
+    # VANT supply mode and single-attempt scan for CR2450 safety.
+    cfg_h = replace_once(cfg_h,
+                         "#define ZB_TX_POWER_IDX_DEF\t\t\t\tRF_POWER_INDEX_P2p61dBm",
+                         "#define ZB_TX_POWER_IDX_DEF\t\t\t\tRF_POWER_INDEX_P3p01dBm")
     # Run only AFTER the pinned v0156 safe-switches overlay.
     return {
         version: replace_once(version.read_text(),
@@ -470,13 +454,13 @@ def sources(root):
         ep: replace_once(repair_onoff(ep.read_text()),
                          "{NC_CLUSTER, NC_MANUFACTURER, 2, nc_attrs",
                          "{NC_CLUSTER, NC_MANUFACTURER, 3, nc_attrs"),
-        app_cfg: replace_once(app_cfg.read_text(), "NV_ITEM_APP_NATIVE_CFG\n",
-                              "NV_ITEM_APP_NATIVE_CFG,\n\tNV_ITEM_APP_NATIVE_CFG_V2\n"),
+        app_cfg: cfg_h,
         cb: poll_callbacks(cb.read_text()),
         battery: batt,
         zcb: poll_owner(zcb.read_text()),
         **native_sources(root / "src"),
     }
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

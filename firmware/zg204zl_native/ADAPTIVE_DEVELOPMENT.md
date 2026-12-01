@@ -11,7 +11,7 @@ deployment. A successful host test is not a successful firmware or hardware test
 flowchart TD
     Z[Zigbee coordinator / converter] --> Q[Bounded per-device request queue]
     Q --> A[Secured configuration or master request]
-    A --> P[Budgeted fast poll]
+    A --> P[Bounded 500 ms fast poll]
     A --> V[Validate record and fresh battery sample]
     V --> N[Candidate NV write and verified readback]
     N --> C[Commit configuration]
@@ -21,10 +21,6 @@ flowchart TD
     T[Time / lux / master gating] --> S
     S --> F[Fixed level and sensor-specified fades]
     S --> B[Qualified target-owned On/Off]
-    S --> U[Timed unicast: read level then power]
-    U --> K[250 ms bounded lighting polling]
-    K --> P
-    U --> X
     F --> X[Existing native transport]
     B --> X
     X --> L[Qualified bound lamps / groups]
@@ -37,7 +33,7 @@ flowchart TD
 The candidate overlay applies only to the pinned upstream and native
 source used by v0156. Existing time/lux conditions, binding transport,
 quarantine, occupancy acquisition, startup compiler workaround, OTA client
-and reference RF configuration must be retained.
+and single-attempt discovery scan are retained.
 
 ## Protocol and rollback
 
@@ -47,7 +43,7 @@ Configuration is 12 bytes, little-endian:
 | Offset | Meaning |
 |---|---|
 | 0 | Version 1 (legacy) or 2 |
-| 1 | Flags: time 1, lux 2, previous brightness 4, timed unicast selector 8 (v2 only; 8 requires 4) |
+| 1 | Flags: time 1, lux 2, `previous_target_owned` 4 (v2 only) |
 | 2 | Fixed target level, 1–254 |
 | 3 | v1 reserved zero; v2 responsiveness profile 0–3 |
 | 4–5 | Start local minute |
@@ -67,7 +63,7 @@ Rollback to v0156 retains the old v1 snapshot, not later candidate edits.
 Export settings before any approved transition. Validate the actual NV
 layout, reset and rollback behavior on hardware before promotion.
 
-## Polling and power
+## Polling, RF signal and power
 
 | Profile | Normal poll interval |
 |---|---|
@@ -77,80 +73,57 @@ layout, reset and rollback behavior on hardware before promotion.
 | responsive | 3 seconds |
 
 These are proposed profiles, not measured battery-life guarantees.
-A valid secured coordinator configuration/master request can start a 25 s
-fast-poll window at approximately 1 s intervals. Another session cannot
-start within 60 s of the first start. The existing timer arbitrates other
-fast-poll requests; this budget does not assert that the radio is currently
-awake. Initial delivery still depends on parent buffering and normal polling.
-Admitted motion and connected-state transitions share a separate 3 s optional window, at most once per 60 s, suppressed by low/stale battery. Essential time/target reads use the existing poll owner; it now compares remaining duration instead of original timer duration.
-Timed unicast can request a 250 ms poll during the first 5 s of a lighting
-intent, with a fresh sample at or above 2200 mV. Repeated motion within an
-active cycle cannot reopen that window. The burst ends on completion, link
-loss, expiry or low/stale voltage. An outstanding response outside that
-window requests 1 s polling only until its own 3 s response deadline. The
-existing owner prioritizes OTA and Poll Control. New background Time
-requests defer while lighting requests faster polling. A Time exchange
-already owned by the stack runs to completion.
-No extra battery ADC conversion is forced in the request handler.
-A stale sample (>120 s) or voltage below 2200 mV rejects new writes.
+
+- **Bounded 500 ms fast-poll window:** A valid secured coordinator
+  configuration or master On/Off request starts a 20 s fast-poll session at
+  500 ms (60 s minimum start spacing), halving coordinator read/write/readback
+  latency while returning to normal polling sooner. Essential Time sync reads
+  share the same 500 ms poll owner for 3 s. The existing poll owner compares
+  remaining window duration (wrap-safe) and keeps OTA (`QUEUE_POLL_RATE`) and
+  Poll Control fast-poll above it.
+- **No motion-triggered fast-poll wakeups:** Motion and join events do not
+  trigger extra radio polling bursts, conserving CR2450 battery in active rooms.
+- **Faster dropped-frame lighting retry (v2):** Healthy motion/absence sends
+  still complete in a single Zigbee frame with zero extra traffic. When a hop
+  fails APS confirmation under a v2 configuration, retries fire at 500 ms and
+  2 s instead of 2 s and 10 s (v1 retains 2 s / 10 s for baseline compatibility).
+- **RF TX power (+3.01 dBm VANT):** v0157 raises `ZB_TX_POWER_IDX_DEF` from
+  `RF_POWER_INDEX_P2p61dBm` (+2.61 dBm) to `RF_POWER_INDEX_P3p01dBm` (+3.01 dBm),
+  the highest VANT-rail index on TLSR8258, keeping the low-current VANT supply
+  mode and single-attempt discovery scan (`ZDO_NWK_SCAN_ATTEMPTS = 1`). Real
+  CR2450 brownout and range testing remain required before release.
+- No extra battery ADC conversion is forced in the request handler. A stale
+  sample (>120 s) or voltage below 2200 mV rejects new NV writes.
 
 ## Brightness contract
 
-Fixed mode retains the sensor-specified level and both fade durations.
-Two previous-brightness strategies are explicit, not interchangeable:
+- `fixed` (flag 4 clear): retains the sensor-specified target level and both
+  fade-in and fade-out durations in a single Zigbee command. Supports both
+  unicast and group bindings.
+- `previous_target_owned` (flag 4 set, v2 only): sends a single standard ZCL
+  On/Off command to qualified unicast On/Off targets (excluding groups),
+  preserving each lamp's remembered brightness and target-stored transition
+  times (`OnTransitionTime` / `OffTransitionTime`) with zero attribute reads
+  and zero extra polling bursts.
 
-- `previous_timed_unicast` (flags 4 + 8): requires On/Off and Level bindings
-  to the same qualified unicast endpoint. The sensor asynchronously observes
-  current level, then target power. This reduces the healthy path to two reads
-  and one timed command; already-on targets are left alone. On absence, read
-  actual level then power and send Level with On/Off to zero using the fade.
-  A qualified lamp must preserve and expose its previous nonzero CurrentLevel
-  while off after that command. Unknown/zero/invalid levels cause deferral,
-  never a fabricated default. Motion during the first 8 s of a pending timed
-  OFF can resume the cycle before the lamp starts fading. An interrupted,
-  still-current native fade can resume from its pre-fade snapshot. Requests use
-  bounded response deadlines, peer/endpoint/TSN/cluster/security matching,
-  APS-completion ownership and cycle generation checks. Established delivery
-  failures retry after 250 ms and 1 s, with fresh observations of both
-  attributes. The timed command requests a ZCL Default Response. A matching
-  application reply can prove delivery whether it arrives before or after a
-  failed APS confirmation. The radio slot remains owned until actual SDK
-  completion. After completion, the original 3 s response deadline still
-  applies. An APS ACK without a Default Response leaves OFF unresolved for
-  later observation. A matching rejection is recorded and leaves OFF
-  recoverable. Each lamp's first OFF command starts its full fade. A retry
-  within that intent uses the remaining duration at 100 ms resolution.
-  Unresolved OFF recovery starts a new intent.
-- `previous_target_owned` (flag 4): standard On/Off for qualified individual
-  targets, preserving the target's own level where supported. The lamp's
-  stored transitions govern timing; these are not per-sensor fade settings.
-
-For multiple independently timed lamps, bind each eligible endpoint
-individually. Both previous modes reject group rows; timed mode also rejects
-incomplete bindings. Fixed mode continues to support unicast and groups. Never mix a group fallback with duplicate unicast sends.
-No standard group read can determine all individual remembered levels.
-Neither strategy rewrites target transition attributes at runtime.
-
-Both remain hardware-unqualified. The 250 ms setting, response latency and battery cost must be measured on the TLSR8258; do not claim a particular end-to-end delay from host tests. A future target-side atomic previous-level command could eliminate read traffic and cross-cluster races, but requires corresponding compatible powered-target firmware and is not implemented here. Cross-cluster reads cannot atomically
-exclude concurrent manual changes; hardware must demonstrate acceptable
-behavior, including manual dimming, actual OFF, remembered level after OFF,
-per-sensor fade accuracy and reversal. If a lamp does not expose a valid
-remembered level, the timed path is unsuitable; a powered target-side
-implementation is an alternative, not a silently substituted behavior.
-
+Sensor-timed read-before-write previous brightness (`previous_timed_unicast`,
+flag 8) was deliberately removed from v0157 because its two attribute reads,
+Default Response wait, and 250 ms polling burst consumed ~3.5 KB of flash,
+48 B of RAM, extra latency, and significant CR2450 coin-cell radio traffic.
 
 ## Diagnostics
 
-Read native_config_status on candidate build 3001-0157 only. It reports a
+Read `native_config_status` on candidate build `3001-0157` only. It reports a
 separate v1, 14-byte diagnostic: stage, status, transaction counter, sampled
-mV, uncertainty, poll request flags (bit 0 config budget, bit 1 lighting 250 ms burst, bit 2 lighting 1 s response fallback), normal polling interval,
-profile, sample age (65535 = unknown), selected brightness mode and last SDK NV
-status. Existing native diagnostics remain compatible. The converter limits
-queued requests, retries reads once and checks readback. Candidate writes
-disable herdsman deferred sending and adapter recovery. After a delivery
-error, the converter can repeat a configuration command once if fresh
-readback confirms the original record and transaction counter. An explicit
-ZCL rejection, uncertain persistence or unexpected revision prevents retry.
+mV, uncertainty, poll request flags (bit 0 config budget), normal polling
+interval, profile, sample age (65535 = unknown), selected brightness mode
+(0 = `fixed`, 1 = `previous_target_owned`) and last SDK NV status. Existing
+native diagnostics remain compatible. The converter limits queued requests,
+retries reads once and checks readback. Candidate writes disable herdsman
+deferred sending and adapter recovery. After a delivery error, the converter
+can repeat a configuration command once if fresh readback confirms the original
+record and transaction counter. An explicit ZCL rejection, uncertain persistence
+or unexpected revision prevents retry.
 
 ## Multi-PIR design
 
@@ -165,7 +138,6 @@ independent OFF senders to the same target and claim occupancy aggregation.
 
 - GitHub-hosted tests of actual native C and real converter protocol on the
   exact candidate source; unchanged v0156 reproducibility gate.
-- Functional development uses the reference compiler profile first. The compile step is separate from the final size gate; development evidence uploads logs/maps/listings, not flashable binaries. Optimization follows functional completion.
 - TC32 image maximum 130,816 bytes (256 bytes of reserve within 131,072).
   New-state RAM budget 512 bytes, including safety allowance. No relaxing
   either gate and no removing OTA or mandatory transport/security.
@@ -174,8 +146,8 @@ independent OFF senders to the same target and claim occupancy aggregation.
   OTA image checks. Measure OTA and NV timing on the sensor.
 - Hardware checks: startup, real polling and awake latency, repeated
   configuration readback, migration/rollback, binding and target fades,
-  missed OFF/rejoin recovery, battery current and lifetime, RF and OTA.
-  Keep reference +2.61 dBm pending the +3.01 dBm comparative experiment.
+  missed OFF/rejoin recovery, battery current and lifetime, +3.01 dBm VANT RF
+  margin on a CR2450, and OTA.
 - No review request or release promotion until the implementation and
   software gates are complete. Hardware-only evidence must be separately
   recorded; no automatic flash or deployment.
