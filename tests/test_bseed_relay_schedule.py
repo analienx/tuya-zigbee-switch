@@ -140,6 +140,24 @@ int main(void) {
     config(disabled, sizeof(disabled));
     assert(!relay_schedule_enabled() && stored[2] == 0);
     assert(!sync_time(monday_0559, 3600, UINT32_MAX, UINT32_MAX, 0, 30000000));
+    // A cold boot loads the schedule, but waits for a new sync.
+    config(monday, sizeof(monday));
+    relay_schedule_init(&cluster);
+    relay_schedule_tick(1000);
+    assert(actions == 3 && relay_schedule_enabled());
+    cluster.physical_relay_mode = ZCL_ONOFF_PHYSICAL_RELAY_MODE_ATTACHED;
+    assert(sync_time(monday_0559 - 13u * 3600u, 3600, UINT32_MAX, UINT32_MAX, 0, 1000));
+    const uint32_t overnight = 1000 + (13u * 3600u + 60u) * 1000u;
+    relay_schedule_tick(overnight - 1);
+    assert(actions == 3 && !relay.on);
+    relay_schedule_tick(overnight);
+    assert(actions == 4 && relay.on);
+    relay_schedule_tick(overnight + 60000);
+    assert(actions == 5 && !relay.on);
+
+    stored[1] = 0xff; // Incompatible or corrupt on-flash record.
+    relay_schedule_init(&cluster);
+    assert(!relay_schedule_enabled());
     return 0;
 }
 ''')

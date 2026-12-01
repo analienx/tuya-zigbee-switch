@@ -132,7 +132,7 @@ void relay_cluster_add_to_endpoint(zigbee_relay_cluster *cluster,
                    ATTR_WRITABLE, cluster->indicator_state);
     }
 
-    endpoint->clusters[endpoint->cluster_count].cluster_id      = ZCL_CLUSTER_ON_OFF;
+    endpoint->clusters[endpoint->cluster_count].cluster_id = ZCL_CLUSTER_ON_OFF;
     uint8_t on_off_attrs = cluster->indicator_led != NULL ? 6 : 4;
 #ifdef BSEED_RELAY_SCHEDULE
     if (endpoint->endpoint == RELAY_SCHEDULE_ENDPOINT) {
@@ -143,9 +143,9 @@ void relay_cluster_add_to_endpoint(zigbee_relay_cluster *cluster,
     }
 #endif
     endpoint->clusters[endpoint->cluster_count].attribute_count = on_off_attrs;
-    endpoint->clusters[endpoint->cluster_count].attributes   = cluster->attr_infos;
-    endpoint->clusters[endpoint->cluster_count].is_server    = 1;
-    endpoint->clusters[endpoint->cluster_count].cmd_callback =
+    endpoint->clusters[endpoint->cluster_count].attributes      = cluster->attr_infos;
+    endpoint->clusters[endpoint->cluster_count].is_server       = 1;
+    endpoint->clusters[endpoint->cluster_count].cmd_callback    =
         relay_cluster_callback_trampoline;
     endpoint->cluster_count++;
 

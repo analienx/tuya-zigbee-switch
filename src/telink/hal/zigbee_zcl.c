@@ -234,15 +234,16 @@ static void zcl_incoming_message_callback(zclIncoming_t *pInHdlrMsg) {
 static struct {
     uint32_t last_ms;
     uint32_t delay_ms;
-    uint8_t failures;
-    uint8_t sequence;
-    bool joined;
-    bool pending;
+    uint8_t  failures;
+    uint8_t  sequence;
+    bool     joined;
+    bool     pending;
 } schedule_sync;
 
 static void schedule_sync_failed(uint32_t now) {
     static const uint32_t retry[] = { 300000u, 900000u, 3600000u };
-    schedule_sync.last_ms = now;
+
+    schedule_sync.last_ms  = now;
     schedule_sync.delay_ms = retry[schedule_sync.failures];
     if (schedule_sync.failures < 2)
         schedule_sync.failures++;
@@ -257,7 +258,7 @@ static bool schedule_time_rx(const apsdeDataInd_t *ind) {
     /* Time output traffic is owned here, ahead of the SDK's read-response
      * parser. Only a full, matching reply can change the application clock. */
     const uint8_t *frame = ind->asdu;
-    uint32_t now = hal_millis();
+    uint32_t       now   = hal_millis();
     if (schedule_sync.pending && zb_isDeviceJoinedNwk() &&
         now - schedule_sync.last_ms < TIME_RESPONSE_MS && ind->asduLen >= 3 &&
         (frame[0] & 0x0f) == 0x08 && frame[1] == schedule_sync.sequence &&
@@ -266,30 +267,30 @@ static bool schedule_time_rx(const apsdeDataInd_t *ind) {
         ind->indInfo.src_short_addr == 0 && ind->indInfo.src_ep == 1 &&
         (ind->indInfo.security_status & SECURITY_IN_NWKLAYER) &&
         relay_schedule_accept_time(frame + 3, ind->asduLen - 3, now)) {
-        schedule_sync.last_ms = now;
+        schedule_sync.last_ms  = now;
         schedule_sync.delay_ms = TIME_REFRESH_MS;
         schedule_sync.failures = 0;
-        schedule_sync.pending = false;
+        schedule_sync.pending  = false;
     }
     return true;
 }
 
 void telink_zigbee_hal_relay_schedule_tick(void) {
     if (!relay_schedule_enabled()) {
-        schedule_sync.joined = false;
+        schedule_sync.joined  = false;
         schedule_sync.pending = false;
         return;
     }
     uint32_t now = hal_millis();
     relay_schedule_tick(now);
     if (!zb_isDeviceJoinedNwk()) {
-        schedule_sync.joined = false;
+        schedule_sync.joined  = false;
         schedule_sync.pending = false;
         return;
     }
     if (!schedule_sync.joined) {
-        schedule_sync.joined = true;
-        schedule_sync.last_ms = now;
+        schedule_sync.joined   = true;
+        schedule_sync.last_ms  = now;
         schedule_sync.delay_ms = 0;
         schedule_sync.failures = 0;
     }
@@ -303,24 +304,25 @@ void telink_zigbee_hal_relay_schedule_tick(void) {
 
     epInfo_t coordinator;
     TL_SETSTRUCTCONTENT(coordinator, 0);
-    coordinator.profileId = HA_PROFILE_ID;
+    coordinator.profileId   = HA_PROFILE_ID;
     coordinator.dstAddrMode = APS_SHORT_DSTADDR_WITHEP;
-    coordinator.dstEp = 1;
-    coordinator.txOptions = APS_TX_OPT_ACK_TX;
-    uint8_t attrs[] = { 0, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0 };
-    uint8_t sequence = ZCL_SEQ_NUM;
-    status_t status = zcl_sendCmd(RELAY_SCHEDULE_ENDPOINT, &coordinator,
-                                  RELAY_SCHEDULE_TIME_CLUSTER, ZCL_CMD_READ,
-                                  FALSE, ZCL_FRAME_CLIENT_SERVER_DIR, TRUE, 0,
-                                  sequence, sizeof(attrs), attrs);
+    coordinator.dstEp       = 1;
+    coordinator.txOptions   = APS_TX_OPT_ACK_TX;
+    uint8_t  attrs[]  = { 0, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0 };
+    uint8_t  sequence = ZCL_SEQ_NUM;
+    status_t status   = zcl_sendCmd(RELAY_SCHEDULE_ENDPOINT, &coordinator,
+                                    RELAY_SCHEDULE_TIME_CLUSTER, ZCL_CMD_READ,
+                                    FALSE, ZCL_FRAME_CLIENT_SERVER_DIR, TRUE, 0,
+                                    sequence, sizeof(attrs), attrs);
     if (status != ZCL_STA_SUCCESS) {
         schedule_sync_failed(now);
         return;
     }
     schedule_sync.sequence = sequence;
-    schedule_sync.last_ms = now;
-    schedule_sync.pending = true;
+    schedule_sync.last_ms  = now;
+    schedule_sync.pending  = true;
 }
+
 #endif
 
 static void af_rx_callback(void *arg) {

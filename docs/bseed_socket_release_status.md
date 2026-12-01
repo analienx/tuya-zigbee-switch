@@ -27,18 +27,30 @@ These are the **unchanged public** custom Router builds. Exact stock-to-custom w
 
 The six index entries consist of **three accepted custom Router images and their three exact stock-conversion wrappers**. No TS011F Client image or Router↔Client role transition is published there. A GitHub *draft* release is not a public OTA image.
 
-## Sealed shared-recovery TS011F candidates — 2026-11-14
+## Weekly relay schedule candidates
 
-These fresh identities are defined in `helper_scripts/bseed_pm_release.py` and `helper_scripts/bseed_nonpm_release.py`. Their shared-recovery implementation was completed and merged in PR #114 on 2026-11-10 and the images are built from that source. They were sealed on 2026-11-13 from exact-SHA CI at `720aa6b8` (sealing fixes the bytes, it is not hardware acceptance), they are not public, and they go only to single-device canary campaigns. The PM Router r22 was written by wire to Table Left on 2026-11-13 and started ([record](bseed_tableleft_r21_r22_recovery_20261113.md)). **The PM mains Client cli25 was installed over the air on KitchenSocketLeft on 2026-11-14 and is operator-confirmed working as expected for the current use case** ([canary evidence](bseed_kitchenleft_cli25_canary_20261114.md)); this is one-device operational confirmation, not general hardware acceptance or publication. The earlier 2026-11-02 train remains documented in the [dated release notes](releases/2026-11-02-link-policy-candidates.md).
+Each outlet can store up to eight ON or OFF entries. After a successful clock sync, the outlet can run them locally for up to 18 hours. Times use the Zigbee2MQTT host's timezone. A reset uses the outlet's configured power-on behavior and requires another sync before scheduled actions resume.
+
+Send the complete schedule to `zigbee2mqtt/<device>/set`. This example turns the outlet on at 06:00 on weekdays.
+
+```json
+{"relay_schedule":[{"days":["mon","tue","wed","thu","fri"],"time":"06:00","action":"ON"}]}
+```
+
+Send `{"relay_schedule":[]}` to disable scheduling. Each entry must have a unique time for every weekday it covers. The socket skips a scheduled time in the spring clock gap and uses the first occurrence of a repeated autumn time.
 
 <!-- current-candidate-matrix:start -->
 | Board | Role | Current candidate | Native FILEVER | OTA image type | Publication / acceptance |
 | --- | --- | --- | --- | ---: | --- |
-| PM TS011F-BS-PM | Router | `1.2.5-bseedr24` | `0x12053026` | 43556 | Sealed 2026-11-19 from exact-SHA CI at `0e82e3bb` (PR #144) · not public · hardware acceptance pending |
-| PM TS011F-BS-PM | mains Client | `1.2.5-bseedcli27` | `0x12053026` | 65024 | Sealed 2026-11-19 from exact-SHA CI at `0e82e3bb` (PR #144) · not public · hardware acceptance pending |
-| non-PM TS011F-BS | Router | `1.1.3-bseedr21` | `0x11023020` | 43555 | Sealed 2026-11-19 from exact-SHA CI at `0e82e3bb` (PR #144) · not public · hardware acceptance pending |
-| non-PM TS011F-BS | mains Client | `1.1.3-bseedc19` | `0x11023020` | 65026 | Sealed 2026-11-19 from exact-SHA CI at `0e82e3bb` (PR #144) · not public · hardware acceptance pending |
+| PM TS011F-BS-PM | Router | `1.2.5-bseedr25` | `0x12053027` | 43556 | Weekly relay schedule candidate · not public · hardware acceptance pending |
+| PM TS011F-BS-PM | mains Client | `1.2.5-bseedcli28` | `0x12053027` | 65024 | Weekly relay schedule candidate · not public · hardware acceptance pending |
+| non-PM TS011F-BS | Router | `1.1.3-bseedr22` | `0x11023021` | 43555 | Weekly relay schedule candidate · not public · hardware acceptance pending |
+| non-PM TS011F-BS | mains Client | `1.1.3-bseedc20` | `0x11023021` | 65026 | Weekly relay schedule candidate · not public · hardware acceptance pending |
 <!-- current-candidate-matrix:end -->
+
+## Sealed shared-recovery TS011F candidates — 2026-11-14
+
+These fresh identities are defined in `helper_scripts/bseed_pm_release.py` and `helper_scripts/bseed_nonpm_release.py`. Their shared-recovery implementation was completed and merged in PR #114 on 2026-11-10 and the images are built from that source. They were sealed on 2026-11-13 from exact-SHA CI at `720aa6b8` (sealing fixes the bytes, it is not hardware acceptance), they are not public, and they go only to single-device canary campaigns. The PM Router r22 was written by wire to Table Left on 2026-11-13 and started ([record](bseed_tableleft_r21_r22_recovery_20261113.md)). **The PM mains Client cli25 was installed over the air on KitchenSocketLeft on 2026-11-14 and is operator-confirmed working as expected for the current use case** ([canary evidence](bseed_kitchenleft_cli25_canary_20261114.md)); this is one-device operational confirmation, not general hardware acceptance or publication. The earlier 2026-11-02 train remains documented in the [dated release notes](releases/2026-11-02-link-policy-candidates.md).
 
 The r24/cli27 and r21/c19 candidates (2026-11-19) add the pairing/rejoin-only
 join blink and LED dimming (Basic `0xFF03`, BSEED default 50 %). The non-PM

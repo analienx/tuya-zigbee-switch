@@ -5,34 +5,34 @@
 
 #include <string.h>
 
-#define ENTRY_SIZE          4u
-#define MAX_ENTRIES         8u
-#define HEADER_SIZE         3u
-#define SECONDS_PER_DAY     86400u
-#define MINUTES_PER_DAY     1440u
-#define HOLDOVER_MS         (18u * 60u * 60u * 1000u)
+#define ENTRY_SIZE         4u
+#define MAX_ENTRIES        8u
+#define HEADER_SIZE        3u
+#define SECONDS_PER_DAY    86400u
+#define MINUTES_PER_DAY    1440u
+#define HOLDOVER_MS        (18u * 60u * 60u * 1000u)
 
-uint8_t relay_schedule_attribute[RELAY_SCHEDULE_CAPACITY];
+uint8_t        relay_schedule_attribute[RELAY_SCHEDULE_CAPACITY];
 static uint8_t active[RELAY_SCHEDULE_CAPACITY] = { 2, 1, 0 };
 static zigbee_relay_cluster *target;
 
 static struct {
     uint32_t utc;
     uint32_t synced_ms;
-    int32_t zone;
+    int32_t  zone;
     uint32_t dst_start;
     uint32_t dst_end;
-    int32_t dst_shift;
-    bool valid;
+    int32_t  dst_shift;
+    bool     valid;
 } clock_sample;
 
 static struct {
     uint32_t offset_ms;
     uint32_t wall_minute;
-    uint8_t action;
+    uint8_t  action;
 } next_event;
 static uint32_t last_handled_wall_minute;
-static bool schedule_changed;
+static bool     schedule_changed;
 
 static uint16_t read16(const uint8_t *data) {
     return (uint16_t)data[0] | ((uint16_t)data[1] << 8);
@@ -44,16 +44,18 @@ static uint32_t read32(const uint8_t *data) {
 
 static bool validate_and_sort(uint8_t *record) {
     uint8_t count = record[2];
+
     if (record[1] != 1 || count > MAX_ENTRIES ||
         record[0] != 2u + ENTRY_SIZE * count)
         return false;
 
     for (uint8_t i = 0; i < count; i++) {
-        uint8_t *entry = record + HEADER_SIZE + i * ENTRY_SIZE;
+        uint8_t *entry  = record + HEADER_SIZE + i * ENTRY_SIZE;
         uint16_t minute = read16(entry + 1);
         if (!entry[0] || (entry[0] & 0x80) || minute >= MINUTES_PER_DAY ||
             entry[3] > 1)
             return false;
+
         for (uint8_t j = 0; j < i; j++) {
             const uint8_t *other = record + HEADER_SIZE + j * ENTRY_SIZE;
             if ((entry[0] & other[0]) && minute == read16(other + 1))
@@ -62,7 +64,7 @@ static bool validate_and_sort(uint8_t *record) {
 
         /* Insertion sort by minute and then weekday mask. A tie is invalid. */
         while (entry != record + HEADER_SIZE) {
-            uint8_t *previous = entry - ENTRY_SIZE;
+            uint8_t *previous        = entry - ENTRY_SIZE;
             uint16_t previous_minute = read16(previous + 1);
             if (previous_minute < minute ||
                 (previous_minute == minute && previous[0] < entry[0]))
@@ -82,6 +84,7 @@ static bool validate_and_sort(uint8_t *record) {
 
 static int32_t offset_at(uint32_t utc) {
     int32_t offset = clock_sample.zone;
+
     if (utc >= clock_sample.dst_start && utc <= clock_sample.dst_end)
         offset += clock_sample.dst_shift;
     return offset;
@@ -91,12 +94,14 @@ static int32_t offset_at(uint32_t utc) {
  * Test the mapping in both directions so an offset transition cannot create
  * a nonexistent or second occurrence. */
 static uint32_t first_utc_for_wall(uint32_t wall) {
-    uint32_t standard = wall - (uint32_t)clock_sample.zone;
-    uint32_t daylight = standard - (uint32_t)clock_sample.dst_shift;
-    bool standard_matches = standard + (uint32_t)offset_at(standard) == wall;
-    bool daylight_matches = daylight + (uint32_t)offset_at(daylight) == wall;
+    uint32_t standard         = wall - (uint32_t)clock_sample.zone;
+    uint32_t daylight         = standard - (uint32_t)clock_sample.dst_shift;
+    bool     standard_matches = standard + (uint32_t)offset_at(standard) == wall;
+    bool     daylight_matches = daylight + (uint32_t)offset_at(daylight) == wall;
+
     if (standard_matches && (!daylight_matches || standard <= daylight))
         return standard;
+
     return daylight_matches ? daylight : 0;
 }
 
@@ -108,6 +113,7 @@ static void plan_next(uint32_t now) {
 
     uint32_t utc = clock_sample.utc + age / 1000u;
     uint32_t day = (utc + (uint32_t)offset_at(utc)) / SECONDS_PER_DAY;
+
     /* An 18-hour window can touch two local midnights on a spring-forward
      * day. Search those dates only. The Zigbee epoch was a Saturday. */
     for (uint8_t date = 0; date < 3; date++, day++) {
@@ -127,17 +133,25 @@ static void plan_next(uint32_t now) {
                 continue;
             uint32_t offset_ms = delta * 1000u;
             if (!next_event.offset_ms || offset_ms < next_event.offset_ms) {
-                next_event.offset_ms = offset_ms;
+                next_event.offset_ms   = offset_ms;
                 next_event.wall_minute = wall_minute;
-                next_event.action = entry[3];
+                next_event.action      = entry[3];
             }
         }
     }
 }
 
 void relay_schedule_init(zigbee_relay_cluster *cluster) {
-    target = cluster;
     uint8_t stored[RELAY_SCHEDULE_CAPACITY];
+
+    target                   = cluster;
+    clock_sample.valid       = false;
+    next_event.offset_ms     = 0;
+    last_handled_wall_minute = 0;
+    schedule_changed         = false;
+    memset(active, 0, sizeof(active));
+    active[0] = 2;
+    active[1] = 1;
     if (hal_nvm_read(NV_ITEM_RELAY_SCHEDULE, sizeof(stored), stored) ==
         HAL_NVM_SUCCESS && validate_and_sort(stored))
         memcpy(active, stored, sizeof(active));
@@ -155,7 +169,7 @@ void relay_schedule_attribute_written(void) {
             memcmp(verified, relay_schedule_attribute, sizeof(verified)) == 0) {
             memcpy(active, verified, sizeof(active));
             next_event.offset_ms = 0;
-            schedule_changed = true;
+            schedule_changed     = true;
             if (!active[2])
                 clock_sample.valid = false;
         }
@@ -168,10 +182,11 @@ bool relay_schedule_enabled(void) {
 }
 
 bool relay_schedule_accept_time(const uint8_t *payload, uint16_t length,
-                                 uint32_t now) {
-    static const uint8_t types[] = { 0xe2, 0x18, 0x2b, 0x23, 0x23, 0x2b };
-    uint32_t fields[6] = { 0 };
+                                uint32_t now) {
+    static const uint8_t types[]   = { 0xe2, 0x18, 0x2b, 0x23, 0x23, 0x2b };
+    uint32_t             fields[6] = { 0 };
     uint8_t seen = 0;
+
     if (!relay_schedule_enabled())
         return false;
 
@@ -180,21 +195,25 @@ bool relay_schedule_accept_time(const uint8_t *payload, uint16_t length,
         if (id >= sizeof(types) || (seen & (1u << id)) ||
             payload[2] != 0 || payload[3] != types[id])
             return false;
+
         uint16_t size = id == 1 ? 5u : 8u;
         if (length < size)
             return false;
+
         fields[id] = id == 1 ? payload[4] : read32(payload + 4);
-        seen |= (uint8_t)(1u << id);
-        payload += size;
-        length -= size;
+        seen      |= (uint8_t)(1u << id);
+        payload   += size;
+        length    -= size;
     }
     if (length || seen != 0x3f || !(fields[1] & 3u) ||
         fields[0] < 820540800u || fields[0] > UINT32_MAX - 172800u)
         return false;
-    int32_t zone = (int32_t)fields[2];
+
+    int32_t zone  = (int32_t)fields[2];
     int32_t shift = (int32_t)fields[5];
     if (zone < -50400 || zone > 50400 || shift < -7200 || shift > 7200)
         return false;
+
     if (fields[3] == UINT32_MAX && fields[4] == UINT32_MAX && !shift) {
         fields[3] = 0;
         fields[4] = 0;
@@ -210,14 +229,14 @@ bool relay_schedule_accept_time(const uint8_t *payload, uint16_t length,
         age >= next_event.offset_ms)
         return false;
 
-    clock_sample.utc = fields[0];
+    clock_sample.utc       = fields[0];
     clock_sample.synced_ms = now;
-    clock_sample.zone = zone;
+    clock_sample.zone      = zone;
     clock_sample.dst_start = fields[3];
-    clock_sample.dst_end = fields[4];
+    clock_sample.dst_end   = fields[4];
     clock_sample.dst_shift = shift;
-    clock_sample.valid = true;
-    schedule_changed = false;
+    clock_sample.valid     = true;
+    schedule_changed       = false;
     plan_next(now);
     return true;
 }
@@ -225,18 +244,20 @@ bool relay_schedule_accept_time(const uint8_t *payload, uint16_t length,
 void relay_schedule_tick(uint32_t now) {
     if (!clock_sample.valid)
         return;
+
     if (schedule_changed) {
         schedule_changed = false;
         plan_next(now);
     }
     uint32_t age = now - clock_sample.synced_ms;
     if (age >= HOLDOVER_MS) {
-        clock_sample.valid = false;
+        clock_sample.valid   = false;
         next_event.offset_ms = 0;
         return;
     }
     if (!next_event.offset_ms)
         return;
+
     if (age < next_event.offset_ms)
         return;
 

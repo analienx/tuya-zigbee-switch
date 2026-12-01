@@ -23,9 +23,6 @@ void telink_zigbee_hal_network_init(void);
 void telink_zigbee_hal_router_recovery_tick(void);
 void telink_zigbee_hal_router_note_inbound(void);
 bool telink_zigbee_hal_router_ota_in_progress(void);
-#ifdef BSEED_RELAY_SCHEDULE
-void telink_zigbee_hal_relay_schedule_tick(void);
-#endif
 
 #endif
 /* Re-arms SDK recovery ownership after a terminal, quiet operation. */
@@ -64,6 +61,11 @@ static inline void hal_zigbee_set_ota_poll_active(bool fast) {
 void telink_zigbee_hal_zcl_init(hal_zigbee_endpoint *endpoints,
                                 uint8_t endpoints_cnt);
 af_simple_descriptor_t *telink_zigbee_hal_zcl_get_descriptors(void);
+
+#ifdef BSEED_RELAY_SCHEDULE
+void telink_zigbee_hal_relay_schedule_tick(void);
+
+#endif
 
 void telink_gpio_hal_setup_wake_ups();
 
