@@ -85,7 +85,7 @@ awake. Initial delivery still depends on parent buffering and normal polling.
 Admitted motion and connected-state transitions share a separate 3 s optional window, at most once per 60 s, suppressed by low/stale battery. Essential time/target reads use the existing poll owner; it now compares remaining duration instead of original timer duration.
 Timed unicast can request a 250 ms poll during the first 5 s of a lighting
 intent, with a fresh sample at or above 2200 mV. Repeated motion within an
-active cycle cannot reopen that window. Polling stops on completion, link
+active cycle cannot reopen that window. The burst ends on completion, link
 loss, expiry or low/stale voltage. An outstanding response outside that
 window requests 1 s polling only until its own 3 s response deadline. The
 existing owner prioritizes OTA and Poll Control. New background Time
@@ -118,8 +118,9 @@ Two previous-brightness strategies are explicit, not interchangeable:
   completion. After completion, the original 3 s response deadline still
   applies. An APS ACK without a Default Response leaves OFF unresolved for
   later observation. A matching rejection is recorded and leaves OFF
-  recoverable. An OFF retry uses the original absence deadline for the
-  remaining fade.
+  recoverable. Each lamp's first OFF command starts its full fade. A retry
+  within that intent uses the remaining duration at 100 ms resolution.
+  Unresolved OFF recovery starts a new intent.
 - `previous_target_owned` (flag 4): standard On/Off for qualified individual
   targets, preserving the target's own level where supported. The lamp's
   stored transitions govern timing; these are not per-sensor fade settings.

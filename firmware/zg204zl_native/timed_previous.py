@@ -14,8 +14,13 @@ def apply(root, output):
     ht = rep(ht, '#define NC_PREVIOUS 4', '#define NC_PREVIOUS 4\n#define NC_PREVIOUS_TIMED 8')
     ht = rep(ht, 'TX_FAILED, TX_BLOCKED };', 'TX_FAILED, TX_BLOCKED, TX_READ_WAIT };')
     ht = rep(ht, 'uint8_t flags, aps, zcl, fly_on, tries, padding;',
-        'uint8_t flags, aps, zcl, fly_on, tries, padding;\n'
-        '    uint8_t read_step, read_value, remembered, prev_off;')
+        '''uint8_t flags, aps, zcl, fly_on;
+    uint8_t tries : 2, read_step : 2, prev_off : 2;
+    uint8_t padding, read_value, remembered;
+    uint16_t off_started_tenths;''')
+    ht = rep(ht, 'extern nc_state_t nc;',
+        '''typedef char nc_timed_destination_size[(sizeof(nc_dst_t) == 28) ? 1 : -1];
+extern nc_state_t nc;''')
     ht = rep(ht, 'void nc_rejection(', '''int nc_timed_off_pending(uint32_t now);
 void nc_previous_response(const nc_addr_t *addr, uint8_t seq,
                           uint16_t cluster, const uint8_t *payload, unsigned n);
@@ -65,7 +70,12 @@ static int flying(''')
             r->read_step = native == 3 ? PREV_LEVEL : PREV_NONE;
             r->read_value = PREV_UNKNOWN;
         }
-        if (!on && native == 3 && !unresolved_only) r->prev_off = 0;
+        if (!on && native == 3) {
+            /* An unresolved-only recovery preserves earlier delivery evidence,
+             * but it starts a new intent and uses that intent's deadline. */
+            r->off_started_tenths = 0;
+            if (!unresolved_only) r->prev_off = 0;
+        }
         if (native != 3 || (on && nc.reason != NC_RESUMED)) r->prev_off = 0;''')
     t = rep(t, 'unsigned nc_tx_inflight(void) {', '''/* Motion can supersede an OFF still being prepared after the original fade
  * grace. Bound that allowance to two 3 s reads plus their dispatch windows. */
@@ -337,6 +347,10 @@ void nc_confirm(''')
                  * Retries after uncertain delivery use the remaining deadline. */
                 if (nc.on || !r->prev_off) t = nc.on ? nc.fade_in : nc.fade_out;
             }''')
+    t = rep(t, 'remaining = (int32_t)(nc.fade_end - now);',
+        '''remaining = (int32_t)(nc.fade_end - now);
+            if (nc.want_native == 3 && !nc.on && r->prev_off)
+                remaining += (int32_t)r->off_started_tenths * 100;''')
     t = rep(t, 'else { r->aps = aps; r->state = TX_FLY; r->due = now + 30000u; in_flight++; }',
         '''else {
             r->aps = aps; r->state = TX_FLY; r->due = now + 30000u; in_flight++;
@@ -346,8 +360,13 @@ void nc_confirm(''')
                 nc.last_zcl = 0xff; nc.last_zcl_command = 0x84;
             }
             if (nc.want_native == 3 && !nc.on) {
-                if (!r->prev_off && nc.phase == NC_RELEASING)
-                    nc.grace = now + (uint32_t)nc.fade_out * 100u + 2000u;
+                if (!r->prev_off) {
+                    /* OFF intent expires after 30 minutes: fewer than 18000
+                     * tenths from this generation's start. */
+                    r->off_started_tenths = (now - nc.born) / 100u;
+                    if (nc.phase == NC_RELEASING)
+                        nc.grace = now + (uint32_t)nc.fade_out * 100u + 2000u;
+                }
                 r->prev_off = 1;
             }
         }''')

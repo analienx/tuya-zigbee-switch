@@ -410,6 +410,60 @@ class Adaptive(unittest.TestCase):
         self.assertEqual(self.fw.host_count(), 5)
         self.assertEqual(self.fw.host_lighting_poll(), 0)
 
+    def test_timed_off_retries_use_each_lamps_remaining_fade(self):
+        self.assertEqual(self.config(version=2, flags=12, fade_out=80), 0)
+        for i in range(2):
+            self.fw.host_bind(i, 123 + i, 1, 3, 0)
+        self.fw.nc_motion(); self.fw.nc_service()
+        self.complete(0, 76, 8)
+        self.complete(1, 100, 8)
+        self.complete(2, 1, 6)
+        self.complete(3, 1, 6)
+        self.fw.nc_absence(); self.fw.nc_service()
+
+        self.fw.host_advance(1800)
+        self.complete(4, 76, 8)
+        self.complete(6, 1, 6)
+        self.assertEqual(self.frame(7)[1][3:], bytes([0, 80, 0]))
+        self.ack(7, 0xa7)
+        self.fw.host_advance(800)
+        self.complete(5, 100, 8)
+        self.complete(8, 1, 6)
+        self.assertEqual(self.frame(9)[1][3:], bytes([0, 80, 0]))
+        self.ack(9, 0xa7)
+
+        self.fw.host_advance(2200); self.fw.nc_service()  # first OFF response deadline
+        self.fw.host_advance(800); self.fw.nc_service()  # second OFF response deadline
+        self.fw.host_advance(250); self.fw.nc_service()
+        self.complete(10, 57, 8)
+        self.complete(11, 84, 8)
+        self.complete(12, 1, 6)
+        self.complete(13, 1, 6)
+        self.assertEqual(self.frame(14)[1][3:], bytes([0, 40, 0]))
+        self.assertEqual(self.frame(15)[1][3:], bytes([0, 48, 0]))
+
+    def test_timed_unresolved_off_recovery_uses_new_intent_deadline(self):
+        self.assertEqual(self.config(version=2, flags=14, fade_out=80), 0)
+        self.fw.host_bind(0, 123, 1, 3, 0)
+        self.fw.nc_motion(); self.fw.nc_service()
+        self.complete(0, 76, 8)
+        self.complete(1, 1, 6)
+        self.fw.nc_absence(); self.fw.nc_service()
+        self.fw.host_advance(2000)
+        self.complete(2, 76, 8)
+        self.complete(3, 1, 6)
+        self.ack(4, application=False)
+
+        self.fw.host_advance(10001); self.fw.nc_service()
+        self.assertEqual(self.fw.nc_tx_off_unknown(), 1)
+        self.fw.host_dark(0)
+        self.fw.nc_motion()
+        self.fw.nc_absence(); self.fw.nc_service()
+        self.fw.host_advance(1000)
+        self.complete(5, 76, 8)
+        self.complete(6, 1, 6)
+        self.assertEqual(self.frame(7)[1][3:], bytes([0, 70, 0]))
+
     def test_timed_previous_retrigger_uses_only_pre_fade_snapshot(self):
         self.timed_setup()
         self.complete(0, 76, 8)
