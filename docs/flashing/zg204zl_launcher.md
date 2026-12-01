@@ -14,16 +14,17 @@ and native image hash. The kit includes the pinned launcher and native image.
 From the extracted kit in PowerShell, with Python 3.12 and `pyserial` installed:
 
 ```powershell
-py -3.12 .\flash_zg204zl.py COM3 --version v0157 --image .\ZG204ZL_v0157.bin
+py -3.12 .\flash_zg204zl.py COM3 --version v0157 --image .\ZG204ZL_v0157.bin --skip-backup
 ```
 
-Replace `COM3` with the adapter's port. This bench candidate requires a full
-512 KiB backup. The launcher checks the image hash before opening the port,
-writes only the first 128 KiB, and verifies the entire flash before prompting
-you to power-cycle. Keep the saved backup and receipt under
-`~/.telink-swire/zg204zl-runs/`. After verification, power-cycle and check for
-build `3001-0157` and fresh motion reports to confirm boot. Lamp behavior,
-latency, RF performance and battery life require separate measurement.
+Replace `COM3` with the adapter's port. The launcher checks the image hash,
+reads 104 bytes of board layout and identity, writes the first 128 KiB,
+and reads that range once to verify the image and erased tail. It leaves
+the CPU stopped. Omit `--skip-backup` for a 512 KiB backup and verification
+of all bytes outside the application range. The launcher saves the receipt
+under `~/.telink-swire/zg204zl-runs/`. After verification, power-cycle and
+check for build `3001-0157` and fresh motion reports to confirm boot. Lamp
+behavior, latency, RF performance and battery life require separate measurement.
 
 If the write was sent and the readback failed, keep the same board powered
 and recheck it with `py -3.12 .\flash_zg204zl.py COM3 --verify-only`.

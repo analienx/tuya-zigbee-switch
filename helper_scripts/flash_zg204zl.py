@@ -31,6 +31,7 @@ V0145_BYTES = 130628
 V0145_ARTIFACT = 'https://github.com/analienx/tuya-zigbee-switch/actions/runs/44706913369/artifacts/14615831032'
 VANT_BUILD = 'https://github.com/analienx/tuya-zigbee-switch/actions/runs/44788806210'
 NATIVE_VERSION = 'v0156'
+APP_ONLY_VERSIONS = (NATIVE_VERSION, 'v0157')
 NATIVE_FILE = 'ZG204ZL_v0156.bin'
 NATIVE_SHA = 'cec5b1a2fc081a24cd192b440fafb1a72c075379721703d92aadfdee3ed4e06e'
 IDENTITY_ADDRESS = 0x76000
@@ -411,8 +412,8 @@ def verify_only(port):
 
 def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False, auto_refresh=False):
     from serial.tools import list_ports
-    if skip_backup and version != NATIVE_VERSION:
-        raise RuntimeError(f'--skip-backup requires --version {NATIVE_VERSION}.')
+    if skip_backup and version not in APP_ONLY_VERSIONS:
+        raise RuntimeError('--skip-backup requires --version v0156 or v0157.')
     firmware = firmware_profiles()[version]
     print(f'ZG-204ZL | {firmware.filename} | {port}', flush=True)
     image = load_firmware(firmware, image_path)
@@ -561,7 +562,7 @@ def main():
     mode.add_argument('--write-saved', action='store_true',
                       help='resume the last complete backup stopped before writing; then verify once')
     mode.add_argument('--skip-backup', action='store_true',
-                      help='v0156 only: inspect 104 bytes of layout and identity, flash, then verify the application')
+                      help='v0156 or v0157: inspect 104 bytes of layout and identity, flash, then verify the application')
     mode.add_argument('--refresh-z2m', action='store_true',
                       help='after power-cycle, verify the last v0156 device and refresh its Zigbee2MQTT interview')
     parser.add_argument('--mqtt-config', type=Path, help='private broker YAML or site JSON. For v0156, refresh automatically after flashing.')
@@ -572,8 +573,8 @@ def main():
         parser.error('--verify-only uses the saved image. Omit --version and --image.')
     if args.write_saved and (args.version is not None or args.image is not None):
         parser.error('--write-saved uses the saved operation. Omit --verify-only, --version and --image.')
-    if args.skip_backup and args.version != NATIVE_VERSION:
-        parser.error(f'--skip-backup requires --version {NATIVE_VERSION}.')
+    if args.skip_backup and args.version not in APP_ONLY_VERSIONS:
+        parser.error('--skip-backup requires --version v0156 or v0157.')
     if args.refresh_z2m:
         if args.mqtt_config is None or args.version is not None or args.image is not None:
             parser.error('--refresh-z2m requires --mqtt-config and uses the saved v0156 flash receipt.')

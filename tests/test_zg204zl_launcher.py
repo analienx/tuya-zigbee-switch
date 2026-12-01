@@ -93,11 +93,6 @@ def test_candidate_image_selection_and_verify_only_use_the_recorded_pin(bench, v
     assert launcher.swire.read_json(summary)['phase'] == 'VERIFIED'
 
 
-def test_v0157_canary_requires_full_backup():
-    with pytest.raises(RuntimeError, match='--skip-backup requires --version v0156'):
-        launcher.run('COM3', 300, 'v0157', skip_backup=True)
-
-
 @pytest.mark.parametrize('bench,version', CUSTOM_VARIANTS, indirect=['bench'])
 @pytest.mark.parametrize('offset', [0, 0x20000, 0x40000])
 def test_candidate_refuses_unsupported_or_alternate_boot_layout(bench, version, monkeypatch, offset):
@@ -392,9 +387,12 @@ def application_only(bench, monkeypatch):
     return events
 
 
-@pytest.mark.parametrize('bench', ['v0156'], indirect=True)
-def test_skip_backup_reads_only_layout_then_verifies_app_once(application_only):
-    launcher.run('COM3', 20, 'v0156', launcher.IMAGE, skip_backup=True)
+APP_ONLY_VARIANTS = [(version, version) for version in ('v0156', 'v0157')]
+
+
+@pytest.mark.parametrize('bench,version', APP_ONLY_VARIANTS, indirect=['bench'])
+def test_skip_backup_reads_only_layout_then_verifies_app_once(application_only, version):
+    launcher.run('COM3', 20, version, launcher.IMAGE, skip_backup=True)
     assert application_only == [(0, 32), (0x20000, 32), (0x40000, 32), (0x76000, 8),
                                 'write', (0, 0x20000)]
     summary = next(launcher.RUNS.glob('*/summary.json'))
@@ -405,9 +403,9 @@ def test_skip_backup_reads_only_layout_then_verifies_app_once(application_only):
     assert not result['preservationVerified'] and not result['bootVerified']
 
 
-@pytest.mark.parametrize('bench', ['v0156'], indirect=True)
+@pytest.mark.parametrize('bench,version', APP_ONLY_VARIANTS, indirect=['bench'])
 @pytest.mark.parametrize('bad_address', [0, 0x20000, 0x40000, 0x76000])
-def test_skip_backup_rejects_unsafe_layout(application_only, monkeypatch, bad_address):
+def test_skip_backup_rejects_unsafe_layout(application_only, monkeypatch, bad_address, version):
     original = launcher.readback
 
     def readback(*args, address=0, size=launcher.FLASH_BYTES):
@@ -422,12 +420,12 @@ def test_skip_backup_rejects_unsafe_layout(application_only, monkeypatch, bad_ad
 
     monkeypatch.setattr(launcher, 'readback', readback)
     with pytest.raises(RuntimeError, match='Inspect before writing'):
-        launcher.run('COM3', 20, 'v0156', launcher.IMAGE, skip_backup=True)
+        launcher.run('COM3', 20, version, launcher.IMAGE, skip_backup=True)
     assert 'write' not in application_only
 
 
-@pytest.mark.parametrize('bench', ['v0156'], indirect=True)
-def test_skip_backup_resume_rejects_other_sensor_then_verifies_without_rewrite(application_only, monkeypatch):
+@pytest.mark.parametrize('bench,version', APP_ONLY_VARIANTS, indirect=['bench'])
+def test_skip_backup_resume_rejects_other_sensor_then_verifies_without_rewrite(application_only, monkeypatch, version):
     original = launcher.readback
 
     def readback(*args, address=0, size=launcher.FLASH_BYTES):
@@ -437,7 +435,7 @@ def test_skip_backup_resume_rejects_other_sensor_then_verifies_without_rewrite(a
 
     monkeypatch.setattr(launcher, 'readback', readback)
     with pytest.raises(RuntimeError, match='Resume with --verify-only'):
-        launcher.run('COM3', 20, 'v0156', launcher.IMAGE, skip_backup=True)
+        launcher.run('COM3', 20, version, launcher.IMAGE, skip_backup=True)
 
     def other_sensor(*args, address=0, size=launcher.FLASH_BYTES):
         assert (address, size) == (0x76000, 8)
