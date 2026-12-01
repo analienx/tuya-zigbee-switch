@@ -265,3 +265,124 @@ const property = "relay_schedule";
 '''
     result = subprocess.run(["node", "-e", script, str(converter)], cwd=ROOT, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_telink_time_request_backoff_and_refresh_on_edit(tmp_path):
+    source = (ROOT / "src/telink/hal/zigbee_zcl.c").read_text()
+    start = source.index("#define TIME_RESPONSE_MS")
+    end = source.index("#endif", start)
+    harness = tmp_path / "time-sync.c"
+    harness.write_text(r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+#include "zigbee/relay_schedule.h"
+#define HA_PROFILE_ID 0x104
+#define APS_SHORT_DSTADDR_WITHEP 2
+#define APS_TX_OPT_ACK_TX 1
+#define SECURITY_IN_NWKLAYER 1
+#define UNICAST_MSG(ind) ((ind)->unicast)
+#define TL_SETSTRUCTCONTENT(object, value) memset(&(object), (value), sizeof(object))
+#define ZCL_CMD_READ 0
+#define ZCL_CMD_READ_RSP 1
+#define ZCL_FRAME_CLIENT_SERVER_DIR 0
+#define FALSE 0
+#define TRUE 1
+#define ZCL_STA_SUCCESS 0
+#define ZCL_SEQ_NUM (++serial)
+
+typedef int status_t;
+typedef struct {uint16_t profileId; uint8_t dstAddrMode, dstEp, txOptions;} epInfo_t;
+typedef struct {
+    struct {
+        uint16_t cluster_id, src_short_addr, profile_id;
+        uint8_t dst_ep, src_ep, security_status;
+    } indInfo;
+    bool unicast;
+    uint8_t asduLen, asdu[4];
+} apsdeDataInd_t;
+static uint32_t now;
+static uint8_t serial;
+static unsigned sends, accepted, ticks;
+static bool enabled = true, joined = true, request;
+
+static uint32_t hal_millis(void) {return now;}
+static bool zb_isDeviceJoinedNwk(void) {return joined;}
+bool relay_schedule_enabled(void) {return enabled;}
+bool relay_schedule_take_sync_request(void) {
+    bool pending = request;
+    request = false;
+    return pending;
+}
+void relay_schedule_tick(uint32_t time) {assert(time == now); ticks++;}
+bool relay_schedule_accept_time(const uint8_t *payload, uint16_t length,
+                                 uint32_t time) {
+    assert(length == 1 && payload[0] == 42 && time == now);
+    accepted++;
+    return true;
+}
+static status_t zcl_sendCmd(uint8_t ep, epInfo_t *dst, uint16_t cluster,
+                             uint8_t cmd, bool specific, uint8_t direction,
+                             bool disable_default, uint16_t manufacturer,
+                             uint8_t seq, uint16_t size, uint8_t *attrs) {
+    assert(ep == 2 && dst->dstEp == 1 && dst->txOptions == APS_TX_OPT_ACK_TX);
+    assert(cluster == RELAY_SCHEDULE_TIME_CLUSTER && cmd == 0 && !specific);
+    assert(!direction && disable_default && !manufacturer && seq == serial);
+    assert(size == 12 && attrs[10] == 5);
+    sends++;
+    return ZCL_STA_SUCCESS;
+}
+''' + source[start:end] + r'''
+static void tick(uint32_t time) {
+    now = time;
+    telink_zigbee_hal_relay_schedule_tick();
+}
+
+int main(void) {
+    tick(1);
+    assert(sends == 1);
+    tick(3001);
+    tick(33000);
+    assert(sends == 1);
+    tick(33001);
+    assert(sends == 2); // First retry after 30 seconds.
+
+    request = true; // Schedule edit while a Read is in flight.
+    tick(33002);
+    assert(sends == 2);
+    tick(36001);
+    tick(36002);
+    assert(sends == 3); // Timeout releases the edit-triggered request.
+    apsdeDataInd_t reply = {.indInfo = {0x000a, 0, HA_PROFILE_ID, 2, 1, 1},
+                            .unicast = true, .asduLen = 4,
+                            .asdu = {0x98, serial, 1, 42}};
+    assert(schedule_time_rx(&reply) && accepted == 0);
+    reply.asdu[0] = 0x18;
+    reply.asdu[1]--;
+    assert(schedule_time_rx(&reply) && accepted == 0);
+    reply.asdu[1] = serial;
+    assert(schedule_time_rx(&reply) && accepted == 1);
+
+    tick(36003);
+    assert(sends == 3);
+    request = true;
+    tick(36004);
+    assert(sends == 4); // Schedule edit interrupts a long refresh interval.
+    joined = false;
+    tick(37000);
+    assert(ticks > 0 && sends == 4);
+    enabled = false;
+    tick(38000);
+    assert(sends == 4);
+    return 0;
+}
+''')
+    binary = tmp_path / "time-sync"
+    result = subprocess.run(
+        ["cc", "-std=c99", "-Wall", "-Wextra", "-Werror", "-DHAL_STUB",
+         "-I", ROOT / "src", harness, "-o", binary],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    subprocess.run([binary], check=True, timeout=10)

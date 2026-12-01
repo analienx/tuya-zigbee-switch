@@ -30,12 +30,12 @@ static struct {
     uint32_t offset_ms;
     uint32_t wall_minute;
     uint8_t  action;
-    bool planned;
+    bool     planned;
 } next_event;
 static uint32_t last_handled_wall_minute;
 static bool     schedule_changed;
 static bool     sync_requested;
-uint32_t relay_schedule_holdover;
+uint32_t        relay_schedule_holdover;
 
 static uint16_t read16(const uint8_t *data) {
     return (uint16_t)data[0] | ((uint16_t)data[1] << 8);
@@ -136,7 +136,7 @@ static void plan_next(uint32_t now, bool include_boundary) {
                 continue;
             uint32_t offset_ms = delta * 1000u;
             if (!next_event.planned || offset_ms < next_event.offset_ms) {
-                next_event.planned = true;
+                next_event.planned     = true;
                 next_event.offset_ms   = offset_ms;
                 next_event.wall_minute = wall_minute;
                 next_event.action      = entry[3];
@@ -175,12 +175,12 @@ void relay_schedule_attribute_written(void) {
             memcmp(verified, relay_schedule_attribute, sizeof(verified)) == 0) {
             memcpy(active, verified, sizeof(active));
             next_event.planned = false;
-            schedule_changed = true;
-            sync_requested = active[2] != 0;
+            schedule_changed   = true;
+            sync_requested     = active[2] != 0;
             if (!active[2]) {
-                clock_sample.valid = false;
+                clock_sample.valid       = false;
                 last_handled_wall_minute = 0;
-                relay_schedule_holdover = 64801u;
+                relay_schedule_holdover  = 64801u;
             }
         }
     }
@@ -193,6 +193,7 @@ bool relay_schedule_enabled(void) {
 
 bool relay_schedule_take_sync_request(void) {
     bool requested = sync_requested;
+
     sync_requested = false;
     return requested;
 }
@@ -208,7 +209,7 @@ bool relay_schedule_accept_time(const uint8_t *payload, uint16_t length,
                                 uint32_t now) {
     static const uint8_t types[]   = { 0xe2, 0x18, 0x2b, 0x23, 0x23, 0x2b };
     uint32_t             fields[6] = { 0 };
-    uint8_t seen = 0;
+    uint8_t seen    = 0;
     uint8_t present = 0;
 
     if (!relay_schedule_enabled())
@@ -225,13 +226,14 @@ bool relay_schedule_accept_time(const uint8_t *payload, uint16_t length,
             size = id == 1 ? 5u : 8u;
             if (length < size || payload[3] != types[id])
                 return false;
+
             fields[id] = id == 1 ? payload[4] : read32(payload + 4);
-            present |= (uint8_t)(1u << id);
+            present   |= (uint8_t)(1u << id);
         } else if (id < 3 || payload[2] != 0x86) {
             return false;
         }
         payload += size;
-        length -= size;
+        length  -= size;
     }
     if (length || (present != 7 && present != 0x3f) || !(fields[1] & 3u) ||
         fields[0] < 820540800u || fields[0] > UINT32_MAX - 345600u)
@@ -265,14 +267,14 @@ bool relay_schedule_accept_time(const uint8_t *payload, uint16_t length,
         last_handled_wall_minute = 0;
 
     relay_schedule_holdover = HOLDOVER_MS / 1000u;
-    clock_sample.utc       = fields[0];
-    clock_sample.synced_ms = now;
-    clock_sample.zone      = zone;
-    clock_sample.dst_start = fields[3];
-    clock_sample.dst_end   = fields[4];
-    clock_sample.dst_shift = shift;
-    clock_sample.valid     = true;
-    schedule_changed       = false;
+    clock_sample.utc        = fields[0];
+    clock_sample.synced_ms  = now;
+    clock_sample.zone       = zone;
+    clock_sample.dst_start  = fields[3];
+    clock_sample.dst_end    = fields[4];
+    clock_sample.dst_shift  = shift;
+    clock_sample.valid      = true;
+    schedule_changed        = false;
     plan_next(now, false);
     return true;
 }
@@ -287,10 +289,10 @@ void relay_schedule_tick(uint32_t now) {
     }
     uint32_t age = now - clock_sample.synced_ms;
     if (age >= HOLDOVER_MS) {
-        clock_sample.valid = false;
-        next_event.planned = false;
+        clock_sample.valid       = false;
+        next_event.planned       = false;
         last_handled_wall_minute = 0;
-        relay_schedule_holdover = 0;
+        relay_schedule_holdover  = 0;
         return;
     }
     relay_schedule_holdover = (HOLDOVER_MS - age + 999u) / 1000u;

@@ -10,9 +10,9 @@
 
 /* One relay schedule on the supported TS011F boards. The first byte is the
 * ZCL short octet string length, followed by version, count and entries. */
-extern uint8_t relay_schedule_attribute[RELAY_SCHEDULE_CAPACITY];
+extern uint8_t  relay_schedule_attribute[RELAY_SCHEDULE_CAPACITY];
 extern uint32_t relay_schedule_holdover;
-#define RELAY_SCHEDULE_HOLDOVER_ATTR 0xff06
+#define RELAY_SCHEDULE_HOLDOVER_ATTR    0xff06
 
 void relay_schedule_init(zigbee_relay_cluster *cluster);
 void relay_schedule_attribute_written(void);

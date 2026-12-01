@@ -23,9 +23,9 @@
 #include "telink_zigbee_hal.h"
 #ifdef BSEED_RELAY_SCHEDULE
 #include "zigbee/relay_schedule.h"
-#define SCHEDULE_BLOCKS_CHECKPOINT(now) relay_schedule_preserve_clock(now)
+#define SCHEDULE_BLOCKS_CHECKPOINT(now)    relay_schedule_preserve_clock(now)
 #else
-#define SCHEDULE_BLOCKS_CHECKPOINT(now) false
+#define SCHEDULE_BLOCKS_CHECKPOINT(now)    false
 #endif
 
 #include "version_cfg.h"
