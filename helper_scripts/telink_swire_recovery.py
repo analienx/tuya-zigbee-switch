@@ -1534,6 +1534,8 @@ class SwireDiagnostic:
             try:
                 result = self.read_register(0xB2)
             except RecoveryError as error:
+                if error.details.get('stage') == 'uart_echo':
+                    raise  # An absent adapter echo is not a silent target at this divider.
                 if error.code in ('SWIRE_RESPONSE_TIMEOUT', 'SWIRE_FRAMING'):
                     if self.debug:
                         counts = error.details
@@ -2172,7 +2174,7 @@ def verify_cpu_halted(port, reader, out=None, *, capture_ms=3000, deadline=None)
         with open_port(port, timeout=0.02, baud=921600) as control:
             control.write_timeout = 2
             sink = _Lines(report)
-            if capture_ms > 3000:
+            if deadline is not None or capture_ms > 3000:
                 report(f'  CAPTURE ACTIVE for {capture_ms / 1000:g} s: switch target 3.3 V OFF then ON NOW. '
                        'Keep the USB adapter connected and the SWire contacts fixed.')
             with contextlib.redirect_stdout(sink):
@@ -2228,7 +2230,7 @@ def await_cpu_halted(port, reader, *, retry_seconds=0, halt_check=verify_cpu_hal
             attempts.append({'haltVerified': True})
             report(f'CPU pause confirmed (0x602 = 0x05 twice, divider {record["divider"]}) after '
                    f'{len(attempts)} attempt(s).')
-            return dict(record, attempts=len(attempts))
+            return dict(record, attempts=len(attempts), attemptHistory=attempts[-20:])
         except RecoveryError as error:
             if error.code not in HALT_RETRY_CODES:
                 raise
@@ -2237,7 +2239,9 @@ def await_cpu_halted(port, reader, *, retry_seconds=0, halt_check=verify_cpu_hal
                 raise RecoveryError(f'{error} ({len(attempts)} attempt(s) in the retry window)',
                                     code=error.code, retry_safe=True,
                                     details={'attempts': attempts[-20:]}) from error
-            report(f'Attempt {len(attempts)}: {error}. '
+            hint = ('Check USB-UART echo/junction first; ' if error.details.get('stage') == 'uart_echo'
+                    or error.code == 'UART_ECHO_MISMATCH' else '')
+            report(f'Attempt {len(attempts)}: {error}. {hint}'
                    f'Next capture in {HALT_RETRY_PAUSE} s ({deadline - clock():.0f} s left). '
                    'Wait for CAPTURE ACTIVE before cycling target power.')
             sleep(HALT_RETRY_PAUSE)
