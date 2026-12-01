@@ -2128,7 +2128,9 @@ def test_extended_capture_prompt_is_inside_open_port_before_activation(monkeypat
             events.append('activation')
     monkeypatch.setattr(tool, 'open_port', open_mock)
     monkeypatch.setattr(tool, 'load_pinned_reader', lambda _: Pinned)
-    monkeypatch.setattr(tool, 'SwireDiagnostic', quick_probe)
+    diagnostic = tool.SwireDiagnostic
+    monkeypatch.setattr(tool, 'SwireDiagnostic', lambda port, baud: diagnostic(
+        port, baud, sleep=lambda _: None, response_timeout=0.01))
     result = tool.verify_cpu_halted('COM5', Path('reader.py'), events.append, capture_ms=12000)
     assert result['haltVerified'] and result['cpuControls'] == [5, 5]
     assert events[0] == 'port-open'
