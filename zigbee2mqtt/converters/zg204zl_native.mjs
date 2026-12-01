@@ -32,6 +32,9 @@ const modes = ['fixed', 'previous_target_owned', 'previous_timed_unicast'];
 const profiles = ['legacy', 'battery_saver', 'balanced', 'responsive'];
 const adaptive = (device) => device?.softwareBuildID === '3001-0157';
 const candidateOptions = {...options, timeout: 8000};
+// Let converter readback govern retries instead of herdsman queueing or recovery.
+const singleCommandAttempt = {sendPolicy: 'immediate', disableRecovery: true};
+const candidateCommandOptions = {...candidateOptions, ...singleCommandAttempt};
 const pendingWrites = new WeakMap();
 
 function bytes(value) {
@@ -207,7 +210,7 @@ function writeConfig(entity, device, patch) {
         for (let attempt = 0; attempt < (isCandidate ? 2 : 1); attempt++) {
             let commandError;
             try {
-                await entity.command('nativeControl', 'setConfig', candidate, opts);
+                await entity.command('nativeControl', 'setConfig', candidate, isCandidate ? candidateCommandOptions : options);
             } catch (error) {
                 if (!isCandidate) throw error;
                 commandError = error;
@@ -223,7 +226,7 @@ function writeConfig(entity, device, patch) {
             // read proves unchanged configuration AND unchanged transaction
             // counter. Never overwrite unexpected state or retry a device
             // rejection, low voltage or uncertain persistence.
-            if (isCandidate && attempt === 0 && commandError &&
+            if (isCandidate && attempt === 0 && commandError && !(commandError instanceof Zcl.StatusError) &&
                 bytes(result.configuration).equals(bytes(old.configuration)) &&
                 details.transaction === configStatus(old.configStatus).transaction)
                 continue;
@@ -264,8 +267,12 @@ const remote = {
         const opts = isCandidate ? {disableDefaultResponse: false, timeout: 8000} : {disableDefaultResponse: false};
         const task = async () => {
             let commandError;
-            try { await entity.command('genOnOff', value.toLowerCase(), {}, opts); }
-            catch (error) { if (!isCandidate) throw error; commandError = error; }
+            try {
+                await entity.command('genOnOff', value.toLowerCase(), {}, isCandidate ? {...opts, ...singleCommandAttempt} : opts);
+            } catch (error) {
+                if (!isCandidate) throw error;
+                commandError = error;
+            }
             const result = await entity.read('genOnOff', ['onOff'], opts);
             if (![0, 1, false, true].includes(result.onOff) || !!result.onOff !== (value === 'ON'))
                 throw new Error('Remote-control enable readback differs', {cause: commandError});

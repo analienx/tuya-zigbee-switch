@@ -7,7 +7,7 @@ import definition from '../../../zigbee2mqtt/converters/zg204zl_native.mjs';
 const vectors = JSON.parse(fs.readFileSync(new URL('../vectors.json', import.meta.url)));
 const setter = definition.toZigbee.find(c => c.key.includes('native_lighting'));
 const base = Buffer.from(vectors.configurations[0].hex, 'hex');
-let current, registered, frames, rejectReadback, candidateStatus, loseCommandResponse;
+let current, registered, frames, rejectReadback, candidateStatus, loseCommandResponse, rejectCommand;
 let dropCommands = 0, failReads = 0;
 const device = {addCustomCluster: (name, cluster) => { registered = cluster; }};
 const entity = {
@@ -20,9 +20,12 @@ const entity = {
     command: async (name, command, payload, options) => {
         assert.equal(name, 'nativeControl'); assert.equal(command, 'setConfig');
         assert.equal(options.manufacturerCode, 0x1141); assert.equal(options.disableDefaultResponse, false);
+        assert.equal(options.sendPolicy, payload.version === 2 ? 'immediate' : undefined);
+        assert.equal(options.disableRecovery, payload.version === 2 ? true : undefined);
         const frame = Zcl.Frame.create(1, 0, false, options.manufacturerCode, 0, command,
             registered, payload, {}).toBuffer();
         frames.push(frame);
+        if (rejectCommand) throw new Zcl.StatusError(Zcl.Status.INVALID_FIELD);
         if (dropCommands > 0) { dropCommands--; throw new Error('simulated missing command'); }
         current = frame.subarray(5);
         if (loseCommandResponse) throw new Error('simulated lost response');
@@ -119,7 +122,34 @@ const retried = await setter.convertSet(entity, 'responsiveness_mode', 'balanced
 assert.equal(retried.state.responsiveness_mode, 'balanced');
 assert.equal(frames.length, before + 2);
 assert.deepEqual(frames[before].subarray(5), frames[before+1].subarray(5));
+rejectCommand = true;
+await assert.rejects(setter.convertSet(entity, 'responsiveness_mode', 'responsive', {device:candidateDevice}), /readback differs/);
+assert.equal(frames.length, before + 3, 'a ZCL rejection must not be replayed, even with an unchanged counter');
 await assert.rejects(setter.convertSet(entity,'brightness_mode','fixed',{device}), /does not support/);
+const remote = definition.toZigbee.find(c => c.key.includes('remote_on_off'));
+const remoteCalls = [];
+let onOff = 1;
+const remoteEntity = {
+    command: async (cluster, command, payload, options) => {
+        assert.equal(cluster, 'genOnOff');
+        assert.deepEqual(payload, {});
+        assert.deepEqual(options, {disableDefaultResponse: false, timeout: 8000, sendPolicy: 'immediate', disableRecovery: true});
+        remoteCalls.push(command);
+        if (command === 'off') onOff = 0;
+        throw new Error('simulated missing Default Response');
+    },
+    read: async (cluster, attributes, options) => {
+        assert.equal(cluster, 'genOnOff');
+        assert.deepEqual(attributes, ['onOff']);
+        assert.deepEqual(options, {disableDefaultResponse: false, timeout: 8000});
+        remoteCalls.push('read');
+        return {onOff};
+    },
+};
+assert.deepEqual(await remote.convertSet(remoteEntity, 'remote_on_off', 'OFF', {device:candidateDevice}),
+    {state: {remote_on_off: 'OFF'}});
+await assert.rejects(remote.convertSet(remoteEntity, 'remote_on_off', 'ON', {device:candidateDevice}), /readback differs/);
+assert.deepEqual(remoteCalls, ['off', 'read', 'on', 'read']);
 const onoffReport = definition.fromZigbee.find(c => c.cluster === 'genOnOff');
 assert.deepEqual(onoffReport.convert(null,{data:{onOff:192}}), {});
 const converterName = 'zg204zl_native.mjs';

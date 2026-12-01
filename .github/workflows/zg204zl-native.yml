@@ -160,7 +160,7 @@ jobs:
           python control/firmware/zg204zl_native/specialize_ota.py --source upstream > evidence/ota-client.json
           python control/firmware/zg204zl_native/startup_diagnostic.py --source upstream --profile v0156-safe-switches > evidence/diagnostic-overlay.json
           python control/firmware/zg204zl_native/adaptive_overlay.py --source upstream > evidence/adaptive-overlay.json
-          grep -R -n -E 'NV_ITEM_NOT_FOUND|NV_NOT_FOUND|NV_ITEM_NOT_EXIST|NV_ITEM_NOT_EXISTED|NV_ITEM_NOT' upstream/SDK_z/proj | head -40 || true
+          python control/firmware/zg204zl_native/adaptive_crc.py --source upstream > evidence/adaptive-crc.json
       - name: Compile v0157 development candidate (not deployable)
         run: |
           make -C upstream -f makefile \

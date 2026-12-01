@@ -83,7 +83,14 @@ start within 60 s of the first start. The existing timer arbitrates other
 fast-poll requests; this budget does not assert that the radio is currently
 awake. Initial delivery still depends on parent buffering and normal polling.
 Admitted motion and connected-state transitions share a separate 3 s optional window, at most once per 60 s, suppressed by low/stale battery. Essential time/target reads use the existing poll owner; it now compares remaining duration instead of original timer duration.
-Timed unicast requests a 250 ms poll for at most 5 s from the lighting intent, with a fresh sample at or above 2200 mV. Stop on completion, link loss, expiry or low/stale voltage. An outstanding response outside that window requests 1 s polling only until its own 3 s response deadline. These rates are requests to the existing owner: OTA and PollControl have priority. No new fast-poll timer is allocated for each lamp. New background Time requests defer while the lighting burst/response request is active; a Time exchange already owned by the stack is never interrupted.
+Timed unicast can request a 250 ms poll during the first 5 s of a lighting
+intent, with a fresh sample at or above 2200 mV. Repeated motion within an
+active cycle cannot reopen that window. Polling stops on completion, link
+loss, expiry or low/stale voltage. An outstanding response outside that
+window requests 1 s polling only until its own 3 s response deadline. The
+existing owner prioritizes OTA and Poll Control. New background Time
+requests defer while lighting requests faster polling. A Time exchange
+already owned by the stack runs to completion.
 No extra battery ADC conversion is forced in the request handler.
 A stale sample (>120 s) or voltage below 2200 mV rejects new writes.
 
@@ -99,18 +106,20 @@ Two previous-brightness strategies are explicit, not interchangeable:
   actual level then power and send Level with On/Off to zero using the fade.
   A qualified lamp must preserve and expose its previous nonzero CurrentLevel
   while off after that command. Unknown/zero/invalid levels cause deferral,
-  never a fabricated default. An interrupted, still-current native fade may
-  use its own pre-fade snapshot, not an intermediate ramp level. Requests use
+  never a fabricated default. Motion during the first 8 s of a pending timed
+  OFF can resume the cycle before the lamp starts fading. An interrupted,
+  still-current native fade can resume from its pre-fade snapshot. Requests use
   bounded response deadlines, peer/endpoint/TSN/cluster/security matching,
-  APS-completion ownership and cycle generation checks. Read/command failure
-  retries after 250 ms and 1 s, always re-observing both attributes; no stale
-  level reuse. Request an application Default Response for the timed command;
-  a correlated application reply proves delivery even if APS ACK was lost,
-  but the slot remains owned until actual SDK completion. After positive APS
-  completion, collect the application response until the original 3 s deadline
-  without monopolizing a radio slot. Missing Default Response is ACK-only,
-  not confirmed target execution and not a reason to blindly retransmit.
-  A correlated rejection is recorded and unresolved OFF remains recoverable.
+  APS-completion ownership and cycle generation checks. Established delivery
+  failures retry after 250 ms and 1 s, with fresh observations of both
+  attributes. The timed command requests a ZCL Default Response. A matching
+  application reply can prove delivery whether it arrives before or after a
+  failed APS confirmation. The radio slot remains owned until actual SDK
+  completion. After completion, the original 3 s response deadline still
+  applies. An APS ACK without a Default Response leaves OFF unresolved for
+  later observation. A matching rejection is recorded and leaves OFF
+  recoverable. An OFF retry uses the original absence deadline for the
+  remaining fade.
 - `previous_target_owned` (flag 4): standard On/Off for qualified individual
   targets, preserving the target's own level where supported. The lamp's
   stored transitions govern timing; these are not per-sensor fade settings.
@@ -135,7 +144,12 @@ Read native_config_status on candidate build 3001-0157 only. It reports a
 separate v1, 14-byte diagnostic: stage, status, transaction counter, sampled
 mV, uncertainty, poll request flags (bit 0 config budget, bit 1 lighting 250 ms burst, bit 2 lighting 1 s response fallback), normal polling interval,
 profile, sample age (65535 = unknown), selected brightness mode and last SDK NV
-status. Existing native diagnostics remain compatible. The converter limits queued requests, retries reads once and checks readback. A second idempotent command is allowed only after a fresh verified read finds the same original record and unchanged transaction counter following a command error; never retry uncertain persistence or an unexpected revision.
+status. Existing native diagnostics remain compatible. The converter limits
+queued requests, retries reads once and checks readback. Candidate writes
+disable herdsman deferred sending and adapter recovery. After a delivery
+error, the converter can repeat a configuration command once if fresh
+readback confirms the original record and transaction counter. An explicit
+ZCL rejection, uncertain persistence or unexpected revision prevents retry.
 
 ## Multi-PIR design
 
@@ -154,6 +168,9 @@ independent OFF senders to the same target and claim occupancy aggregation.
 - TC32 image maximum 130,816 bytes (256 bytes of reserve within 131,072).
   New-state RAM budget 512 bytes, including safety allowance. No relaxing
   either gate and no removing OTA or mandatory transport/security.
+- v0157 uses a 16-entry table for the existing Telink CRC32. Hosted tests
+  compare its output with the pinned SDK for NV records and incremental
+  OTA image checks. Measure OTA and NV timing on the sensor.
 - Hardware checks: startup, real polling and awake latency, repeated
   configuration readback, migration/rollback, binding and target fades,
   missed OFF/rejoin recovery, battery current and lifetime, RF and OTA.

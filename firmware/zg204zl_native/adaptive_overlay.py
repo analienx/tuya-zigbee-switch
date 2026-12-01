@@ -56,7 +56,8 @@ def native_sources(root):
     uint32_t config_window, battery_sample_at, optional_window;
     uint8_t config_window_seen, cfg_uncertain, battery_seen, cfg_slot;
     uint8_t config_diag[15];""")
-    ht = replace_once(ht, "#define NC_LUX 2", "#define NC_LUX 2\n#define NC_PREVIOUS 4")
+    ht = replace_once(ht, "#define NC_LUX 2",
+        "#define NC_LUX 2\n#define NC_PREVIOUS 4\n#define NC_LIGHTING_BURST_SPENT 0x20")
     ht = replace_once(ht, "void nc_cfg_export(void);",
         """void nc_cfg_export(void);
 int nc_cfg_reconcile(void);
@@ -105,6 +106,7 @@ enum { CFG_NONE, CFG_PARSE, CFG_LUX, CFG_VOLTAGE, CFG_WRITE,
         """static int cfg_load(nc_cfg_t *out) {
     uint8_t raw[12];
     int result = nc_port_nv_read(raw);
+    if (result < 0) return result;
     if (result) nc.cfg_slot = 1;
     else {
         /* Do not silently downgrade a previously known candidate record. */
@@ -356,6 +358,11 @@ void nc_port_profile_apply(void) {
         "(nc.want_native && (r->caps & NC_LEVEL))",
         "(nc.want_native == 1 && (r->caps & NC_LEVEL))")
     transport = replace_once(transport, "nc.want_native = !!native;", "nc.want_native = native;")
+    transport = replace_once(transport, "    nc.generation++;",
+        "    nc.generation++;\n    nc.config_window_seen &= ~NC_LIGHTING_BURST_SPENT;")
+    transport = replace_once(transport, "        nc.born = nc_port_now(); nc.fade_end = nc.born + (uint32_t)nc.fade_in * 100u;",
+        "        nc.config_window_seen |= NC_LIGHTING_BURST_SPENT;\n"
+        "        nc.born = nc_port_now(); nc.fade_end = nc.born + (uint32_t)nc.fade_in * 100u;")
     transport = replace_once(transport, "if (native && r->addr.group", "if (native == 1 && r->addr.group")
     transport = replace_once(transport, "level = nc.want_native &&", "level = nc.want_native == 1 &&")
     transport = replace_once(transport,
@@ -404,6 +411,45 @@ void nc_port_profile_apply(void) {
     return timed_previous.apply(root, output)
 
 
+def poll_owner(text):
+    # A new request must compare the remaining window, including across RTC wrap.
+    text = replace_once(text, '#include "tl_common.h"', '#include "tl_common.h"\n#include "nc.h"')
+    text = replace_once(text, "static ev_timer_event_t *timerFastPollEvt;",
+        "static ev_timer_event_t *timerFastPollEvt;\nstatic u32 fastPollUntil;\nextern u32 rtcMs;")
+    text = replace_once(text, "if(timerFastPollEvt->timeout >= ms)",
+        "if((s32)(fastPollUntil - rtcMs) >= (s32)ms)")
+    text = replace_once(text, "timerFastPollEvt = TL_ZB_TIMER_SCHEDULE(app_fastPollTimerCb, NULL, ms);",
+        "timerFastPollEvt = TL_ZB_TIMER_SCHEDULE(app_fastPollTimerCb, NULL, ms);\n\tfastPollUntil = timerFastPollEvt ? rtcMs + ms : 0;")
+    return replace_once(text, "\tif(timerFastPollEvt)\n\t\trate = 1000;",
+        "\tif(nc.config_window_seen & 8)\n\t\trate = 250;\n\telse if((nc.config_window_seen & 16) || timerFastPollEvt)\n\t\trate = 1000;")
+
+
+def poll_callbacks(text):
+    text = replace_once(text,
+        "g_zcl_pollCtrlAttrs.longPollInterval = measureInterval << 2;",
+        "g_zcl_pollCtrlAttrs.longPollInterval = nc_normal_poll(measureInterval << 2);")
+    text = replace_once(text,
+        "return test_set_measure_longpoll_interval(pCmd->newLongPollInterval >> 2);",
+        """/* Native selected profiles do not alter acquisition cadence. */
+    if (nc.cfg.reserved)
+        return pCmd->newLongPollInterval == g_zcl_pollCtrlAttrs.longPollInterval ?
+            ZCL_STA_SUCCESS : ZCL_STA_INVALID_VALUE;
+    return test_set_measure_longpoll_interval(pCmd->newLongPollInterval >> 2);""")
+    # The SDK invokes this hook even when a write to read-only LongPollInterval fails.
+    text = replace_once(text,
+        """ else if(attr[i].attrID == ZCL_ATTRID_LONG_POLL_INTERVAL) {
+\t\t\t\ttest_set_measure_longpoll_interval(g_zcl_pollCtrlAttrs.longPollInterval >> 2);
+#if ZCL_THERMOSTAT_UI_CFG
+\t\t\t\tzcl_thermostatConfig_save(0);
+#elif defined(ZCL_ILLUMINANCE_LEVEL_SENSING)
+\t\t\t\tzcl_illuminanceConfig_save(0);
+#endif
+\t\t\t}""", "")
+    return replace_once(text,
+        "zb_setPollRate(pPollCtrlAttr->shortPollInterval * POLL_RATE_QUARTERSECONDS);",
+        "app_pollRateApply();")
+
+
 def sources(root):
     version = root / "src/version_cfg.h"
     ep = root / "src/app_EpCfg.c"
@@ -416,28 +462,6 @@ def sources(root):
     batt = replace_once(battery.read_text(), '#include "battery.h"', '#include "battery.h"\n#include "nc.h"')
     batt = replace_once(batt, "measured_battery.mv = get_adc_mv(0);",
                          "measured_battery.mv = get_adc_mv(0);\n\tnc_battery_sample();")
-    callback = replace_once(cb.read_text(),
-        "g_zcl_pollCtrlAttrs.longPollInterval = measureInterval << 2;",
-        "g_zcl_pollCtrlAttrs.longPollInterval = nc_normal_poll(measureInterval << 2);")
-    callback = replace_once(callback,
-        "return test_set_measure_longpoll_interval(pCmd->newLongPollInterval >> 2);",
-        """/* Native selected profiles do not alter acquisition cadence. */
-    if (nc.cfg.reserved)
-        return pCmd->newLongPollInterval == g_zcl_pollCtrlAttrs.longPollInterval ?
-            ZCL_STA_SUCCESS : ZCL_STA_INVALID_VALUE;
-    return test_set_measure_longpoll_interval(pCmd->newLongPollInterval >> 2);""")
-    # Keep one upstream poll owner, but compare remaining time, not the
-    # timer's original duration. A later essential 3 s read must not inherit
-    # a nearly expired 3 s window. Configuration/optional budgets stay separate.
-    zbt = replace_once(zcb.read_text(), '#include "tl_common.h"', '#include "tl_common.h"\n#include "nc.h"')
-    zbt = replace_once(zbt, "static ev_timer_event_t *timerFastPollEvt;",
-        "static ev_timer_event_t *timerFastPollEvt;\nstatic u32 fastPollUntil;\nextern u32 rtcMs;")
-    zbt = replace_once(zbt, "if(timerFastPollEvt->timeout >= ms)",
-        "if((s32)(fastPollUntil - rtcMs) >= (s32)ms)")
-    zbt = replace_once(zbt, "timerFastPollEvt = TL_ZB_TIMER_SCHEDULE(app_fastPollTimerCb, NULL, ms);",
-        "timerFastPollEvt = TL_ZB_TIMER_SCHEDULE(app_fastPollTimerCb, NULL, ms);\n\tfastPollUntil = timerFastPollEvt ? rtcMs + ms : 0;")
-    zbt = replace_once(zbt, "\tif(timerFastPollEvt)\n\t\trate = 1000;",
-        "\tif(nc.config_window_seen & 8)\n\t\trate = 250;\n\telse if((nc.config_window_seen & 16) || timerFastPollEvt)\n\t\trate = 1000;")
     # Run only AFTER the pinned v0156 safe-switches overlay.
     return {
         version: replace_once(version.read_text(),
@@ -448,9 +472,9 @@ def sources(root):
                          "{NC_CLUSTER, NC_MANUFACTURER, 3, nc_attrs"),
         app_cfg: replace_once(app_cfg.read_text(), "NV_ITEM_APP_NATIVE_CFG\n",
                               "NV_ITEM_APP_NATIVE_CFG,\n\tNV_ITEM_APP_NATIVE_CFG_V2\n"),
-        cb: callback,
+        cb: poll_callbacks(cb.read_text()),
         battery: batt,
-        zcb: zbt,
+        zcb: poll_owner(zcb.read_text()),
         **native_sources(root / "src"),
     }
 

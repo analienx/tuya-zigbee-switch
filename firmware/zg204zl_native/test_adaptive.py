@@ -43,8 +43,8 @@ class Adaptive(unittest.TestCase):
     def setUp(self):
         self.fw.host_reset()
 
-    def config(self, level=127, flags=0, version=1, profile=0):
-        raw = struct.pack('<4B4H', version, flags, level, profile, 1020, 300, 25, 28)
+    def config(self, level=127, flags=0, version=1, profile=0, fade_out=28):
+        raw = struct.pack('<4B4H', version, flags, level, profile, 1020, 300, 25, fade_out)
         return self.fw.nc_configure(raw, len(raw))
 
     def test_stages_and_duplicate(self):
@@ -134,6 +134,20 @@ class Adaptive(unittest.TestCase):
         self.fw.host_bind(0, 123, 1, 3, 0)
         self.fw.nc_motion(); self.fw.nc_service()
         self.assertEqual(self.fw.host_count(), 0)
+
+    def test_transient_boot_read_error_can_reconcile_missing_candidate(self):
+        legacy = struct.pack('<4B4H', 1, 0, 100, 0, 1020, 300, 25, 28)
+        self.fw.host_legacy(legacy)
+        self.fw.host_read_fail(1)
+        self.fw.nc_init()
+        self.assertEqual(self.fw.uncertain(), 1)
+        self.fw.host_read_fail(0)
+        self.assertEqual(self.fw.nc_cfg_reconcile(), 1)
+        out = C.create_string_buffer(12)
+        self.fw.host_config(out)
+        self.assertEqual(out.raw, legacy)
+        self.assertEqual(self.fw.uncertain(), 0)
+        self.assertEqual(self.fw.host_writes(), 0)
 
     def test_optional_poll_budget_join_motion_and_rejoin(self):
         self.fw.nc_service()
@@ -282,24 +296,38 @@ class Adaptive(unittest.TestCase):
         self.assertEqual(self.fw.host_count(), 2)
 
     def test_timed_previous_response_proves_read_despite_lost_ack(self):
-        self.timed_setup()
-        self.response(0, 76)
-        self.assertEqual(self.fw.host_count(), 1)
-        self.ack(0, 0xa7)  # actual SDK failure completion; response already seen
-        self.complete(1, 0, 6)
-        self.assertEqual(self.frame(2)[1][3:], bytes([76,25,0]))
+        for response_first in (True, False):
+            with self.subTest(response_first=response_first):
+                self.fw.host_reset()
+                self.timed_setup()
+                callbacks = (lambda: self.response(0, 76), lambda: self.ack(0, 0xa7))
+                first, second = callbacks if response_first else callbacks[::-1]
+                first()
+                self.assertEqual(self.fw.host_count(), 1)
+                self.fw.host_advance(500); self.fw.nc_service()
+                self.assertEqual(self.fw.host_count(), 1)
+                second()
+                self.complete(1, 0, 6)
+                self.assertEqual(self.frame(2)[1][3:], bytes([76,25,0]))
 
     def test_timed_application_success_proves_command_despite_lost_aps(self):
-        self.timed_setup()
-        self.complete(0, 76, 8)
-        self.complete(1, 0, 6)
-        self.default_response(2)
-        self.assertEqual(self.fw.host_inflight(), 1)
-        self.ack(2, 0xa7)
-        self.assertEqual(self.fw.host_inflight(), 0)
-        self.assertEqual(self.fw.host_lighting_poll(), 0)
-        self.fw.host_advance(1000); self.fw.nc_service()
-        self.assertEqual(self.fw.host_count(), 3)
+        for response_first in (True, False):
+            with self.subTest(response_first=response_first):
+                self.fw.host_reset()
+                self.timed_setup()
+                self.complete(0, 76, 8)
+                self.complete(1, 0, 6)
+                callbacks = (lambda: self.default_response(2), lambda: self.ack(2, 0xa7))
+                first, second = callbacks if response_first else callbacks[::-1]
+                first()
+                self.assertEqual(self.fw.host_inflight(), int(response_first))
+                self.fw.host_advance(500); self.fw.nc_service()
+                self.assertEqual(self.fw.host_count(), 3)
+                second()
+                self.assertEqual(self.fw.host_inflight(), 0)
+                self.assertEqual(self.fw.host_lighting_poll(), 0)
+                self.fw.host_advance(3000); self.fw.nc_service()
+                self.assertEqual(self.fw.host_count(), 3)
 
     def test_timed_missing_application_response_is_not_a_blind_retry(self):
         self.timed_setup()
@@ -359,7 +387,11 @@ class Adaptive(unittest.TestCase):
         self.timed_setup()
         self.complete(0, 76, 8)
         self.ack(1, 0xa7)
-        self.fw.host_advance(251); self.fw.nc_service()
+        self.fw.host_advance(3000); self.fw.nc_service()
+        self.assertEqual(self.fw.host_count(), 2)
+        self.fw.host_advance(249); self.fw.nc_service()
+        self.assertEqual(self.fw.host_count(), 2)
+        self.fw.host_advance(1); self.fw.nc_service()
         self.complete(2, 101, 8)
         self.complete(3, 0, 6)
         self.assertEqual(self.frame(4)[1][3:], bytes([101,25,0]))
@@ -369,7 +401,10 @@ class Adaptive(unittest.TestCase):
         self.complete(0, 76, 8)
         self.complete(1, 0, 6)
         self.ack(2, 0xa7)
-        self.fw.host_advance(251); self.fw.nc_service()
+        self.fw.host_advance(3000); self.fw.nc_service()
+        self.default_response(2)  # expired failed attempt must not retire the retry
+        self.assertEqual(self.fw.host_count(), 3)
+        self.fw.host_advance(250); self.fw.nc_service()
         self.complete(3, 98, 8)
         self.complete(4, 1, 6)
         self.assertEqual(self.fw.host_count(), 5)
@@ -399,6 +434,30 @@ class Adaptive(unittest.TestCase):
         self.complete(1, 76, 8)
         self.complete(2, 0, 6)
         self.assertEqual(self.fw.host_count(), 3)
+
+    def test_retrigger_while_off_is_still_being_observed(self):
+        for elapsed, resumed in ((2200, True), (8000, False)):
+            with self.subTest(elapsed=elapsed):
+                self.fw.host_reset()
+                self.assertEqual(self.config(version=2, flags=14, fade_out=0), 0)
+                self.fw.host_bind(0, 123, 1, 3, 0)
+                self.fw.nc_motion(); self.fw.nc_service()
+                self.complete(0, 76, 8)
+                self.complete(1, 1, 6)
+                self.fw.nc_absence(); self.fw.nc_service()
+                generation = self.fw.host_generation()
+                self.fw.host_advance(elapsed)
+                self.fw.host_dark(0)  # lamp is still lit
+                self.fw.nc_motion(); self.fw.nc_service()
+                self.assertEqual(self.fw.host_generation(), generation + int(resumed))
+                self.assertEqual(self.fw.host_reason(), 6 if resumed else 5)
+                self.assertEqual(self.fw.host_count(), 3)
+                if resumed:
+                    self.response(2, 76)
+                    self.ack(2)
+                    self.complete(3, 76, 8)
+                    self.complete(4, 1, 6)
+                    self.assertEqual(self.fw.host_count(), 5)
 
     def test_timed_previous_rejects_group_and_incomplete_bindings(self):
         self.assertEqual(self.config(version=2, flags=8), 0x85)
@@ -437,6 +496,18 @@ class Adaptive(unittest.TestCase):
         self.assertEqual(self.fw.host_lighting_poll(), 1000)
         self.assertEqual(self.frame(1)[0], 8)
 
+    def test_motion_kick_does_not_restart_expired_lighting_burst(self):
+        self.timed_setup()
+        self.complete(0, 0, 8)
+        self.complete(1, 0, 6)
+        self.assertEqual(self.fw.host_lighting_poll(), 0)
+        self.fw.host_advance(60000)
+        self.fw.nc_motion(); self.fw.nc_service()
+        self.assertEqual(self.fw.host_count(), 3)
+        self.assertEqual(self.fw.host_lighting_poll(), 1000)
+        self.fw.nc_absence(); self.fw.nc_service()
+        self.assertEqual(self.fw.host_lighting_poll(), 250)
+
     def test_response_poll_falls_back_and_expires_at_own_deadline(self):
         self.timed_setup()
         self.fw.host_advance(3001)
@@ -451,20 +522,32 @@ class Adaptive(unittest.TestCase):
         self.assertEqual(self.fw.host_inflight(), 1)  # stack still owns request
 
     def test_retrigger_waits_for_actual_old_off_confirm(self):
-        self.timed_setup()
-        self.complete(0, 76, 8)
-        self.complete(1, 1, 6)
-        self.fw.nc_absence(); self.fw.nc_service()
-        self.complete(2, 103, 8)
-        self.complete(3, 1, 6)
-        self.assertEqual(self.frame(4)[1][3], 0)
-        self.fw.host_advance(100)
-        self.fw.nc_motion(); self.fw.nc_service()
-        self.assertEqual(self.fw.host_count(), 5)
-        self.ack(4)
-        self.complete(5, 87, 8)
-        self.complete(6, 1, 6)
-        self.assertEqual(self.frame(7)[1][3:], bytes([103,25,0]))
+        cases = ((0, None, False), (0xa7, 0, True), (0xa7, 0, False),
+                 (0, 0x81, False))
+        for aps, zcl, response_before_motion in cases:
+            with self.subTest(aps=aps, zcl=zcl, response_before_motion=response_before_motion):
+                self.fw.host_reset()
+                self.timed_setup()
+                self.complete(0, 76, 8)
+                self.complete(1, 1, 6)
+                self.fw.nc_absence(); self.fw.nc_service()
+                self.complete(2, 103, 8)
+                self.complete(3, 1, 6)
+                self.assertEqual(self.frame(4)[1][3], 0)
+                if response_before_motion:
+                    self.default_response(4, zcl)
+                self.fw.host_advance(100)
+                self.fw.nc_motion(); self.fw.nc_service()
+                if zcl is not None and not response_before_motion:
+                    self.default_response(4, zcl)
+                self.assertEqual(self.fw.host_count(), 5)
+                self.ack(4, aps, application=False)
+                self.complete(5, 87, 8)
+                self.complete(6, 1, 6)
+                if zcl:
+                    self.assertEqual(self.fw.host_count(), 7)
+                else:
+                    self.assertEqual(self.frame(7)[1][3:], bytes([103,25,0]))
 
     def test_burst_stops_on_low_voltage_or_network_loss(self):
         self.timed_setup()

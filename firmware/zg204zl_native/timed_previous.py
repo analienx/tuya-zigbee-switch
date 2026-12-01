@@ -16,7 +16,8 @@ def apply(root, output):
     ht = rep(ht, 'uint8_t flags, aps, zcl, fly_on, tries, padding;',
         'uint8_t flags, aps, zcl, fly_on, tries, padding;\n'
         '    uint8_t read_step, read_value, remembered, prev_off;')
-    ht = rep(ht, 'void nc_rejection(', '''void nc_previous_response(const nc_addr_t *addr, uint8_t seq,
+    ht = rep(ht, 'void nc_rejection(', '''int nc_timed_off_pending(uint32_t now);
+void nc_previous_response(const nc_addr_t *addr, uint8_t seq,
                           uint16_t cluster, const uint8_t *payload, unsigned n);
 void nc_rejection(''')
     ct = rep(ct, '(NC_TIME | NC_LUX | NC_PREVIOUS)))',
@@ -28,6 +29,8 @@ void nc_rejection(''')
         '(!(nc.cfg.flags & NC_PREVIOUS) || (nc.cfg.flags & NC_PREVIOUS_TIMED)) && (nc.dst[i].caps & NC_LEVEL)')
     control = rep(control, '((nc.cfg.flags & NC_PREVIOUS) ? 2 : 1)',
         '((nc.cfg.flags & NC_PREVIOUS_TIMED) ? 3 : (nc.cfg.flags & NC_PREVIOUS) ? 2 : 1)')
+    control = rep(control, 'nc.phase == NC_RELEASING && !nc_due(now, nc.grace)',
+        'nc.phase == NC_RELEASING && (!nc_due(now, nc.grace) || nc_timed_off_pending(now))')
     # Timed mode deliberately requires both clusters on the same unicast endpoint.
     t = rep(t, 'return (r->caps & NC_ONOFF) || (nc.want_native == 1 && (r->caps & NC_LEVEL));',
         '''if (nc.want_native == 3) return !r->addr.group && (r->caps & 3) == 3;
@@ -48,6 +51,11 @@ static int previous_read(const nc_dst_t *r) {
     return r->read_step == PREV_LEVEL || r->read_step == PREV_ONOFF;
 }
 
+static int reversing_pending_off(const nc_dst_t *r) {
+    return nc.want_native == 3 && nc.on && nc.reason == NC_RESUMED &&
+           r->read_step == PREV_COMMAND && !r->fly_on && r->prev_off == 1;
+}
+
 static int flying(''')
     t = rep(t, 'if (!eligible(r)) {', '''if (!eligible(r)) {
             if (native >= 2) nc.last_zcl = 0x81; /* unsupported binding */''')
@@ -59,7 +67,20 @@ static int flying(''')
         }
         if (!on && native == 3 && !unresolved_only) r->prev_off = 0;
         if (native != 3 || (on && nc.reason != NC_RESUMED)) r->prev_off = 0;''')
-    t = rep(t, 'unsigned nc_tx_inflight(void) {', '''/* The same 5 s hard budget covers all destinations and retries for a
+    t = rep(t, 'unsigned nc_tx_inflight(void) {', '''/* Motion can supersede an OFF still being prepared after the original fade
+ * grace. Bound that allowance to two 3 s reads plus their dispatch windows. */
+int nc_timed_off_pending(uint32_t now) {
+    unsigned i;
+    if (nc.want_native != 3 || nc.on || now - nc.born >= 8000u) return 0;
+    for (i = 0; i < NC_MAX_DST; i++) {
+        const nc_dst_t *r = &nc.dst[i];
+        if (!r->prev_off && (r->flags & NC_PENDING) && eligible(r) &&
+            r->state != TX_BLOCKED && r->state != TX_FAILED && r->state != TX_DONE) return 1;
+    }
+    return 0;
+}
+
+/* The same 5 s hard budget covers all destinations and retries for a
  * lighting intent; no restart from each received packet. Stop on no work,
  * network loss, stale/low VBAT, or expiry. The SDK's OTA/PollControl
  * priorities remain higher than this candidate fast-poll request. */
@@ -69,7 +90,8 @@ void nc_lighting_burst_service(void) {
     uint32_t now = nc_port_now();
     if (nc.want_native == 3 && nc_port_joined() &&
         !nc.clock.pending && !nc.clock.sending) {
-        int burst = now - nc.born < 5000u && nc.battery_seen &&
+        int burst = !(nc.config_window_seen & NC_LIGHTING_BURST_SPENT) &&
+            now - nc.born < 5000u && nc.battery_seen &&
             now - nc.battery_sample_at <= 120000u && nc_port_battery() >= 2200;
         for (i = 0; i < NC_MAX_DST; i++) {
             nc_dst_t *r = &nc.dst[i];
@@ -176,6 +198,21 @@ static void previous_advance(nc_dst_t *r) {
     /* Keep a single retry budget across the whole transaction. */
 }
 
+/* Called after the real APS completion, with its status in the retired APS
+ * counter slot. Keep matching the application response until its deadline. */
+static void previous_wait(nc_dst_t *r, uint32_t now) {
+    if (r->flags & NC_REJECTED) {
+        uint8_t rejected = r->read_value;
+        previous_error(r);
+        nc.last_zcl = rejected;
+    } else if (r->read_step == PREV_COMMAND && r->read_value == 0) {
+        previous_command_done(r);
+    } else if (nc_due(now, r->due)) {
+        if (r->read_step == PREV_COMMAND && !r->aps) previous_command_done(r);
+        else unsuccessful(r, r->aps ? r->aps : 0xf2);
+    } else if (previous_read(r)) previous_advance(r);
+}
+
 void nc_previous_response(const nc_addr_t *addr, uint8_t seq,
                           uint16_t cluster, const uint8_t *p, unsigned n) {
     unsigned i;
@@ -193,68 +230,62 @@ void nc_previous_response(const nc_addr_t *addr, uint8_t seq,
             r->flags |= NC_REJECTED;
             r->read_value = p[2];
             nc.last_zcl = p[2];
-            if (r->state == TX_READ_WAIT) {
-                previous_error(r);
-                nc.last_zcl = p[2];
-            }
+            if (r->state == TX_READ_WAIT) previous_wait(r, nc_port_now());
             return;
         }
         if (n != 5 || nc_le16(p) || p[2] ||
             p[3] != (cluster == 6 ? 0x10 : 0x20)) return;
         if (p[4] == 255 && cluster == 6) return; /* invalid boolean */
         r->read_value = p[4] == 255 ? 0 : p[4]; /* unavailable level; no fabricated default */
-        if (r->state == TX_READ_WAIT) previous_advance(r);
+        if (r->state == TX_READ_WAIT) previous_wait(r, nc_port_now());
         return;
     }
 }
 
 void nc_confirm(''')
     t = rep(t, 'if (status) { unsuccessful(r, status); return; }\n        nc.last_aps = 0;',
-        '''if (status && !((previous_read(r) || (nc.want_native == 3 && r->read_step == PREV_COMMAND)) && r->fly_gen == nc.generation &&
-            (r->read_value != PREV_UNKNOWN || (r->flags & NC_REJECTED)) &&
-            !nc_due(nc_port_now(), r->due - 27000u))) {
+        '''if (status && (nc.want_native != 3 || !r->read_step)) {
             unsuccessful(r, status); return;
         }
-        /* A correlated application response proves delivery even if its APS
-         * ACK was lost. This only runs after actual SDK completion. */
         nc.last_aps = status;''')
     t = rep(t, 'if (r->fly_gen != nc.generation) {\n            r->state = TX_READY; r->due = nc_port_now(); r->tries = 0; return;\n        }',
         '''if (r->fly_gen != nc.generation) {
             /* An older OFF can complete after the new motion edge. Record a
              * successful delivery before re-observing, never release its slot early. */
-            if (!status && nc.want_native == 3 && nc.on && nc.reason == NC_RESUMED &&
-                r->read_step == PREV_COMMAND && !r->fly_on && r->prev_off == 1 &&
+            if ((!status || r->read_value == 0) && reversing_pending_off(r) &&
                 !(r->flags & NC_REJECTED)) r->prev_off = 2;
             restart_previous(r); r->state = TX_READY; r->due = nc_port_now(); r->tries = 0; return;
         }
-        if (previous_read(r)) {
-            if (r->flags & NC_REJECTED) {
-                uint8_t rejected = r->read_value;
-                previous_error(r); nc.last_zcl = rejected; return;
-            }
+        if (nc.want_native == 3 && r->read_step) {
+            /* A correlated response can prove delivery in either order. The
+             * SDK has finished, so the APS counter is now free for its status. */
+            if (r->read_step == PREV_COMMAND && !nc.on && !status &&
+                !(r->flags & NC_REJECTED)) r->prev_off = 2;
+            r->aps = status;
             r->state = TX_READ_WAIT; r->due -= 27000u;
-            if (nc_due(nc_port_now(), r->due)) unsuccessful(r, 0xf2);
-            else previous_advance(r);
+            previous_wait(r, nc_port_now());
             return;
         }''')
-    t = rep(t, 'r->flags &= ~NC_OFF_UNKNOWN;\n        r->flags |= NC_HOP_OK;',
-        '''if (nc.want_native == 3 && r->read_step == PREV_COMMAND) {
-            /* The actual SDK completion frees the radio slot. A pending
-             * application response is bounded and does not occupy that slot. */
-            r->prev_off = nc.on ? 0 : 2;
-            if (r->read_value == PREV_UNKNOWN && !nc_due(nc_port_now(), r->due - 27000u)) {
-                r->state = TX_READ_WAIT; r->due -= 27000u;
-            } else previous_command_done(r);
+    t = rep(t, 'if (addr->group || !r->caps ||', 'if (previous_read(r) || addr->group || !r->caps ||')
+    t = rep(t, 'r->fly_gen != nc.generation || cluster != ((r->flags & NC_FLY_LEVEL) ? 8 : 6) ||',
+        'cluster != ((r->flags & NC_FLY_LEVEL) ? 8 : 6) ||')
+    t = rep(t, 'nc.last_zcl = status;\n        nc.last_zcl_command',
+        '''if (r->fly_gen != nc.generation) {
+            /* The old OFF still owns the stack slot. Record its reply only
+             * as fade-reversal evidence, never as the new intent's result. */
+            if (!flying(r) || !reversing_pending_off(r) ||
+                r->read_value != PREV_UNKNOWN || (r->flags & NC_REJECTED) ||
+                nc_due(nc_port_now(), r->due - 27000u)) continue;
+            r->read_value = status;
+            if (status) r->flags |= NC_REJECTED;
             return;
         }
-        r->flags &= ~NC_OFF_UNKNOWN;
-        r->flags |= NC_HOP_OK;''')
-    t = rep(t, 'if (addr->group || !r->caps ||', 'if (previous_read(r) || addr->group || !r->caps ||')
-    t = rep(t, 'nc.last_zcl = status;\n        nc.last_zcl_command',
-        '''if (nc.want_native == 3) {
+        if (nc.want_native == 3) {
             if (r->read_step != PREV_COMMAND || cluster != 8 ||
                 (r->state != TX_FLY && r->state != TX_BLOCKED &&
-                 r->state != TX_READ_WAIT && r->state != TX_DONE)) continue;
+                 r->state != TX_READ_WAIT && r->state != TX_DONE) ||
+                r->read_value != PREV_UNKNOWN || (r->flags & NC_REJECTED) ||
+                (r->state == TX_READ_WAIT && r->aps && nc_due(nc_port_now(), r->due))) continue;
             r->read_value = status;
             if (!status && (r->state == TX_READ_WAIT || r->state == TX_DONE)) previous_command_done(r);
         }
@@ -267,10 +298,7 @@ void nc_confirm(''')
     t = rep(t, 'int32_t remaining;\n        if (flying(r)) {', '''int32_t remaining;
         if (r->state == TX_READ_WAIT) {
             if (r->fly_gen != nc.generation) previous_advance(r);
-            else if (r->read_step == PREV_COMMAND) {
-                if (nc_due(now, r->due)) previous_command_done(r);
-            } else if (nc_due(now, r->due)) unsuccessful(r, 0xf2);
-            else previous_advance(r);
+            else previous_wait(r, now);
             continue;
         }
         if (flying(r)) {''')
