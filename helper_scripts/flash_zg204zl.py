@@ -235,8 +235,16 @@ def readback(port, output, reader, backup_receipt, report, *, address=0, size=FL
 
 
 def preflight_without_backup(port, reader, folder, report, retry_seconds):
+    preferred_divider = None
+
     def capture(port, reader, out):
-        return swire.verify_cpu_halted(port, reader, out, activation_ms=8000 if retry_seconds >= 8 else 3000)
+        nonlocal preferred_divider
+        try:
+            return swire.verify_cpu_halted(port, reader, out, activation_ms=8000 if retry_seconds >= 8 else 3000,
+                                          preferred_divider=preferred_divider)
+        except swire.RecoveryError as error:
+            preferred_divider = error.details.get('candidateDivider', error.details.get('divider', preferred_divider))
+            raise
 
     halt = swire.await_cpu_halted(port, reader, retry_seconds=retry_seconds, out=report,
                                 halt_check=capture, stop_on_unstable_echo=True)

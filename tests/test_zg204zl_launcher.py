@@ -391,6 +391,30 @@ APP_ONLY_VARIANTS = [(version, version) for version in ('v0156', 'v0157')]
 
 
 @pytest.mark.parametrize('bench', ['v0157'], indirect=True)
+def test_v0157_retries_tentative_divider_before_layout_checks(application_only, monkeypatch):
+    seen = []
+
+    def capture(*_args, preferred_divider, **_kwargs):
+        seen.append(preferred_divider)
+        if len(seen) == 1:
+            raise launcher.swire.RecoveryError('third reply missing', code='SWIRE_RESPONSE_TIMEOUT',
+                                               details={'candidateDivider': 54})
+        return {'divider': 52, 'cpuControls': [5, 5]}
+
+    def pause(port, reader, *, halt_check, **_kwargs):
+        with pytest.raises(launcher.swire.RecoveryError):
+            halt_check(port, reader, None)
+        assert application_only == []
+        return halt_check(port, reader, None)
+
+    monkeypatch.setattr(launcher.swire, 'verify_cpu_halted', capture)
+    monkeypatch.setattr(launcher.swire, 'await_cpu_halted', pause)
+    launcher.run('COM3', 20, 'v0157', launcher.IMAGE, skip_backup=True)
+    assert seen == [None, 54]
+    assert application_only[-2:] == ['write', (0, 0x20000)]
+
+
+@pytest.mark.parametrize('bench', ['v0157'], indirect=True)
 def test_v0157_echo_fault_preserves_prewrite_receipt(bench, monkeypatch):
     events, *_ = bench
 

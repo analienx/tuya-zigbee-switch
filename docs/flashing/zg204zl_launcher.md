@@ -46,6 +46,11 @@ that echo is present but no target replies, check SWS on PA7, common ground
 and the 3.3 V supply at the board. When trying a cold boot, switch target
 power back on at the `Activate` message and keep it on during the reply scan.
 
+The scanner tries likely divider values first and keeps the full scan as a
+fallback. If an exact reply drops out before confirmation, the next attempt
+checks that divider first. The launcher still needs three matching divider
+reads and two stopped-CPU reads before reading the layout.
+
 ## Flash v0156
 
 From the repository root in Windows Command Prompt or PowerShell, with Python

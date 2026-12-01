@@ -1522,15 +1522,20 @@ class SwireDiagnostic:
                 self.echo(b'\x80' * 9 + b'\xfe')  # terminate the SWire read; never a flash write
         return bytes(result)
 
-    def find_divider(self):
+    def find_divider(self, preferred=None):
         low = round(16_000_000 * 2 / self.baud)
         high = min(127, round(48_000_000 * 2 / self.baud))
+        # Try the pinned reader's nominal clocks first, including nearby
+        # rates observed during sensor startup. Retain the full scan for others.
+        likely = [round(mhz * 2_000_000 / self.baud) for mhz in (24, 25, 23, 48, 47, 46, 32, 16)]
+        candidates = dict.fromkeys(divider for divider in (preferred, *likely, *range(low, high + 1))
+                                   if divider is not None and low <= divider <= high)
         self.progress('divider-scan', f'Scanning SWire divider {low}..{high}; UART echo alone does not count',
-                      minimum=low, maximum=high)
-        for divider in range(low, high + 1):
+                      minimum=low, maximum=high, preferred=preferred)
+        for divider in candidates:
             self.stats['dividerAttempts'] += 1
             if self.debug or self.stats['dividerAttempts'] == 1 or self.stats['dividerAttempts'] % 8 == 0:
-                self.progress('divider-attempt', f'Trying divider {divider} ({self.stats["dividerAttempts"]}/{high - low + 1})',
+                self.progress('divider-attempt', f'Trying divider {divider} ({self.stats["dividerAttempts"]}/{len(candidates)})',
                               divider=divider, attempt=self.stats['dividerAttempts'])
             self.write_register(0xB2, bytes([divider]))
             try:
@@ -1549,6 +1554,7 @@ class SwireDiagnostic:
             if result == bytes([divider]):
                 # Echo alone never supplies a nine-byte target response. Require
                 # repeated exact register values, not merely a received byte count.
+                self.stats['candidateDivider'] = divider
                 for _ in range(2):
                     if self.read_register(0xB2) != result:
                         raise RecoveryError('unstable target register readback', code='UNSTABLE_SWIRE_READBACK', retry_safe=False)
@@ -1589,7 +1595,7 @@ def connection_spec(kind):
 
 def test_link(port, output, *, phase, device=None, baud=921600, require_flash_read=False,
               duration=None, debug=False, out=None, opener=None, probe_factory=SwireDiagnostic,
-              benchmark=None):
+              benchmark=None, preferred_divider=None):
     if phase not in ('adapter', 'target') or baud not in (460800, 921600):
         raise RecoveryError('invalid link test phase or baud', code='INVALID_ARGUMENT')
     if phase == 'target' and device not in DEVICES:
@@ -1650,7 +1656,7 @@ def test_link(port, output, *, phase, device=None, baud=921600, require_flash_re
                 else:
                     probe = probe_factory(com, baud)
                     probe.progress, probe.debug = progress, debug
-                    result['divider'] = probe.find_divider()
+                    result['divider'] = probe.find_divider(preferred_divider)
                     result['targetReplyVerified'] = True
                     controls = [probe.read_register(0x602)[0] for _ in range(2)]
                     if controls[0] != controls[1]:
@@ -1722,11 +1728,11 @@ def adapter_identity(row):
 # UART write are as typical of the unreliable single-SWS divider as a timeout is.
 WATCH_RETRY_CODES = ('NO_SWIRE_TARGET_RESPONSE', 'SWIRE_RESPONSE_TIMEOUT', 'SWIRE_FRAMING', 'UART_ECHO_MISMATCH',
                      'UNSTABLE_SWIRE_READBACK', 'UNSTABLE_FLASH_READ', 'LINK_TEST_TIMEOUT',
-                     'UART_RESPONSE_LENGTH', 'UART_SHORT_WRITE')
+                     'UART_RESPONSE_LENGTH', 'UART_SHORT_WRITE', 'UART_ECHO_TIMEOUT')
 
 
 def watch_link(port, output, *, device, seconds=180, baud=921600, debug=False, out=None,
-               inventory=None, probe=None, clock=time.monotonic, sleep=time.sleep):
+               inventory=None, probe=None, clock=time.monotonic, sleep=time.sleep, preferred_divider=None):
     """Bounded target diagnostics with USB readiness checks and fault backoff.
 
     No adapter-only patterns, reset/halt, full read, recovery write or unlock.
@@ -1801,7 +1807,7 @@ def watch_link(port, output, *, device, seconds=180, baud=921600, debug=False, o
                    f'{seconds - (clock() - started):.0f}s left. Current bounded probe may finish after the window.')
             try:
                 attempt = probe(result['port'], receipt, phase='target', device=device, baud=baud,
-                                debug=debug, out=out)
+                                debug=debug, out=out, preferred_divider=preferred_divider)
             except RecoveryError as error:
                 try:
                     attempt = read_json(receipt) if receipt.exists() else {'errorCode': error.code, 'error': str(error)}
@@ -1811,6 +1817,9 @@ def watch_link(port, output, *, device, seconds=180, baud=921600, debug=False, o
             entry = {key: attempt.get(key) for key in ('status', 'errorCode', 'error', 'failureStage', 'statistics')}
             entry.update(receipt=str(receipt), port=result['port'])
             result['attempts'].append(entry)
+            candidate = (attempt.get('statistics') or {}).get('candidateDivider')
+            if isinstance(candidate, int) and 1 <= candidate <= 127:
+                preferred_divider = candidate
             if attempt.get('status') in ('SWIRE_RESPONSE_OK', 'FLASH_READ_PROBE_OK') and attempt.get('targetReplyVerified'):
                 result.update(status='TARGET_REPLIES_VERIFIED', targetReplyVerified=True,
                               proofLevel=attempt.get('proofLevel'), successfulReceipt=str(receipt),
@@ -2162,7 +2171,7 @@ class _Lines:
         self.pending = ''
 
 
-def verify_cpu_halted(port, reader, out=None, *, activation_ms=3000):
+def verify_cpu_halted(port, reader, out=None, *, activation_ms=3000, preferred_divider=None):
     """Pause the CPU over SWire and prove it: CPU control 0x602 must read 0x05 twice.
 
     Uses the pinned reader's own activation (it sends SWire stop commands; RTS
@@ -2172,6 +2181,7 @@ def verify_cpu_halted(port, reader, out=None, *, activation_ms=3000):
     """
     report = out or (lambda _message: None)
     pinned = load_pinned_reader(reader)
+    check = None
     try:
         with open_port(port, timeout=0.02, baud=921600) as control:
             control.write_timeout = 2
@@ -2183,9 +2193,11 @@ def verify_cpu_halted(port, reader, out=None, *, activation_ms=3000):
             sink.flush()
             report('  CPU stop requested; scanning for the target reply.')
             check = SwireDiagnostic(control, 921600)
-            divider = check.find_divider()
+            divider = check.find_divider(preferred_divider)
             controls = [check.read_register(0x602)[0] for _ in range(2)]
-    except RecoveryError:
+    except RecoveryError as error:
+        if check is not None and 'candidateDivider' in check.stats:
+            error.details['candidateDivider'] = check.stats['candidateDivider']
         raise
     except (OSError, SystemExit, Exception) as error:  # upstream activation may sys.exit or raise serial errors
         raise RecoveryError('CPU pause attempt failed: %s: %s' % (type(error).__name__, error),

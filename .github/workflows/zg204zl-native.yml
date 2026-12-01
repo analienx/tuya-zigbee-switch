@@ -7,6 +7,7 @@ on:
       - firmware/zg204zl_reliability/**
       - zigbee2mqtt/converters/zg204zl_native.mjs
       - helper_scripts/flash_zg204zl.py
+      - helper_scripts/telink_swire_recovery.py
       - .github/workflows/zg204zl-native.yml
   pull_request:
     paths:
@@ -14,6 +15,7 @@ on:
       - firmware/zg204zl_reliability/**
       - zigbee2mqtt/converters/zg204zl_native.mjs
       - helper_scripts/flash_zg204zl.py
+      - helper_scripts/telink_swire_recovery.py
       - .github/workflows/zg204zl-native.yml
   workflow_dispatch:
 

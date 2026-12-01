@@ -1911,6 +1911,15 @@ def test_short_uart_echo_aborts_divider_discovery_with_counts():
     assert probe.stats['targetBytesDecoded'] == 0
 
 
+def test_divider_scans_likely_clocks_first_and_falls_back_from_a_bad_hint():
+    for hint, expected_writes in ((None, [52]), (54, [54, 52])):
+        port = DiagnosticPort()
+        probe = quick_probe(port, 921600)
+        assert probe.find_divider(hint) == 52
+        assert [data[0] for _, data in port.writes] == expected_writes
+        assert probe.stats['targetBytesDecoded'] == 3
+
+
 def test_no_more_serial_cleanup_traffic_after_read_io_failure():
     class BrokenRead(DiagnosticPort):
         def read(self, size):
@@ -2214,7 +2223,7 @@ def test_read_refuses_to_overwrite_earlier_live_diagnostics(tmp_path, monkeypatc
     assert target.with_name('flash.bin.reader-1.live.log').read_text() == 'earlier evidence'
 
 
-@pytest.mark.parametrize('code', ['UART_RESPONSE_LENGTH', 'UART_SHORT_WRITE'])
+@pytest.mark.parametrize('code', ['UART_RESPONSE_LENGTH', 'UART_SHORT_WRITE', 'UART_ECHO_TIMEOUT'])
 def test_watch_keeps_going_after_stray_bytes_or_a_short_write(tmp_path, code):
     timer, sleep = watch_timer()
     calls = []
@@ -2226,6 +2235,23 @@ def test_watch_keeps_going_after_stray_bytes_or_a_short_write(tmp_path, code):
     result = tool.watch_link('COM5', tmp_path / 'watch', device='gledopto-gl-sd-301p', seconds=10,
                              inventory=lambda: [USB_ROW], probe=probe, clock=timer, sleep=sleep)
     assert len(calls) == 2 and result['status'] == 'TARGET_REPLIES_VERIFIED'
+
+
+def test_watch_promotes_a_tentative_divider_and_waits_for_confirmed_replies(tmp_path):
+    timer, sleep = watch_timer()
+    hints = []
+
+    def probe(name, receipt, *, preferred_divider, **kwargs):
+        hints.append(preferred_divider)
+        if len(hints) == 1:
+            tool.atomic_json(receipt, {'status': 'LINK_TEST_FAILED', 'statistics': {'candidateDivider': 54}})
+            raise RecoveryError('third reply missing', code='SWIRE_RESPONSE_TIMEOUT')
+        return {'status': 'SWIRE_RESPONSE_OK', 'targetReplyVerified': True, 'proofLevel': 'target-register-readback'}
+
+    result = tool.watch_link('COM5', tmp_path / 'watch', device='generic-tlsr8258', seconds=10,
+                             inventory=lambda: [USB_ROW], probe=probe, clock=timer, sleep=sleep)
+    assert hints == [None, 54]
+    assert result['status'] == 'TARGET_REPLIES_VERIFIED'
 
 
 def test_watch_survives_a_truncated_probe_receipt(tmp_path):
