@@ -64,7 +64,7 @@ def test_one_backup_and_one_readback_with_full_preservation(bench):
     assert state['bootVerified'] is False
 
 
-CUSTOM_VARIANTS = [(version, version) for version in ('v0145', 'v0146', 'v0147', 'v0148')]
+CUSTOM_VARIANTS = [(version, version) for version in ('v0145', 'v0146', 'v0147', 'v0148', 'v0157')]
 
 
 @pytest.mark.parametrize('bench,version', CUSTOM_VARIANTS, indirect=['bench'])
@@ -91,6 +91,11 @@ def test_candidate_image_selection_and_verify_only_use_the_recorded_pin(bench, v
     launcher.verify_only('COM3')
     assert events == ['backup', 'write', 'readback']
     assert launcher.swire.read_json(summary)['phase'] == 'VERIFIED'
+
+
+def test_v0157_canary_requires_full_backup():
+    with pytest.raises(RuntimeError, match='--skip-backup requires --version v0156'):
+        launcher.run('COM3', 300, 'v0157', skip_backup=True)
 
 
 @pytest.mark.parametrize('bench,version', CUSTOM_VARIANTS, indirect=['bench'])

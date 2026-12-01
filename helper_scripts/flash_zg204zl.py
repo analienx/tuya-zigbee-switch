@@ -67,6 +67,10 @@ def firmware_profiles():
             NATIVE_FILE, NATIVE_SHA, 130772, IMAGE.with_name(NATIVE_FILE),
             source='https://github.com/analienx/tuya-zigbee-switch/releases/download/zg204zl-v0156/'
                    + NATIVE_FILE),
+        'v0157': Firmware(
+            'ZG204ZL_v0157.bin', 'a1ea4611e062a5e77084d437a3c48e54a3847556ab89a6c7c54173ae4ded3209',
+            130708, IMAGE.with_name('ZG204ZL_v0157.bin'),
+            artifact='https://github.com/analienx/tuya-zigbee-switch/actions/workflows/zg204zl-native.yml'),
     }
 
 

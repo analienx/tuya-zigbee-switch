@@ -131,6 +131,7 @@ jobs:
           if-no-files-found: error
 
   v0157-image:
+    needs: v0156-image
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -161,7 +162,7 @@ jobs:
           python control/firmware/zg204zl_native/startup_diagnostic.py --source upstream --profile v0156-safe-switches > evidence/diagnostic-overlay.json
           python control/firmware/zg204zl_native/adaptive_overlay.py --source upstream > evidence/adaptive-overlay.json
           python control/firmware/zg204zl_native/adaptive_crc.py --source upstream > evidence/adaptive-crc.json
-      - name: Compile v0157 development candidate (not deployable)
+      - name: Compile v0157 wired canary candidate
         run: |
           make -C upstream -f makefile \
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/sdk-size.mk" \
@@ -185,7 +186,7 @@ jobs:
           size = json.loads(Path('evidence/size.json').read_text())
           print('Top linked objects:', list(size['objects'].items())[:25])
           PY
-      - name: Enforce final flash and image-integrity gate (may fail during functional development)
+      - name: Enforce flash and image integrity
         run: |
           python control/firmware/zg204zl_native/verify_native.py --variant v0157 --directory evidence --source-commit "$CANDIDATE"
       - name: Enforce candidate RAM gate
@@ -207,5 +208,35 @@ jobs:
             evidence/*.log
             evidence/*.map
             evidence/*.lst
-          # No candidate flashable binary or OTA container is uploaded during functional development.
+          if-no-files-found: error
+      - name: Match the wired launcher pin and assemble the canary kit
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, 'control/helper_scripts')
+          import flash_zg204zl
+
+          profile = flash_zg204zl.firmware_profiles()['v0157']
+          manifest = json.loads(Path('evidence/manifest.json').read_text())
+          native = manifest['native']
+          if (manifest['sourceCommit'] != os.environ['CANDIDATE']
+                  or not manifest['benchOnly']
+                  or (native['file'], native['bytes'], native['sha256'])
+                  != (profile.filename, profile.size, profile.sha256)):
+              raise SystemExit('v0157 build differs from the pinned wired canary')
+          flash_zg204zl.load_firmware(profile, Path('evidence') / profile.filename)
+          PY
+          mkdir wired-kit
+          cp evidence/ZG204ZL_v0157.bin evidence/manifest.json evidence/size.json wired-kit/
+          cp control/helper_scripts/{flash_zg204zl,telink_swire_recovery}.py wired-kit/
+          cp control/docs/flashing/zg204zl_launcher.md wired-kit/README.md
+      - uses: actions/upload-artifact@v4
+        if: success() && github.event_name != 'pull_request'
+        with:
+          name: zg204zl-v0157-wired-canary-${{ github.sha }}
+          path: wired-kit/
           if-no-files-found: error
