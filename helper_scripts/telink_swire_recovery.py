@@ -1460,7 +1460,15 @@ class SwireDiagnostic:
 
     def echo(self, data):
         self.transmit(data)
-        if self.read_exact(len(data)) != data:
+        try:
+            response = self.read_exact(len(data))
+        except RecoveryError as error:
+            if error.code == 'SWIRE_RESPONSE_TIMEOUT':
+                raise RecoveryError('UART echo missing or short; check USB-UART RX/TX junction and contacts',
+                                    code=error.code, retry_safe=False,
+                                    details=dict(error.details, stage='uart_echo')) from error
+            raise
+        if response != data:
             raise RecoveryError('UART echo differs; check the RX junction, TTL mode and input loading',
                                 code='UART_ECHO_MISMATCH', retry_safe=False)
         self.stats['echoBytesVerified'] += len(data)
@@ -2100,7 +2108,8 @@ def private_output(path):
 # and the CPU was already restarted; a paused read is how its bytes are checked.
 HALT_READ_PHASES = ('CLOSED', 'BOOT_REQUESTED')
 CPU_STOPPED = 0x05
-HALT_RETRY_PAUSE = 10
+HALT_RETRY_PAUSE = 1
+HALT_CAPTURE_MS = 12000
 
 
 def read_flash(port, output, **kwargs):
@@ -2149,7 +2158,7 @@ class _Lines:
         self.pending = ''
 
 
-def verify_cpu_halted(port, reader, out=None):
+def verify_cpu_halted(port, reader, out=None, *, capture_ms=3000, deadline=None):
     """Pause the CPU over SWire and prove it: CPU control 0x602 must read 0x05 twice.
 
     Uses the pinned reader's own activation (it sends SWire stop commands; RTS
@@ -2163,13 +2172,22 @@ def verify_cpu_halted(port, reader, out=None):
         with open_port(port, timeout=0.02, baud=921600) as control:
             control.write_timeout = 2
             sink = _Lines(report)
+            if capture_ms > 3000:
+                report(f'  CAPTURE ACTIVE for {capture_ms / 1000:g} s: switch target 3.3 V OFF then ON NOW. '
+                       'Keep the USB adapter connected and the SWire contacts fixed.')
             with contextlib.redirect_stdout(sink):
-                pinned.activate(control, 3000)
+                pinned.activate(control, capture_ms)
             sink.flush()
-            report('  CPU stop requested; scanning for the target reply.')
+            report('  Capture ended; keep target power ON and contacts fixed. Scanning for target reply.')
             check = SwireDiagnostic(control, 921600)
-            divider = check.find_divider()
-            controls = [check.read_register(0x602)[0] for _ in range(2)]
+            if deadline is not None:
+                check.deadline = min(check.deadline, deadline)
+            try:
+                divider = check.find_divider()
+                controls = [check.read_register(0x602)[0] for _ in range(2)]
+            except RecoveryError as error:
+                error.details.setdefault('statistics', dict(check.stats))
+                raise
     except RecoveryError:
         raise
     except (OSError, SystemExit, Exception) as error:  # upstream activation may sys.exit or raise serial errors
@@ -2196,7 +2214,17 @@ def await_cpu_halted(port, reader, *, retry_seconds=0, halt_check=verify_cpu_hal
     deadline, attempts = clock() + max(0, retry_seconds), []
     while True:
         try:
-            record = halt_check(port, reader, out)
+            if halt_check is verify_cpu_halted and retry_seconds > 0:
+                remaining = deadline - clock()
+                # Leave time for the divider scan. Near expiry do not open a
+                # capture that cannot be checked within the remaining budget.
+                capture_ms = min(HALT_CAPTURE_MS, int((remaining - 1) * 1000))
+                if capture_ms < 1000:
+                    raise RecoveryError('Capture window expired before target could be verified',
+                                        code='LINK_TEST_TIMEOUT', retry_safe=True)
+                record = halt_check(port, reader, out, capture_ms=capture_ms, deadline=deadline)
+            else:
+                record = halt_check(port, reader, out)
             attempts.append({'haltVerified': True})
             report(f'CPU pause confirmed (0x602 = 0x05 twice, divider {record["divider"]}) after '
                    f'{len(attempts)} attempt(s).')
@@ -2204,13 +2232,14 @@ def await_cpu_halted(port, reader, *, retry_seconds=0, halt_check=verify_cpu_hal
         except RecoveryError as error:
             if error.code not in HALT_RETRY_CODES:
                 raise
-            attempts.append({'errorCode': error.code, 'error': str(error)})
-            if clock() + HALT_RETRY_PAUSE > deadline:
+            attempts.append({'errorCode': error.code, 'error': str(error), 'details': error.details})
+            if clock() + HALT_RETRY_PAUSE + (2 if halt_check is verify_cpu_halted else 0) > deadline:
                 raise RecoveryError(f'{error} ({len(attempts)} attempt(s) in the retry window)',
                                     code=error.code, retry_safe=True,
                                     details={'attempts': attempts[-20:]}) from error
-            report(f'Attempt {len(attempts)}: {error}. Switch the target 3.3 V off and on now; '
-                   f'retrying in {HALT_RETRY_PAUSE} s ({deadline - clock():.0f} s left).')
+            report(f'Attempt {len(attempts)}: {error}. '
+                   f'Next capture in {HALT_RETRY_PAUSE} s ({deadline - clock():.0f} s left). '
+                   'Wait for CAPTURE ACTIVE before cycling target power.')
             sleep(HALT_RETRY_PAUSE)
 
 
