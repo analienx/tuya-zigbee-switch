@@ -18,7 +18,7 @@ typedef struct {
     uint8_t              current_level;
     hal_zigbee_attribute level_attr_infos[1];
 #ifdef BSEED_RELAY_SCHEDULE
-    hal_zigbee_attribute attr_infos[7];
+    hal_zigbee_attribute attr_infos[8];
 #else
     hal_zigbee_attribute attr_infos[6];
 #endif

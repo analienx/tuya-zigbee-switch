@@ -84,10 +84,13 @@ int main(void) {
     const uint8_t disabled[] = {2, 1, 0};
     config(monday, sizeof(monday));
     assert(relay_schedule_enabled() && writes == 1);
+    assert(relay_schedule_take_sync_request());
+    assert(!relay_schedule_take_sync_request());
     assert(relay_schedule_attribute[4] == 104);
     config(monday, sizeof(monday));
     config(collision, sizeof(collision));
     assert(writes == 1 && relay_schedule_attribute[4] == 104);
+    assert(!relay_schedule_take_sync_request());
     fail_write = true;
     config(disabled, sizeof(disabled));
     fail_write = false;
@@ -97,8 +100,11 @@ int main(void) {
     const uint32_t monday_0559 = 846305940u;
     const uint32_t anchor = UINT32_MAX - 1000u;
     assert(sync_time(monday_0559, 3600, UINT32_MAX, UINT32_MAX, 0, anchor));
+    assert(relay_schedule_preserve_clock(anchor + 59999u));
     relay_schedule_tick(anchor + 59999u);
     assert(actions == 0);
+    assert(!sync_time(monday_0559 + 60u, 3600, UINT32_MAX, UINT32_MAX, 0,
+                      anchor + 60000u));
     relay_schedule_tick(anchor + 60000u);
     assert(actions == 1 && relay.on);
     relay_schedule_tick(anchor + 120000u);
@@ -107,7 +113,8 @@ int main(void) {
     relay_schedule_tick(251000);
     assert(actions == 2);
     relay_schedule_tick(130000 + 18u * 3600000u);
-    assert(actions == 2);
+    assert(actions == 2 && relay_schedule_holdover == 0);
+    assert(!relay_schedule_preserve_clock(130000 + 18u * 3600000u));
 
     // Sunday 02:30, during Prague's 2027 spring gap, then autumn fold.
     const uint8_t sunday[] = {6, 1, 1, 64, 150, 0, 1};
@@ -154,6 +161,22 @@ int main(void) {
     assert(actions == 4 && relay.on);
     relay_schedule_tick(overnight + 60000);
     assert(actions == 5 && !relay.on);
+
+    // A changed schedule may land exactly at its due second.
+    const uint8_t just_on[] = {6, 1, 1, 1, 104, 1, 1};
+    assert(sync_time(monday_0559, 0, UINT32_MAX, UINT32_MAX, 0, overnight + 61000));
+    config(just_on, sizeof(just_on));
+    relay_schedule_tick(overnight + 121000);
+    assert(actions == 6 && relay.on);
+
+    // Time server with unsupported optional DST attributes.
+    uint8_t optional[] = {0, 0, 0, 0xe2, 0, 0, 0, 0, 1, 0, 0, 0x18, 0x0d,
+                           2, 0, 0, 0x2b, 0, 0, 0, 0,
+                           3, 0, 0x86, 4, 0, 0x86, 5, 0, 0x86};
+    for (unsigned i = 0; i < 4; i++) optional[4 + i] = monday_0559 >> (8u * i);
+    assert(relay_schedule_accept_time(optional, sizeof(optional), overnight + 122000));
+    optional[23] = 0x85;
+    assert(!relay_schedule_accept_time(optional, sizeof(optional), overnight + 122000));
 
     stored[1] = 0xff; // Incompatible or corrupt on-flash record.
     relay_schedule_init(&cluster);
@@ -213,6 +236,11 @@ const property = "relay_schedule";
                          {state: {[property]: [first, second]}});
         assert.deepEqual(stored, [1, 2, 5, 104, 1, 1, 16, 41, 5, 0]);
         await assert.rejects(converter.convertSet(null, property, [first, first], {device}), /overlap/);
+        await assert.rejects(converter.convertSet(null, property, [null], {device}), /objects/);
+        const decoder = definition.fromZigbee.find(c => c.cluster === "genOnOff" &&
+            c.convert(definition, {endpoint, device, data: {0xff06: 64801}})?.relay_schedule_clock);
+        assert.deepEqual(decoder.convert(definition, {endpoint, device,
+            data: {0xff05: [1, 1, 0, 0, 0, 1], 0xff06: 0}}), {relay_schedule_clock: "expired"});
         assert.equal(writes, 1);
         await assert.rejects(converter.convertGet(null, property, {device: {getEndpoint: () => null}}), /unavailable/);
         persist = false;

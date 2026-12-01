@@ -140,6 +140,9 @@ void relay_cluster_add_to_endpoint(zigbee_relay_cluster *cluster,
         SETUP_ATTR(on_off_attrs, RELAY_SCHEDULE_ATTR, ZCL_DATA_TYPE_OCTET_STR,
                    ATTR_WRITABLE, relay_schedule_attribute);
         on_off_attrs++;
+        SETUP_ATTR(on_off_attrs, RELAY_SCHEDULE_HOLDOVER_ATTR, ZCL_DATA_TYPE_UINT32,
+                   ATTR_DIAGNOSTIC, relay_schedule_holdover);
+        on_off_attrs++;
     }
 #endif
     endpoint->clusters[endpoint->cluster_count].attribute_count = on_off_attrs;

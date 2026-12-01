@@ -31,6 +31,8 @@ The six index entries consist of **three accepted custom Router images and their
 
 Each outlet can store up to eight ON or OFF entries. After a successful clock sync, the outlet can run them locally for up to 18 hours. Times use the Zigbee2MQTT host's timezone. A reset uses the outlet's configured power-on behavior and requires another sync before scheduled actions resume.
 
+After an OTA upgrade, re-interview the socket so Zigbee2MQTT discovers the Time client on endpoint 2. Read the Relay schedule clock diagnostic to see whether it is waiting for sync, how many seconds of holdover remain, or whether the clock has expired. Router and mains Client network recovery checkpoints wait while a valid upcoming schedule would otherwise be lost. Power loss and watchdog resets can still clear the clock. Read the schedule back after any raw Zigbee write to verify that the socket accepted and saved it.
+
 Send the complete schedule to `zigbee2mqtt/<device>/set`. This example turns the outlet on at 06:00 on weekdays.
 
 ```json

@@ -64,6 +64,8 @@ const bseedRelaySchedule = () => {
     const {presets: e, access: ea} = require("zigbee-herdsman-converters/lib/exposes");
     const property = "relay_schedule";
     const attribute = 0xff05;
+    const holdover = 0xff06;
+    const clockProperty = "relay_schedule_clock";
     const days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
     const limit = 8;
     const supports = device => device?.getEndpoint?.(2)?.supportsOutputCluster?.("genTime") === true;
@@ -75,7 +77,10 @@ const bseedRelaySchedule = () => {
     const encode = entries => {
         if (!Array.isArray(entries) || entries.length > limit)
             throw new Error("Relay schedule must contain zero to eight entries");
-        const slots = entries.map(({days: selected, time, action}) => {
+        const slots = entries.map(entry => {
+            if (!entry || typeof entry !== "object" || Array.isArray(entry))
+                throw new Error("Relay schedule entries must be objects");
+            const {days: selected, time, action} = entry;
             if (!Array.isArray(selected) || selected.length === 0 || !selected.every(day => days.includes(day)) ||
                 new Set(selected).size !== selected.length)
                 throw new Error("Select at least one weekday without duplicates");
@@ -111,7 +116,7 @@ const bseedRelaySchedule = () => {
         const pad = number => String(number).padStart(2, "0");
         for (let i = 2; i < raw.length; i += 4) {
             const minute = raw[i + 1] + raw[i + 2] * 256;
-            if (raw[i] > 127 || minute >= 1440 || raw[i + 3] > 1)
+            if (raw[i] < 1 || raw[i] > 127 || minute >= 1440 || raw[i + 3] > 1)
                 throw new Error("Invalid relay schedule entry read back from socket");
             entries.push({
                 days: days.filter((_, bit) => raw[i] & 1 << bit),
@@ -131,15 +136,32 @@ const bseedRelaySchedule = () => {
         .withDescription("Weekly relay actions in local time. An empty list disables scheduling.")
         .withCategory("config");
 
+    const clock = e.text(clockProperty, ea.STATE_GET).withLabel("Relay schedule clock")
+        .withDescription("Time until clock holdover expires, or waiting for sync.")
+        .withCategory("diagnostic");
     return {
         isModernExtend: true,
-        exposes: [device => !device || supports(device) ? [expose] : []],
+        exposes: [device => !device || supports(device) ? [expose, clock] : []],
         fromZigbee: [{
             cluster: "genOnOff",
             type: ["readResponse", "attributeReport"],
             convert: (model, msg) => {
-                if (msg.endpoint.ID !== 2 || !supports(msg.device) || !(attribute in msg.data)) return;
-                return {[property]: decode(msg.data[attribute])};
+                if (msg.endpoint.ID !== 2 || !supports(msg.device)) return;
+                const state = {};
+                if (attribute in msg.data) {
+                    try {
+                        const entries = decode(msg.data[attribute]);
+                        encode(entries); // Reject overlaps in received records too.
+                        state[property] = entries;
+                    } catch {
+                        // Ignore a malformed report. Explicit set still verifies read-back.
+                    }
+                }
+                const remaining = msg.data[holdover];
+                if (Number.isInteger(remaining) && remaining >= 0 && remaining <= 64801)
+                    state[clockProperty] = remaining === 64801 ? "waiting_for_sync" :
+                        (remaining === 0 ? "expired" : String(remaining) + " s remaining");
+                return state;
             },
         }],
         toZigbee: [{
@@ -156,6 +178,11 @@ const bseedRelaySchedule = () => {
                 if (!Buffer.from(encode(actual)).equals(Buffer.from(expected)))
                     throw new Error("Socket did not save the requested relay schedule");
                 return {state: {[property]: actual}};
+            },
+        }, {
+            key: [clockProperty],
+            convertGet: async (entity, key, meta) => {
+                await relay(meta.device).read("genOnOff", [holdover]);
             },
         }],
     };

@@ -241,11 +241,11 @@ static struct {
 } schedule_sync;
 
 static void schedule_sync_failed(uint32_t now) {
-    static const uint32_t retry[] = { 300000u, 900000u, 3600000u };
+    static const uint32_t retry[] = { 30000u, 120000u, 600000u, 1800000u, 3600000u };
 
     schedule_sync.last_ms  = now;
     schedule_sync.delay_ms = retry[schedule_sync.failures];
-    if (schedule_sync.failures < 2)
+    if (schedule_sync.failures < 4)
         schedule_sync.failures++;
     schedule_sync.pending = false;
 }
@@ -261,7 +261,7 @@ static bool schedule_time_rx(const apsdeDataInd_t *ind) {
     uint32_t       now   = hal_millis();
     if (schedule_sync.pending && zb_isDeviceJoinedNwk() &&
         now - schedule_sync.last_ms < TIME_RESPONSE_MS && ind->asduLen >= 3 &&
-        (frame[0] & 0x0f) == 0x08 && frame[1] == schedule_sync.sequence &&
+        (frame[0] & 0xef) == 0x08 && frame[1] == schedule_sync.sequence &&
         frame[2] == ZCL_CMD_READ_RSP && UNICAST_MSG(ind) &&
         ind->indInfo.profile_id == HA_PROFILE_ID &&
         ind->indInfo.src_short_addr == 0 && ind->indInfo.src_ep == 1 &&
@@ -269,6 +269,7 @@ static bool schedule_time_rx(const apsdeDataInd_t *ind) {
         relay_schedule_accept_time(frame + 3, ind->asduLen - 3, now)) {
         schedule_sync.last_ms  = now;
         schedule_sync.delay_ms = TIME_REFRESH_MS;
+        (void)relay_schedule_take_sync_request();
         schedule_sync.failures = 0;
         schedule_sync.pending  = false;
     }
@@ -288,7 +289,8 @@ void telink_zigbee_hal_relay_schedule_tick(void) {
         schedule_sync.pending = false;
         return;
     }
-    if (!schedule_sync.joined) {
+    bool refresh_requested = !schedule_sync.pending && relay_schedule_take_sync_request();
+    if (!schedule_sync.joined || refresh_requested) {
         schedule_sync.joined   = true;
         schedule_sync.last_ms  = now;
         schedule_sync.delay_ms = 0;
