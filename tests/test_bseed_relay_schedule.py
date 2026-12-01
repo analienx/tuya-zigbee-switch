@@ -183,8 +183,8 @@ const definitions = require(process.argv[1]);
 const property = "relay_schedule";
 (async () => {
     for (const model of ["TS011F-BS", "TS011F-BS-PM"]) {
-        const definition = prepareDefinition(definitions.find(d => d.zigbeeModel.includes(model)));
-        const converter = definition.toZigbee.find(c => c.key.includes(property));
+        const definition = prepareDefinition(definitions.find(d => d.zigbeeModel?.includes(model)));
+        const converter = definition.toZigbee.find(c => c.key?.includes(property));
         let stored = [1, 0], writes = 0, persist = true;
         const endpoint = {
             ID: 2,
