@@ -55,3 +55,16 @@ def test_edited_family_logic_is_refused(token):
     bad = candidate().replace(token.encode(), b"/* edited */", 1)
     with pytest.raises(ValueError, match="differs from the reviewed one"):
         build_manifest(bad, "a" * 40)
+
+
+
+def test_clock_identifier_does_not_satisfy_schedule_capability():
+    code = candidate().replace(b"\nrelay_schedule\n", b"\nrelay_schedule_clock\n")
+    with pytest.raises(ValueError, match="missing BSEED capability: relay_schedule$"):
+        build_manifest(code, "a" * 40)
+
+
+def test_larger_identifier_does_not_satisfy_capability():
+    code = candidate().replace(b"\nrelay_schedule\n", b"\nrelay_schedule_extra\n")
+    with pytest.raises(ValueError, match="missing BSEED capability: relay_schedule$"):
+        build_manifest(code, "a" * 40)
