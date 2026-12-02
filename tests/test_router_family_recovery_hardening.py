@@ -44,7 +44,7 @@ def test_telink_router_rescue_never_resets_factory_new_or_joined():
     source = TELINK.read_text(encoding="utf-8")
     body = source.split("void telink_zigbee_hal_router_recovery_tick(void)", 1)[
         1
-    ].split("#endif", 1)[0]
+    ].split("\n}", 1)[0]
     assert "if (zb_isDeviceFactoryNew() || !zb_isDeviceJoinedNwk())" in body
     assert "if (zb_isDeviceFactoryNew() ||" in body
     assert "telink_zigbee_hal_router_ota_in_progress()" in body
@@ -148,7 +148,7 @@ def test_inbound_neighbor_zcl_does_not_spoof_coordinator_reachability():
 def test_isolation_rescue_requires_many_failed_probes_and_earlier_rejoins():
     source = TELINK.read_text(encoding="utf-8")
     method = source.split("void telink_zigbee_hal_router_recovery_tick(void) {", 1)[1].split(
-        "#endif", 1
+        "\n}", 1
     )[0]
     assert "ROUTER_ISOLATED_REBOOT_MS" in method
     assert "ROUTER_INBOUND_GRACE_MS" in method

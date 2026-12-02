@@ -4,6 +4,9 @@
 #include "device_config/nvm_items.h"
 #include "hal/nvm.h"
 #include "hal/printf_selector.h"
+#ifdef BSEED_RELAY_SCHEDULE
+#include "relay_schedule.h"
+#endif
 
 #include <stdbool.h>
 #include <string.h>
@@ -129,12 +132,23 @@ void relay_cluster_add_to_endpoint(zigbee_relay_cluster *cluster,
                    ATTR_WRITABLE, cluster->indicator_state);
     }
 
-    endpoint->clusters[endpoint->cluster_count].cluster_id      = ZCL_CLUSTER_ON_OFF;
-    endpoint->clusters[endpoint->cluster_count].attribute_count =
-        cluster->indicator_led != NULL ? 6 : 4;
-    endpoint->clusters[endpoint->cluster_count].attributes   = cluster->attr_infos;
-    endpoint->clusters[endpoint->cluster_count].is_server    = 1;
-    endpoint->clusters[endpoint->cluster_count].cmd_callback =
+    endpoint->clusters[endpoint->cluster_count].cluster_id = ZCL_CLUSTER_ON_OFF;
+    uint8_t on_off_attrs = cluster->indicator_led != NULL ? 6 : 4;
+#ifdef BSEED_RELAY_SCHEDULE
+    if (endpoint->endpoint == RELAY_SCHEDULE_ENDPOINT) {
+        relay_schedule_init(cluster);
+        SETUP_ATTR(on_off_attrs, RELAY_SCHEDULE_ATTR, ZCL_DATA_TYPE_OCTET_STR,
+                   ATTR_WRITABLE, relay_schedule_attribute);
+        on_off_attrs++;
+        SETUP_ATTR(on_off_attrs, RELAY_SCHEDULE_HOLDOVER_ATTR, ZCL_DATA_TYPE_UINT32,
+                   ATTR_DIAGNOSTIC, relay_schedule_holdover);
+        on_off_attrs++;
+    }
+#endif
+    endpoint->clusters[endpoint->cluster_count].attribute_count = on_off_attrs;
+    endpoint->clusters[endpoint->cluster_count].attributes      = cluster->attr_infos;
+    endpoint->clusters[endpoint->cluster_count].is_server       = 1;
+    endpoint->clusters[endpoint->cluster_count].cmd_callback    =
         relay_cluster_callback_trampoline;
     endpoint->cluster_count++;
 
@@ -151,6 +165,14 @@ void relay_cluster_add_to_endpoint(zigbee_relay_cluster *cluster,
     endpoint->clusters[endpoint->cluster_count].cmd_callback    =
         relay_cluster_level_callback_trampoline;
     endpoint->cluster_count++;
+
+#ifdef BSEED_RELAY_SCHEDULE
+    if (endpoint->endpoint == RELAY_SCHEDULE_ENDPOINT) {
+        hal_zigbee_cluster *time_client = &endpoint->clusters[endpoint->cluster_count++];
+        memset(time_client, 0, sizeof(*time_client));
+        time_client->cluster_id = RELAY_SCHEDULE_TIME_CLUSTER;
+    }
+#endif
 }
 
 hal_zigbee_cmd_result_t relay_cluster_callback_trampoline(uint8_t endpoint,
@@ -409,6 +431,13 @@ void relay_cluster_set_binding_intent(zigbee_relay_cluster *cluster,
 
 void relay_cluster_on_write_attr(zigbee_relay_cluster *cluster,
                                  uint16_t attribute_id) {
+#ifdef BSEED_RELAY_SCHEDULE
+    if (cluster->endpoint == RELAY_SCHEDULE_ENDPOINT &&
+        attribute_id == RELAY_SCHEDULE_ATTR) {
+        relay_schedule_attribute_written();
+        return;
+    }
+#endif
     if (attribute_id == ZCL_ATTR_ONOFF_PHYSICAL_RELAY_MODE) {
         if (cluster->physical_relay_mode >
             ZCL_ONOFF_PHYSICAL_RELAY_MODE_DETACHED_OFF) {

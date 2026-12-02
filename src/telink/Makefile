@@ -258,6 +258,11 @@ COMMON_SOURCES := \
 	$(SRC_DIR)/zigbee/zcl_write_string_gate.c \
 	$(SRC_DIR)/zigbee/zcl_write_dispatch.c
 
+ifeq ($(strip $(BSEED_RELAY_SCHEDULE)),1)
+DEVICE_DEFS += -DBSEED_RELAY_SCHEDULE
+COMMON_SOURCES += $(SRC_DIR)/zigbee/relay_schedule.c
+endif
+
 ALL_TELINK_SOURCES := $(TELINK_SOURCES) $(COMMON_SOURCES)
 
 include sdk.mk

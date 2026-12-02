@@ -21,6 +21,10 @@
 #include "app.h"
 #include "hal/zigbee.h"
 #include "telink_zigbee_hal.h"
+#ifdef BSEED_RELAY_SCHEDULE
+#include "zigbee/relay_schedule.h"
+#endif
+
 #include "version_cfg.h"
 
 // Forward definitions
@@ -647,6 +651,13 @@ static bool router_reboot_scheduled;
 void telink_zigbee_hal_router_recovery_tick(void) {
     uint32_t now = hal_millis();
 
+#ifdef BSEED_RELAY_SCHEDULE
+    bool schedule_blocks_checkpoint = relay_schedule_preserve_clock(now);
+#else
+    bool schedule_blocks_checkpoint = false;
+#endif
+
+
     if (!router_observation_started) {
         router_observation_started  = true;
         router_observation_epoch_ms = now;
@@ -750,7 +761,8 @@ void telink_zigbee_hal_router_recovery_tick(void) {
         (uint32_t)(now - wedge_started_ms) >=
         ROUTER_ONE_SHOT_DEADLINE_MS + reboot_stagger_ms;
 
-    if (stalled_sdk_checkpoint || quarantine_eligible) {
+    if ((stalled_sdk_checkpoint || quarantine_eligible) &&
+        !schedule_blocks_checkpoint) {
         bseed_budget_result_t result = bseed_router_rescue_budget_try_consume();
         if (result == BSEED_BUDGET_CONSUMED ||
             (result == BSEED_BUDGET_EXHAUSTED && slow_ready &&
@@ -791,6 +803,7 @@ void telink_zigbee_hal_router_recovery_tick(void) {
             return;
         }
         if (!quarantined_no_owner && !router_reboot_scheduled &&
+            !schedule_blocks_checkpoint &&
             (uint32_t)(now - router_recovery_since_ms) >=
             ROUTER_RECOVERY_STALL_MS + reboot_stagger_ms) {
             if (bseed_router_rescue_budget_consume()) {
@@ -865,7 +878,8 @@ void telink_zigbee_hal_router_recovery_tick(void) {
      * JOINED Router. A long coordinator outage by itself is insufficient:
      * require both failed rejoin attempts and prolonged absence of *all*
      * incoming application traffic before one checkpointed rescue reboot. */
-    if (bseed_router_joined_rescue_eligible(
+    if (!schedule_blocks_checkpoint &&
+        bseed_router_joined_rescue_eligible(
             router_reboot_scheduled, router_one_shot_active,
             router_one_shot_attempts,
             ROUTER_MIN_REJOIN_ATTEMPTS, now,
@@ -1058,6 +1072,13 @@ static void client_coordinator_node_desc_response(void *arg) {
 void telink_zigbee_hal_client_recovery_tick(void) {
     uint32_t now = hal_millis();
 
+#ifdef BSEED_RELAY_SCHEDULE
+    bool schedule_blocks_checkpoint = relay_schedule_preserve_clock(now);
+#else
+    bool schedule_blocks_checkpoint = false;
+#endif
+
+
     if (!client_coord_started) {
         bseed_recovery_init(&client_coord_core, g_zbMacPib.extAddress, now, false);
         client_coord_started   = true;
@@ -1198,7 +1219,7 @@ void telink_zigbee_hal_client_recovery_tick(void) {
     bool slow_ready = bseed_wedge_credit_tick(
         now, wedged || checkpoint_after_previous_owner ||
         checkpoint_local_queue || checkpoint_deferred_zdo);
-    if (wedged && !client_reboot_scheduled &&
+    if (wedged && !client_reboot_scheduled && !schedule_blocks_checkpoint &&
         (uint32_t)(now - network_last_start_attempt) >=
         owner_limit + stagger) {
         bseed_budget_result_t result = bseed_router_rescue_budget_try_consume();
@@ -1215,7 +1236,7 @@ void telink_zigbee_hal_client_recovery_tick(void) {
 
     /* An uncorrelated BDB callback cannot release a new radio owner. An
      * earlier accepted backoff can only be superseded after a checkpoint. */
-    if (!client_reboot_scheduled &&
+    if (!client_reboot_scheduled && !schedule_blocks_checkpoint &&
         (checkpoint_after_previous_owner || checkpoint_local_queue ||
          checkpoint_deferred_zdo)) {
         bseed_budget_result_t result = bseed_router_rescue_budget_try_consume();

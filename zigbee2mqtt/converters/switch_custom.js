@@ -59,6 +59,135 @@ const bseedSocketRelayOnOff = () => {
 };
 // BSEED_SOCKET_RECONNECT_READ_END
 
+
+const bseedRelaySchedule = () => {
+    const {presets: e, access: ea} = require("zigbee-herdsman-converters/lib/exposes");
+    const property = "relay_schedule";
+    const attribute = 0xff05;
+    const holdover = 0xff06;
+    const clockProperty = "relay_schedule_clock";
+    const days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+    const limit = 8;
+    const supports = device => device?.getEndpoint?.(2)?.supportsOutputCluster?.("genTime") === true;
+    const relay = device => {
+        if (!supports(device)) throw new Error("Relay schedule is unavailable on this firmware");
+        return device.getEndpoint(2);
+    };
+
+    const encode = entries => {
+        if (!Array.isArray(entries) || entries.length > limit)
+            throw new Error("Relay schedule must contain zero to eight entries");
+        const slots = entries.map(entry => {
+            if (!entry || typeof entry !== "object" || Array.isArray(entry))
+                throw new Error("Relay schedule entries must be objects");
+            const {days: selected, time, action} = entry;
+            if (!Array.isArray(selected) || selected.length === 0 || !selected.every(day => days.includes(day)) ||
+                new Set(selected).size !== selected.length)
+                throw new Error("Select at least one weekday without duplicates");
+            if (typeof time !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time))
+                throw new Error("Relay schedule time must be HH:MM");
+            if (action !== "ON" && action !== "OFF") throw new Error("Relay schedule action must be ON or OFF");
+            const [hour, minute] = time.split(":").map(Number);
+            return {
+                mask: selected.reduce((mask, day) => mask | 1 << days.indexOf(day), 0),
+                minute: hour * 60 + minute,
+                action: action === "ON" ? 1 : 0,
+            };
+        });
+        slots.sort((a, b) => a.minute - b.minute || a.mask - b.mask);
+        let minute = -1;
+        let usedDays = 0;
+        for (const slot of slots) {
+            if (slot.minute !== minute) {
+                minute = slot.minute;
+                usedDays = 0;
+            }
+            if (usedDays & slot.mask) throw new Error("Relay schedule entries overlap");
+            usedDays |= slot.mask;
+        }
+        return [1, slots.length, ...slots.flatMap(slot => [slot.mask, slot.minute & 0xff, slot.minute >> 8, slot.action])];
+    };
+
+    const decode = raw => {
+        if ((!Buffer.isBuffer(raw) && !Array.isArray(raw)) || raw.length < 2 || raw[0] !== 1 ||
+            raw[1] > limit || raw.length !== 2 + raw[1] * 4)
+            throw new Error("Relay schedule read-back is missing or invalid");
+        const entries = [];
+        const pad = number => String(number).padStart(2, "0");
+        for (let i = 2; i < raw.length; i += 4) {
+            const minute = raw[i + 1] + raw[i + 2] * 256;
+            if (raw[i] < 1 || raw[i] > 127 || minute >= 1440 || raw[i + 3] > 1)
+                throw new Error("Invalid relay schedule entry read back from socket");
+            entries.push({
+                days: days.filter((_, bit) => raw[i] & 1 << bit),
+                time: pad(Math.floor(minute / 60)) + ":" + pad(minute % 60),
+                action: raw[i + 3] === 1 ? "ON" : "OFF",
+            });
+        }
+        return entries;
+    };
+
+    const entry = e.composite("entry", "entry", ea.ALL)
+        .withFeature(e.list("days", ea.ALL, e.enum("day", ea.ALL, days)).withLengthMin(1).withLengthMax(7))
+        .withFeature(e.text("time", ea.ALL).withDescription("Local time in HH:MM"))
+        .withFeature(e.enum("action", ea.ALL, ["ON", "OFF"]));
+    const expose = e.list(property, ea.ALL, entry).withLengthMax(limit)
+        .withLabel("Relay schedule")
+        .withDescription("Weekly relay actions in local time. An empty list disables scheduling.")
+        .withCategory("config");
+
+    const clock = e.text(clockProperty, ea.STATE_GET).withLabel("Relay schedule clock")
+        .withDescription("Time until clock holdover expires, or waiting for sync.")
+        .withCategory("diagnostic");
+    return {
+        isModernExtend: true,
+        exposes: [device => !device || supports(device) ? [expose, clock] : []],
+        fromZigbee: [{
+            cluster: "genOnOff",
+            type: ["readResponse", "attributeReport"],
+            convert: (model, msg) => {
+                if (msg.endpoint.ID !== 2 || !supports(msg.device)) return;
+                const state = {};
+                if (attribute in msg.data) {
+                    try {
+                        const entries = decode(msg.data[attribute]);
+                        encode(entries); // Reject overlaps in received records too.
+                        state[property] = entries;
+                    } catch {
+                        // Ignore a malformed report. Explicit set still verifies read-back.
+                    }
+                }
+                const remaining = msg.data[holdover];
+                if (Number.isInteger(remaining) && remaining >= 0 && remaining <= 64801)
+                    state[clockProperty] = remaining === 64801 ? "waiting_for_sync" :
+                        (remaining === 0 ? "expired" : String(remaining) + " s remaining");
+                return state;
+            },
+        }],
+        toZigbee: [{
+            key: [property],
+            convertGet: async (entity, key, meta) => {
+                await relay(meta.device).read("genOnOff", [attribute]);
+            },
+            convertSet: async (entity, key, value, meta) => {
+                const endpoint = relay(meta.device);
+                const expected = encode(value);
+                await endpoint.write("genOnOff", {[attribute]: {value: expected, type: 0x41}});
+                const response = await endpoint.read("genOnOff", [attribute]);
+                const actual = decode(response[attribute]);
+                if (!Buffer.from(encode(actual)).equals(Buffer.from(expected)))
+                    throw new Error("Socket did not save the requested relay schedule");
+                return {state: {[property]: actual}};
+            },
+        }, {
+            key: [clockProperty],
+            convertGet: async (entity, key, meta) => {
+                await relay(meta.device).read("genOnOff", [holdover]);
+            },
+        }],
+    };
+};
+
 // BSEED_PM_METER_START
 // Legacy v8u4 Routers use different scales. Fixed scales are safe only for
 // explicit build contracts; unknown builds must use actual scale reads.
@@ -8701,6 +8830,7 @@ const definitions = [
             romasku.linkDiagnostics(),
             romasku.networkIndicator("network_led", "switch"),
             bseedSocketRelayOnOff(),
+            bseedRelaySchedule(),
             // BSEED PM fallback: bounded freshness, not a substitute for change reports.
             bseedPmElectricityMeter(),
             romasku.relayIndicatorMode("relay_indicator_mode", "relay"),
@@ -8822,6 +8952,7 @@ const definitions = [
             romasku.linkDiagnostics(),
             romasku.networkIndicator("network_led", "switch"),
             bseedSocketRelayOnOff(),
+            bseedRelaySchedule(),
             romasku.relayIndicatorMode("relay_indicator_mode", "relay"),
             romasku.relayIndicator("relay_indicator", "relay"),
             romasku.relayPhysicalMode("relay_physical_mode", "relay"),

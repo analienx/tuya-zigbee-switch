@@ -17,7 +17,11 @@ typedef struct {
     uint8_t              binding_intent_state;
     uint8_t              current_level;
     hal_zigbee_attribute level_attr_infos[1];
+#ifdef BSEED_RELAY_SCHEDULE
+    hal_zigbee_attribute attr_infos[8];
+#else
     hal_zigbee_attribute attr_infos[6];
+#endif
     relay_t *            relay;
     led_t *              indicator_led;
     uint8_t              indicator_state;
