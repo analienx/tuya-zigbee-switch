@@ -2,57 +2,96 @@
 
 **Reliable, hardware-specific firmware for BSEED sockets and switches—built on [Romasku's Tuya Zigbee Switch](https://github.com/romasku/tuya-zigbee-switch).**
 
-Exact device identity. Independent relay control. PM telemetry. Router and mains-Client recovery. Reproducible firmware releases, with hardware acceptance kept distinct from a successful build or OTA transfer.
+Device-local weekly ON/OFF schedules, independent relay control, power monitoring, resilient Zigbee Router and mains-powered Client operation. Exact device identity and reproducible firmware releases, with hardware acceptance kept distinct from successful OTA.
 
-[**Get started**](#getting-started) · [**Firmware availability**](docs/bseed_socket_release_status.md) · [**Release notes**](docs/releases/README.md) · [**Documentation**](docs/README.md) · [**Contribute**](CONTRIBUTING.md)
+[**Weekly scheduling**](#device-local-weekly-scheduling) · [**Get started**](#getting-started) · [**Firmware availability**](docs/bseed_socket_release_status.md) · [**Release notes**](docs/releases/README.md) · [**Documentation**](docs/README.md) · [**Contribute**](CONTRIBUTING.md)
 
 [![Tests](https://github.com/analienx/tuya-zigbee-switch/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/analienx/tuya-zigbee-switch/actions/workflows/test.yml)
 [![PM role matrix](https://github.com/analienx/tuya-zigbee-switch/actions/workflows/bseed-pm-matrix.yml/badge.svg?branch=main)](https://github.com/analienx/tuya-zigbee-switch/actions/workflows/bseed-pm-matrix.yml)
 [![Telink Router TC32](https://github.com/analienx/tuya-zigbee-switch/actions/workflows/telink-router-ci.yml/badge.svg?branch=main)](https://github.com/analienx/tuya-zigbee-switch/actions/workflows/telink-router-ci.yml)
 
+## Device-local weekly scheduling
+
+The latest sealed BSEED TS011F socket candidates support **up to eight weekly
+ON/OFF actions stored directly on each socket**. Pick one or more weekdays,
+a local time and the relay action in Zigbee2MQTT.
+
+| PM sockets | Non-PM sockets |
+| --- | --- |
+| Router `1.2.5-bseedr25` | Router `1.1.3-bseedr22` |
+| Mains Client `1.2.5-bseedcli28` | Mains Client `1.1.3-bseedc20` |
+
+- **No Home Assistant automation required for execution:** after clock synchronization,
+  the socket runs its saved schedule locally, with up to 18 hours of clock holdover
+  if its network is unavailable.
+- **Zigbee2MQTT controls:** open the socket's Exposes tab for **Relay schedule**
+  and **Relay schedule clock**. Use the scheduling-capable CI converter and
+  re-interview after OTA.
+- **Clock awareness:** the diagnostic reports remaining holdover, waiting for sync
+  or expiration. After a reset, another synchronization is required.
+- **Verified save:** the converter reads the stored schedule back after writing;
+  an empty list disables scheduling.
+
+For example, one schedule entry can turn a socket ON every weekday at 06:00:
+
+```json
+{"relay_schedule":[{"days":["mon","tue","wed","thu","fri"],"time":"06:00","action":"ON"}]}
+```
+
+These four builds are sealed candidates, not newly published public OTA images.
+On 2026-12-02 both PM Router and Client canaries returned the new scheduling
+properties; the Router returned a saved daily ON action and a synchronized clock.
+The Client returned an empty schedule and was waiting for sync. This verifies
+read-back, not execution of a scheduled transition or full hardware acceptance.
+Home Assistant's native MQTT discovery does not necessarily expose the nested
+schedule; configure it in Zigbee2MQTT unless a dedicated HA editor is installed.
+
+[Full scheduling guide](docs/bseed_socket_release_status.md#weekly-relay-schedule-candidates) · [Converter deployment](docs/z2m_converter_updates.md)
+
 ## Firmware architecture
 
-One common firmware foundation, hardware-specific profiles and independently validated releases. The diagram shows the existing platform and the proposed AVATTO extension; it does not imply that every feature is available on every board.
+One common firmware foundation with hardware-specific profiles and independently
+validated releases.
 
 ```mermaid
 flowchart TD
     A["Romasku firmware foundation / Telink SDK"]
-    subgraph CORE["Shared Telink firmware capabilities"]
-      N["Router recovery and child parenting"]
+    subgraph CORE["Shared BSEED firmware"]
+      N["Router resilience and child parenting"]
       C["Mains Client parent selection and rejoin"]
       O["OTA, persistence and diagnostics"]
-      S["Switch, relay, binding and LED engine"]
+      S["Relay, binding and LED engine"]
     end
     A --> CORE
-    CORE --> P["BSEED TS011F-BS-PM / TS011F-BS"]
-    CORE --> W["BSEED TS0726 wall switches"]
-    CORE -.-> V["AVATTO ZWSM16-1 / ZWSM16-2 — planned"]
+    CORE --> P["TS011F-BS-PM / TS011F-BS sockets"]
+    CORE --> W["TS0726 wall switches"]
+    P --> F["Device-local weekly relay schedules"]
+    P --> M["Power monitoring on PM boards"]
     P --> PR["Router and mains Client release lines"]
-    W --> WR["Separately controlled release train"]
-    V -.-> VR["1-gang Router / Client"]
-    V -.-> VC["2-gang Router / Client"]
+    W --> WR["Separate wall-switch release train"]
     PR --> G["Exact-SHA hosted CI → sealed artifact → hardware acceptance"]
     WR --> G
-    VR -.-> G
-    VC -.-> G
     classDef foundation fill:#334155,color:#fff,stroke:#64748b
     classDef shared fill:#dbeafe,color:#172554,stroke:#2563eb
     classDef existing fill:#e2e8f0,color:#0f172a,stroke:#64748b
-    classDef planned fill:#ccfbf1,color:#134e4a,stroke:#0d9488,stroke-dasharray:5 3
+    classDef feature fill:#ccfbf1,color:#134e4a,stroke:#0d9488
     class A,G foundation
     class N,C,O,S shared
     class P,W,PR,WR existing
-    class V,VR,VC planned
+    class F,M feature
 ```
 
-**Solid lines:** existing platform paths (see release status for hardware acceptance). **Dashed lines:** proposed AVATTO hardened release train, not released or authorized for installation. The existing upstream AVATTO relay profiles are not new hardened releases. GPIO mappings, relay behavior, metering and OTA identities remain board-specific. Native motion firmware is maintained separately from this switch/relay architecture.
+GPIO mappings, relay behavior, metering and OTA identities remain board-specific.
+See the release-status table for candidate and hardware acceptance status.
+Native motion firmware has a separate architecture.
 
-[Shared link policy](docs/bseed_link_policy.md) · [AVATTO implementation roadmap (#169)](https://github.com/analienx/tuya-zigbee-switch/issues/169) · [Device support database](docs/supported_devices.md)
+[Shared link policy](docs/bseed_link_policy.md) · [Device support database](docs/supported_devices.md)
 
 ## Start with the right guide
 
 | I want to… | Open |
 | --- | --- |
+| Configure a device-local weekly relay schedule | [Weekly scheduling](#device-local-weekly-scheduling) |
 | Check whether my firmware is published or experimental | [Firmware availability](docs/bseed_socket_release_status.md) |
 | Install an accepted public Router image | [Zigbee2MQTT update guide](docs/updating.md) |
 | Understand the latest stability improvements | [2026-11-02 candidate release notes](docs/releases/2026-11-02-link-policy-candidates.md) |
@@ -78,7 +117,7 @@ The public BSEED OTA index offers **Router** firmware and matching stock-convers
 | Area | What it provides |
 | --- | --- |
 | **Power monitoring** | BSEED PM hardware integration for voltage, current, active power and cumulative energy, with device-specific scaling and reporting gates |
-| **Device-local weekly scheduling** | Up to eight weekday/time ON/OFF actions, local clock holdover up to 18 hours, Zigbee2MQTT schedule editor and clock diagnostic on supported candidates; [setup and limitations](docs/bseed_socket_release_status.md#weekly-relay-schedule-candidates) |
+| **Weekly relay scheduling** | Eight local weekday/time ON/OFF entries, clock holdover and schedule read-back on supported socket candidates |
 | **Relay and button independence** | Configure logical Zigbee behavior separately from the physical relay, supporting smart-bulb and detached-switch use cases |
 | **Router resilience** | Telink recovery and child-parenting hardening, including a historically tested IKEA RODRET sleepy-child canary |
 | **Mains-Client recovery** | Failure-driven parent rejoin and rescan logic; no generic factory reset or forced reboot on every lost message |
@@ -112,6 +151,8 @@ Releases record the exact board and role, the source commit, the hosted build, a
 [Release-process guide](docs/contribute/release.md) · [Evidence-led release notes](docs/releases/README.md) · [PM role matrix](docs/bseed_pm_variant_matrix.md)
 
 ## Project documentation
+
+Other hardware development is tracked separately, including the [AVATTO implementation roadmap (#169)](https://github.com/analienx/tuya-zigbee-switch/issues/169). Planned extensions are not a claim of released support.
 
 The [documentation hub](docs/README.md) groups setup, OTA operations, hardware validation, architecture and contributing guides. For broader upstream devices, use the [supported-device database](docs/supported_devices.md) and [porting guide](docs/contribute/porting.md); entries there are not blanket authorization for BSEED-specific images.
 
