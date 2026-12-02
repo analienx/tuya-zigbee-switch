@@ -340,23 +340,29 @@ static void tick(uint32_t time) {
 }
 
 int main(void) {
+    const uint32_t window = TIME_RESPONSE_MS;
+    assert(window >= 10000u); // APS retries and a busy coordinator queue.
     tick(1);
     assert(sends == 1);
-    tick(3001);
-    tick(33000);
+    tick(window);
+    tick(1 + window);
+    tick(window + 30000u);
     assert(sends == 1);
-    tick(33001);
+    uint32_t sent = 1 + window + 30000u;
+    tick(sent);
     assert(sends == 2); // First retry after 30 seconds.
 
     request = true; // Schedule edit while a Read is in flight.
-    tick(33002);
+    tick(sent + 1);
     assert(sends == 2);
-    tick(36001);
-    tick(36002);
+    tick(sent + window);
+    tick(sent + window + 1);
     assert(sends == 3); // Timeout releases the edit-triggered request.
+    sent += window + 1;
     apsdeDataInd_t reply = {.indInfo = {0x000a, 0, HA_PROFILE_ID, 2, 1, 1},
                             .unicast = true, .asduLen = 4,
                             .asdu = {0x98, serial, 1, 42}};
+    now = sent + window - 1; // A reply delayed by an APS retry still counts.
     assert(schedule_time_rx(&reply) && accepted == 0);
     reply.asdu[0] = 0x18;
     reply.asdu[1]--;
@@ -364,16 +370,20 @@ int main(void) {
     reply.asdu[1] = serial;
     assert(schedule_time_rx(&reply) && accepted == 1);
 
-    tick(36003);
+    tick(now + 1);
     assert(sends == 3);
     request = true;
-    tick(36004);
+    tick(now + 1);
     assert(sends == 4); // Schedule edit interrupts a long refresh interval.
+    sent = now;
+    now = sent + window; // Too late: the window has closed.
+    reply.asdu[1] = serial;
+    assert(schedule_time_rx(&reply) && accepted == 1);
     joined = false;
-    tick(37000);
+    tick(now + 1);
     assert(ticks > 0 && sends == 4);
     enabled = false;
-    tick(38000);
+    tick(now + 1);
     assert(sends == 4);
     return 0;
 }

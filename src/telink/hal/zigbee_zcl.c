@@ -228,7 +228,10 @@ static void zcl_incoming_message_callback(zclIncoming_t *pInHdlrMsg) {
 }
 
 #ifdef BSEED_RELAY_SCHEDULE
-#define TIME_RESPONSE_MS    3000u
+/* A weak multi-hop route or a busy coordinator queue can delay the reply by
+ * several seconds. The window bounds staleness only: the clock error is the
+ * reply's actual transit time, so a longer window costs no accuracy. */
+#define TIME_RESPONSE_MS    10000u
 #define TIME_REFRESH_MS     (6u * 60u * 60u * 1000u)
 
 static struct {
