@@ -66,8 +66,8 @@ The public BSEED OTA index offers **Router** firmware and matching stock-convers
 
 | Hardware family | Zigbee manufacturer / model | Published firmware | BSEED Router / mains Client candidates |
 | --- | --- | --- | --- |
-| TS011F-BS-PM · power monitoring | `b28wrpvx` / `TS011F-BS-PM` | `1.2.5-bseedv8u4` | sealed `1.2.5-bseedr22` / `1.2.5-bseedcli25`; sealed `1.2.5-bseedr23` / `1.2.5-bseedcli26` (2026-11-17); sealed `1.2.5-bseedr24` / `1.2.5-bseedcli27` (2026-11-19); weekly schedule candidates `1.2.5-bseedr25` / `1.2.5-bseedcli28` |
-| TS011F-BS · no metering | `o1jzcxou` / `TS011F-BS` | `1.1.3-bseedv8` | sealed `1.1.3-bseedr19` / `1.1.3-bseedc17`; sealed `1.1.3-bseedr20` / `1.1.3-bseedc18` (2026-11-17); sealed `1.1.3-bseedr21` / `1.1.3-bseedc19` (2026-11-19); weekly schedule candidates `1.1.3-bseedr22` / `1.1.3-bseedc20` |
+| TS011F-BS-PM · power monitoring | `b28wrpvx` / `TS011F-BS-PM` | `1.2.5-bseedv8u4` | sealed `1.2.5-bseedr22` / `1.2.5-bseedcli25`; sealed `1.2.5-bseedr23` / `1.2.5-bseedcli26` (2026-11-17); sealed `1.2.5-bseedr24` / `1.2.5-bseedcli27` (2026-11-19); sealed `1.2.5-bseedr25` / `1.2.5-bseedcli28` (2026-12-02, weekly schedule) |
+| TS011F-BS · no metering | `o1jzcxou` / `TS011F-BS` | `1.1.3-bseedv8` | sealed `1.1.3-bseedr19` / `1.1.3-bseedc17`; sealed `1.1.3-bseedr20` / `1.1.3-bseedc18` (2026-11-17); sealed `1.1.3-bseedr21` / `1.1.3-bseedc19` (2026-11-19); sealed `1.1.3-bseedr22` / `1.1.3-bseedc20` (2026-12-02, weekly schedule) |
 | TS0726 · three-gang switch/dimmer | `iedhxgyi` / `TS0726-3-BS` | `1.1.8-bseedv8` | Separately controlled TS0726 candidate train |
 | ZG-204ZL-3.0 · [motion binding, time and lux conditions, brightness and fades](firmware/zg204zl_native/README.md) | `ZG-204ZL-z` | [v0156 · SWire](https://github.com/analienx/tuya-zigbee-switch/releases/tag/zg204zl-v0156) | — |
 
