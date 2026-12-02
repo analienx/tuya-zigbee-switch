@@ -78,6 +78,7 @@ The public BSEED OTA index offers **Router** firmware and matching stock-convers
 | Area | What it provides |
 | --- | --- |
 | **Power monitoring** | BSEED PM hardware integration for voltage, current, active power and cumulative energy, with device-specific scaling and reporting gates |
+| **Device-local weekly scheduling** | Up to eight weekday/time ON/OFF actions, local clock holdover up to 18 hours, Zigbee2MQTT schedule editor and clock diagnostic on supported candidates; [setup and limitations](docs/bseed_socket_release_status.md#weekly-relay-schedule-candidates) |
 | **Relay and button independence** | Configure logical Zigbee behavior separately from the physical relay, supporting smart-bulb and detached-switch use cases |
 | **Router resilience** | Telink recovery and child-parenting hardening, including a historically tested IKEA RODRET sleepy-child canary |
 | **Mains-Client recovery** | Failure-driven parent rejoin and rescan logic; no generic factory reset or forced reboot on every lost message |

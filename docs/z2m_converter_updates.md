@@ -20,6 +20,18 @@ versions that add-on bundles. CI tests it against the versions pinned in
      `Loaded external converter 'switch_custom.js'` and `Zigbee2MQTT started!`;
    - restores the backup and restarts again if either line is missing.
 
+## Weekly schedule capability contract
+
+The first scheduling builds are PM r25/cli28 and non-PM r22/c20.
+The updater must reject older converters even if their PM scaling family
+recognises the target build. CI manifests advertise both `relay_schedule`
+and `relay_schedule_clock`. Deploy the exact hosted artifact before OTA,
+not while a transfer is active. After OTA, re-interview only the target,
+verify endpoint 2 has the Time output cluster, then perform MQTT GETs for
+both properties. A missing property is an integration failure, not a reason
+to flash again. Verify HA discovery separately; nested lists need a
+dedicated editor if discovery does not support them.
+
 ## Upgrading Zigbee2MQTT
 
 1. Find the ZHC and herdsman versions the new release bundles (its `package.json`).
