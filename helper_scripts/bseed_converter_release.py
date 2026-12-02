@@ -17,6 +17,8 @@ REQUIRED_MARKERS = (
     "bseed_pm_sample_power_w",
     "bseed_pm_telemetry_quarantine",
     "bseedSocketRelayOnOff",
+    "relay_schedule",
+    "relay_schedule_clock",
 )
 REQUIRED_PM_BUILDS = (
     "1.2.5-bseedcli15",
@@ -34,6 +36,8 @@ REQUIRED_PM_BUILDS = (
     "1.2.5-bseedr18",
     "1.2.5-bseedcli22",
     "1.2.5-bseedr19",
+    "1.2.5-bseedr25",
+    "1.2.5-bseedcli28",
 )
 
 
@@ -89,7 +93,9 @@ def build_manifest(code: bytes, source_sha: str) -> dict:
     if "module.exports" not in text or "const bseedPmElectricityMeter" not in text:
         raise ValueError("not the generated BSEED Zigbee2MQTT converter")
     for marker in REQUIRED_MARKERS:
-        if marker not in text:
+        # A longer identifier (e.g. relay_schedule_clock) is not evidence
+        # for the shorter capability (relay_schedule).
+        if not re.search(r"(?<![\w$])" + re.escape(marker) + r"(?![\w$])", text):
             raise ValueError(f"missing BSEED capability: {marker}")
     family = pm_build_family(text)
     builds = sorted(b for b in REQUIRED_PM_BUILDS if family_accepts(family, b))
