@@ -650,6 +650,7 @@ static bool router_reboot_scheduled;
 
 void telink_zigbee_hal_router_recovery_tick(void) {
     uint32_t now = hal_millis();
+
 #ifdef BSEED_RELAY_SCHEDULE
     bool schedule_blocks_checkpoint = relay_schedule_preserve_clock(now);
 #else
@@ -1070,6 +1071,7 @@ static void client_coordinator_node_desc_response(void *arg) {
 
 void telink_zigbee_hal_client_recovery_tick(void) {
     uint32_t now = hal_millis();
+
 #ifdef BSEED_RELAY_SCHEDULE
     bool schedule_blocks_checkpoint = relay_schedule_preserve_clock(now);
 #else
