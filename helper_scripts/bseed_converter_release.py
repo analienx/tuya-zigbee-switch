@@ -20,6 +20,8 @@ REQUIRED_MARKERS = (
     "bseed_pm_telemetry_quarantine",
     "bseedSocketRelayOnOff",
     *INCIDENT_MARKERS,
+    "relay_schedule",
+    "relay_schedule_clock",
 )
 REQUIRED_PM_BUILDS = (
     "1.2.5-bseedcli15",
@@ -37,6 +39,8 @@ REQUIRED_PM_BUILDS = (
     "1.2.5-bseedr18",
     "1.2.5-bseedcli22",
     "1.2.5-bseedr19",
+    "1.2.5-bseedr25",
+    "1.2.5-bseedcli28",
 )
 
 
