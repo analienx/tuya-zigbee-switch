@@ -363,3 +363,14 @@ def test_stock_router_rejoin_requires_original_successful_transport(tmp_path):
     with pytest.raises(ValueError):
         validate_recovery(*args, lock, True, 'Router', 'Router')
     assert '--stock-router-profile' in campaign.rejoin_cmd(profile, profile['ieee'], tmp_path / 'e.json')
+
+    work = Path(profile['workdir'])
+    work.mkdir(parents=True, exist_ok=True)
+    active_lock = work / 'ACTIVE_LOCK.json'
+    active_lock.write_text(json.dumps(lock), encoding='utf8')
+    cmd = campaign.reinterview_cmd(profile, profile['ieee'], tmp_path / 'metadata.json')
+    assert Path(cmd[2]).name == 'bseed_z2m_metadata_refresh.py'
+    assert cmd[cmd.index('--expect-manufacturer') + 1] == 'b28wrpvx'
+    active_lock.write_text(json.dumps(dict(lock, token='foreign')), encoding='utf8')
+    with pytest.raises(ValueError, match='matched target OTA success response'):
+        campaign.reinterview_cmd(profile, profile['ieee'], tmp_path / 'metadata.json')

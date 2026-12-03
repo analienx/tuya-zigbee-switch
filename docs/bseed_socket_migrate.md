@@ -102,6 +102,11 @@ the original stock state to the custom state_relay. Group snapshot,
 target-only interview, reporting configuration, PM readiness and energy
 retention checks remain required. Reboot continuity is not guaranteed.
 
+If the socket is reachable after a successful transfer but the first metadata
+refresh failed, use the original profile with `--mode reinterview --confirm-ieee EXACT_IEEE`.
+The campaign matches the original OTA response and refreshes the exact target
+even when Zigbee2MQTT still caches the stock manufacturer and model.
+
 If the stock device loses its association after a successful transfer, use
 the original profile with the canonical campaign command:
 `--mode rejoin --confirm-ieee EXACT_IEEE`. It verifies the original transfer,

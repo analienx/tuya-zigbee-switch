@@ -583,6 +583,13 @@ def reinterview_cmd(profile, confirmation, evidence):
         raise ValueError('Cross-role OTA follows scoped rejoin and metadata workflow')
     if confirmation != profile['ieee']:
         raise ValueError('Confirm exact IEEE for target-only post-OTA interview')
+    lock = Path(profile['workdir']) / 'ACTIVE_LOCK.json'
+    if stock_router_conversion(profile):
+        from bseed_z2m_postota_reinterview import validate_campaign
+        validate_campaign(json.loads(lock.read_text(encoding='utf8')),
+                          profile['ieee'], profile['device'], profile['sha256'])
+        # A reachable socket can still have the stock identity cached.
+        return metadata_cmd(profile, confirmation, evidence)
     cmd=[sys.executable,'-u',str(ROOT/'helper_scripts/bseed_z2m_postota_reinterview.py')]
     for key,flag in [('device','device'),('ieee','ieee'),('manufacturer','manufacturer'),
                      ('model','model'),('postflash_role','expect-role'),('postflash_build','expect-build'),
@@ -593,7 +600,7 @@ def reinterview_cmd(profile, confirmation, evidence):
             cmd[cmd.index('--'+flag)+1]=str(profile[key])
     cmd.extend(['--image-sha256',str(profile['sha256'])])
     cmd.extend(['--confirm-ieee',confirmation,'--campaign-lock',
-                str(Path(profile['workdir'])/'ACTIVE_LOCK.json'),'--output',str(evidence),
+                str(lock),'--output',str(evidence),
                 '--settle-seconds',str(profile.get('postota_settle_seconds',10))])
     return cmd
 
@@ -976,10 +983,7 @@ def main():
         if flashed: raise SystemExit(flashed)  # Primitive never retries; progress-gated supervisor may resume after reconciliation.
         import uuid
         interview = work / ('postota_interview_' + uuid.uuid4().hex + '.json')
-        # Stock may still have the original converter identity in the inventory.
-        # The metadata path supports a stale source but requires fresh ZDO and interview.
-        command = (metadata_cmd if stock_router_conversion(profile) else reinterview_cmd)
-        interviewed = subprocess.call(command(profile, args.confirm_ieee, interview))
+        interviewed = subprocess.call(reinterview_cmd(profile, args.confirm_ieee, interview))
         if interviewed:
             print('POSTOTA_INTERVIEW_UNCONFIRMED', interview, flush=True)
             raise SystemExit(interviewed)  # No provisioning or hardware acceptance on stale build.
