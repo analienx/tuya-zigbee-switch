@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [six-combined, six-combined-tx, six-combined-clock, six-combined-round2]
+        profile: [sdk-reference, sdk-reply, sdk-discovery, sdk-reporting, sdk-combined]
     env:
       CANDIDATE: ${{github.sha}}
       PROFILE: ${{matrix.profile}}
@@ -43,7 +43,8 @@ jobs:
           python control/firmware/zg204zl_native/startup_diagnostic.py --source upstream --profile v0156-safe-switches > evidence/diagnostic-overlay.json
           python control/firmware/zg204zl_native/adaptive_overlay.py --source upstream > evidence/adaptive-overlay.json
           python control/firmware/zg204zl_native/adaptive_crc.py --source upstream > evidence/adaptive-crc.json
-          python control/firmware/zg204zl_native/footprint_experiment.py --source upstream/src --profile "$PROFILE"
+          python control/firmware/zg204zl_native/footprint_experiment.py --source upstream/src --profile six-combined-round2
+          python control/firmware/zg204zl_native/sdk_footprint_experiment.py --source upstream/SDK_z --profile "$PROFILE" > evidence/sdk-overlay.json
       - name: Actual TC32 build, never publish binary
         run: |
           native="$GITHUB_WORKSPACE/control/firmware/zg204zl_native"
@@ -93,7 +94,7 @@ jobs:
           node firmware/zg204zl_native/host/herdsman_vectors.mjs "$HERDSMAN_TIME_VECTORS"
           cp -a firmware/zg204zl_native "$RUNNER_TEMP/footprint"
           python firmware/zg204zl_native/adaptive_overlay.py --native-only --source "$RUNNER_TEMP/footprint/native"
-          python firmware/zg204zl_native/footprint_experiment.py --source "$RUNNER_TEMP/footprint/native" --profile "$PROFILE"
+          python firmware/zg204zl_native/footprint_experiment.py --source "$RUNNER_TEMP/footprint/native" --profile six-combined-round2
           python -m unittest discover -s "$RUNNER_TEMP/footprint" -p test_native.py -v
           # Run the authenticated v2/config-window/NV suite against the same overlay.
           python - <<'PY'
@@ -102,7 +103,7 @@ jobs:
           s=p.read_text()
           a='            path.write_text(content)\n        harness = base'
           assert s.count(a)==1
-          p.write_text(s.replace(a, '            path.write_text(content)\n        from footprint_experiment import apply\n        apply(base / "native", os.environ["PROFILE"])\n        harness = base'))
+          p.write_text(s.replace(a, '            path.write_text(content)\n        from footprint_experiment import apply\n        apply(base / "native", "six-combined-round2")\n        harness = base'))
           PY
           (cd firmware/zg204zl_native && python -m unittest -v test_adaptive.Adaptive)
       - uses: actions/upload-artifact@v4
