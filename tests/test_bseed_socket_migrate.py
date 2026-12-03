@@ -60,6 +60,8 @@ def planned(tmp_path, row, to):
 
 
 @pytest.mark.parametrize('row, to, kind', [
+    (STOCK, 'router', 'stock_pm_to_router'),
+    (STOCK, 'same', 'stock_pm_to_router'),
     (PM_CLIENT, 'same', 'pm_same_role'),
     (PM_CLIENT, 'router', 'pm_role_change'),
     (PM_ROUTER, 'client', 'pm_role_change'),
@@ -108,7 +110,6 @@ def test_route_specifics(tmp_path):
 
 
 @pytest.mark.parametrize('row, to, match', [
-    (STOCK, 'router', 'stock-to-Router'),
     (live('o1jzcxou', 'TS011F-BS', 'Router', 'x'), 'client', 'Non-PM role changes'),
     (live('_TZ3000_o1jzcxou', 'TS011F', 'Router', None), 'client', 'Unsupported board'),
     (live('b28wrpvx', 'TS011F-BS-PM', 'Coordinator', 'x'), 'same', 'not a socket role'),
@@ -311,3 +312,54 @@ def test_neighbor_page_parsing_is_strict():
                 {'status': 'ok', 'data': [0, {'entryList': []}]}):
         with pytest.raises(ValueError):
             parse_neighbor_page(bad)
+
+@pytest.mark.parametrize('baseline', ['ON', 'OFF'])
+def test_stock_router_conversion_preserves_both_relay_states(tmp_path, baseline):
+    row = dict(STOCK, friendly_name='AnotherSocket', relay_state=baseline)
+    route, profile, loaded = planned(tmp_path, row, 'router')
+    assert route['wrapper_type'] == 54179
+    assert loaded['expect_relay'] == baseline
+    assert loaded['auto_relay_off'] is False
+    assert loaded['relay_get_key'] == 'state'
+    assert loaded['postflash_relay_get_key'] == 'state_relay'
+    assert loaded['stock_router_conversion'] is True
+    assert 'preflash_build' not in loaded
+    assert 'max_reported_watts' not in loaded
+    assert 'pm_router_matrix_evidence' not in loaded
+    with pytest.raises(ValueError):
+        campaign.stock_router_conversion(dict(profile, auto_relay_off=True))
+    with pytest.raises(ValueError):
+        campaign.stock_router_conversion(dict(profile, postflash_role='EndDevice'))
+
+
+def test_stock_router_postflash_uses_distinct_relay_keys(tmp_path):
+    _, _, profile = planned(tmp_path, STOCK, 'router')
+    cmd = campaign.postflash_cmd(profile, tmp_path / 'e.json')
+    assert cmd[cmd.index('--relay-get-key') + 1] == 'state_relay'
+    assert cmd[cmd.index('--preflash-relay-get-key') + 1] == 'state'
+    assert campaign.post_ota_configure(profile) is True
+    from bseed_z2m_postflash_verify import assess_retained_state
+    assert assess_retained_state({'state': 'ON', 'energy': 5},
+                                 {'state_relay': 'ON', 'energy': 5},
+                                 'state_relay', True, 'state') == []
+    assert assess_retained_state({'state': 'OFF', 'energy': 5},
+                                 {'state_relay': 'ON', 'energy': 5},
+                                 'state_relay', True, 'state')
+
+
+def test_stock_router_rejoin_requires_original_successful_transport(tmp_path):
+    from bseed_z2m_rejoin_window import validate_recovery
+    _, _, profile = planned(tmp_path, STOCK, 'router')
+    token = 'matched-transaction'
+    lock = dict(device=profile['device'], ieee=profile['ieee'], sha256=profile['sha256'],
+                phase='ota_transfer_ok_postflash_unverified', token=token,
+                relay_get_key='state', preflash_state={'state': 'ON'},
+                response={'status': 'ok', 'transaction': token,
+                          'data': {'id': profile['ieee'], 'to': {'file_version': 0xffffffff}}})
+    args = (profile['ieee'], profile['ieee'], None, [STOCK], False)
+    assert validate_recovery(*args, lock, True, 'Router', 'Router', profile)[0] == STOCK
+    with pytest.raises(ValueError):
+        validate_recovery(*args, dict(lock, token='foreign'), True, 'Router', 'Router', profile)
+    with pytest.raises(ValueError):
+        validate_recovery(*args, lock, True, 'Router', 'Router')
+    assert '--stock-router-profile' in campaign.rejoin_cmd(profile, profile['ieee'], tmp_path / 'e.json')

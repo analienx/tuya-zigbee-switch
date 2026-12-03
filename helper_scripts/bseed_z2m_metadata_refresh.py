@@ -31,6 +31,8 @@ def read_node_with_retries(config, broker, ieee, nwk, attempts=3):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     for field in ('device','ieee','confirm-ieee','expect-role','expect-build','mqtt-config','broker','output'):p.add_argument('--'+field,required=True)
+    p.add_argument('--expect-manufacturer')
+    p.add_argument('--expect-model')
     args=p.parse_args();root=Path(__file__).resolve().parents[1]
     output=Path(args.output).expanduser().resolve()
     if output.is_relative_to(root) or output.exists():raise ValueError('Use fresh private evidence outside repository')
@@ -95,6 +97,12 @@ def main():
         live_after=read_node_with_retries(args.mqtt_config,args.broker,args.ieee,before['network_address'])
         after,correct=metadata_status(state['inventory'],args.ieee,args.expect_role,args.expect_build,live_after)
         if not correct:raise RuntimeError('Interview succeeded but cached role remains stale; do not remove device automatically')
+        if after.get('friendly_name') != args.device:
+            raise ValueError('Postflash target name mismatch')
+        if args.expect_manufacturer and after.get('manufacturer') != args.expect_manufacturer:
+            raise ValueError('Postflash manufacturer mismatch')
+        if args.expect_model and after.get('model_id') != args.expect_model:
+            raise ValueError('Postflash model mismatch')
         if before['ieee_address']!=after['ieee_address'] or before['network_address']!=after['network_address']:
             raise RuntimeError('IEEE or NWK address changed during metadata refresh')
         result='metadata_refreshed' if any(before.get(key)!=after.get(key) for key in ('type','software_build_id','interview_completed')) else 'metadata_already_correct'

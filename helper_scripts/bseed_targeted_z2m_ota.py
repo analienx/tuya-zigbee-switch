@@ -593,7 +593,11 @@ def main():
                 raise AssertionError('Fresh target source firmware/role changed since source reconciliation')
 
         meter_input = relay
-        if (campaign and campaign.get('require_pm') is True and
+        stock_router = bool(campaign and campaign.get('stock_router_conversion') is True)
+        if stock_router:
+            from bseed_ota_campaign import stock_router_conversion
+            stock_router_conversion(campaign)
+        if (campaign and campaign.get('require_pm') is True and not stock_router and
                 not getattr(args, 'pm_preflash_physical_unloaded', False) and
                 not args.waive_preflash_pm):
             # Force an actual PM ZCL read. A fresh relay GET containing cached
@@ -616,7 +620,10 @@ def main():
                 meter_input = {}
             else:
                 meter_input = {'power': state['pm_fresh']['power']}
-        if args.waive_preflash_pm:
+        if stock_router:
+            power = None
+            load_proof = 'stock_meter_advisory_not_independently_fresh'
+        elif args.waive_preflash_pm:
             # The operator has accepted unknown load; never misrepresent cached
             # telemetry as a fresh measurement or a 0 W preflight.
             power = None

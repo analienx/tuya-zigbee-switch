@@ -119,6 +119,16 @@ def require_increasing(profile, registry=None):
                     'target_role': target_role, 'target_version': native['file_version']}
         if target_role != 'Router':
             raise IdentityError('stock conversion requires stock-wrapper to Router')
+        if profile.get('stock_router_conversion') is True:
+            if not profile.get('native_image') or not profile.get('native_sha256'):
+                raise IdentityError('stock-to-Router requires native image and hash')
+            if hashlib.sha256(payload).hexdigest() != profile['native_sha256']:
+                raise IdentityError('stock-to-Router native image hash mismatch')
+            expected = bytearray(payload)
+            struct.pack_into('<H', expected, 12, 54179)
+            struct.pack_into('<I', expected, 14, 0xffffffff)
+            if transport != bytes(expected):
+                raise IdentityError('stock wrapper may change only the OTA image type and file version')
         return {'board': board, 'source': 'stock', 'target_version': native['file_version']}
 
     source = [e for e in source_line['versions'] if e.get('version_str') == profile.get('preflash_build')]

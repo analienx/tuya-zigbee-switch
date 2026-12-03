@@ -240,3 +240,26 @@ def test_policy_is_wired_before_index_and_runtime_operations():
     assert 'if needs_canonical_campaign(args.mode, args.campaign_profile):' in runner
     assert runner.index('if needs_canonical_campaign(args.mode, args.campaign_profile):') < runner.index('require_increasing(campaign)')
     assert "'--campaign-profile'" in campaign
+
+
+@pytest.mark.parametrize('mutation', ['none', 'missing_hash', 'bad_hash', 'extra_header_byte'])
+def test_generic_stock_router_requires_exact_wrapper(tmp_path, mutation):
+    p, registry = fixture(tmp_path, 'b28wrpvx', 'Router', 'Router')
+    p.update(manufacturer='_TZ3000_b28wrpvx', model='TS011F', stock_router_conversion=True,
+             native_sha256=hashlib.sha256(Path(p['native_image']).read_bytes()).hexdigest())
+    p.pop('preflash_build')
+    replace_transport(p, image_type=54179, version=0xffffffff)
+    if mutation == 'none':
+        assert require_increasing(p, registry)['source'] == 'stock'
+        return
+    if mutation == 'missing_hash':
+        p.pop('native_sha256')
+    elif mutation == 'bad_hash':
+        p['native_sha256'] = '0' * 64
+    else:
+        blob = bytearray(Path(p['image']).read_bytes())
+        blob[20] ^= 0xff
+        Path(p['image']).write_bytes(blob)
+        p['sha256'] = hashlib.sha256(blob).hexdigest()
+    with pytest.raises(IdentityError):
+        require_increasing(p, registry)

@@ -49,7 +49,8 @@ def verify_after_flash(profile, reader=None):
         # A stock-to-custom Client role conversion changes the Z2M relay
         # property from stock "state" to custom "state_relay".
         from bseed_stock_client_loaded_canary import authorized as loaded_authorized
-        post_key = 'state_relay' if loaded_authorized(profile) else profile['relay_get_key']
+        post_key = ('state_relay' if loaded_authorized(profile) or
+                    profile.get('stock_router_conversion') is True else profile['relay_get_key'])
         actual = reader.read(post_key)
         wanted = profile['expect_relay']
         if actual != wanted:

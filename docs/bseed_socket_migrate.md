@@ -27,15 +27,15 @@ tooling already uses. The migration flow additionally reads:
    unsupported cases with a reason, writes `profile.json`, the image (native,
    or a header-only wrapper whose only changed bytes are 12–17), the template
    index and `MIGRATION.json`, and runs the campaign's own `load_profile`,
-   version policy, automatic relay OFF validation and, for non-PM sockets,
+   version policy, relay-preservation validation and, for non-PM sockets,
    the recovery gate. `CHILDREN_WILL_REPARENT` names end devices that use the
    socket as their parent when it becomes a Client.
 2. `publish --device NAME` runs `prepare`, copies image and index to HA and
    checks the served image hash.
 3. `run --device NAME` waits for the shared network lease (one OTA at a
    time), then runs `transition` for a role change or `flash` otherwise,
-   with a durable log. Automatic relay OFF switches the relay OFF before the
-   flash and back ON only after `postflash_candidate`. When the transfer stops
+   with a durable log. The runner never commands the relay OFF; it preserves the fresh baseline and
+   verifies the installed build and role before any ON-only restoration. When the transfer stops
    (`update_error`, timeout) it runs `reconcile-source` and retries only while
    the attempt's maximum OTA progress strictly increases, at most
    `--max-resumes` (default 3). Any other stop prints the phase and the log.
@@ -81,13 +81,32 @@ come from the individual campaign routes.
 
 | source | `--to` | route |
 |---|---|---|
-| stock `_TZ3000_b28wrpvx` / `TS011F` Router | `client` | stock wrapper 54179 / 0xFFFFFFFF → `cli` Client, `physically_unloaded` proof by verified relay OFF |
+| stock `_TZ3000_b28wrpvx` / `TS011F` Router | `router` or `same` | stock wrapper 54179 / 0xFFFFFFFF → sealed PM Router, preserves live ON/OFF |
+| stock `_TZ3000_b28wrpvx` / `TS011F` Router | `client` | stock wrapper 54179 / 0xFFFFFFFF → `cli` Client, existing exact preserve-ON authorization |
 | custom `b28wrpvx` / `TS011F-BS-PM` | `same` | native image, meter proof |
 | custom PM Client ↔ Router | `router` / `client` | FORCE wrapper on the source query type, network-wide rejoin |
 | custom `o1jzcxou` / `TS011F-BS` | `same` | native image; runs only where the non-PM recovery gate admits it |
 
-Refused: stock → Router (no reviewed route yet), non-PM role changes, other
-boards. All transfers use 48-byte blocks with 1200 ms response pacing.
+Refused: unsupported stock boards, non-PM role changes, other boards. All transfers use 48-byte blocks with 1200 ms response pacing.
+
+## Stock PM Router migration
+
+The generic Router route is not tied to a household name, IEEE or a fixed
+firmware revision. The planner discovers one exact live device, reads its
+relay baseline, selects the sealed PM Router artifact from the candidate
+package and validates the registry hash, role and six-byte-only wrapper.
+A cached stock power value is not independent metering evidence and does
+not gate admission. No forced unloading or OFF command is allowed.
+Stock and custom relay keys are different; the postflash verifier compares
+the original stock state to the custom state_relay. Group snapshot,
+target-only interview, reporting configuration, PM readiness and energy
+retention checks remain required. Reboot continuity is not guaranteed.
+
+If the stock device loses its association after a successful transfer, use
+the original profile with the canonical campaign command:
+`--mode rejoin --confirm-ieee EXACT_IEEE`. It verifies the original transfer,
+holds the recovery lease and closes the bounded join window. It does not
+submit a new OTA. The usual custom same-role updates cannot use this route.
 
 ## When the socket does not rejoin
 
