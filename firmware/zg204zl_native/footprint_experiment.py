@@ -17,7 +17,7 @@ def capacity(root):
     port = root / "nc_port_tlsr.c"
     cfg = root / "nc_cfg.c"
     ht = once(h.read_text(), "#define NC_MAX_DST 12", "#define NC_MAX_DST 6\n#define NC_BIND_ROWS 12")
-    ht = once(ht, "    uint8_t group_count;\n", "    uint8_t group_count, dst_overflow;\n")
+    ht = once(ht, "    uint8_t group_count;\n", "    uint8_t group_count, dst_overflow, footprint_pad[3];\n")
     pt = once(port.read_text(), "APS_BINDING_TABLE_NUM <= NC_MAX_DST", "APS_BINDING_TABLE_NUM <= NC_BIND_ROWS")
     tt = once(tx.read_text(), "    nc.unicast_count = nc.group_count = 0;",
               "    nc.unicast_count = nc.group_count = nc.dst_overflow = 0;")
