@@ -4,7 +4,8 @@ Never distribute experimental binaries. All builds/tests are hosted.
 import argparse
 from pathlib import Path
 
-PROFILES = ("six", "six-time", "six-parser", "six-combined", "six-combined-nativecompact")
+PROFILES = ("six", "six-time", "six-parser", "six-combined", "six-combined-nativecompact",
+            "six-combined-tx", "six-combined-clock", "six-combined-round2")
 
 def once(text, old, new):
     if text.count(old) != 1:
@@ -62,6 +63,78 @@ int nc_config_request(uint16_t source, uint16_t profile, int unicast, int secure
              "int nc_master_request(const uint8_t *f, unsigned n) {")
     s = once(s, "    if ((f[0] != 0 && f[0] != 0x10) || f[2] || n < 5 || ((n - 3) & 1))\n        return 0;\n    for (i = 3; i < n; i += 2) if (!nc_le16(f + i)) return 1;\n    return 0;",
              "    if ((f[0] != 0 && f[0] != 0x10) || f[2]) return 0;\n    return has_zero_attr(f + 3, n - 3);")
+    p.write_text(s)
+
+def tx_compact(root):
+    p = root / "nc_tx.c"
+    s = p.read_text()
+    # Removed non-flying rows are already cleared between the two scan passes.
+    # A second clear after pass two is redundant, but orphaned in-flight
+    # transactions must retain their correlation state.
+    s = once(s, "            if (!flying(r)) memset(r, 0, sizeof(*r));\n            else r->flags &= NC_FLY_LEVEL | NC_FLY_REPEAT;",
+             "            if (flying(r)) r->flags &= NC_FLY_LEVEL | NC_FLY_REPEAT;")
+    # Both APS completion paths reconcile superseded generations identically.
+    # Keep one implementation and let the target compiler choose its layout.
+    s = once(s, "static void unsuccessful(nc_dst_t *r, uint8_t status) {",
+             """static int superseded(nc_dst_t *r) {
+    if (r->fly_gen == nc.generation) return 0;
+    r->state = TX_READY; r->tries = 0; r->due = nc_port_now();
+    return 1;
+}
+
+static void unsuccessful(nc_dst_t *r, uint8_t status) {""")
+    s = once(s, "    if (r->fly_gen != nc.generation) {\n        r->state = TX_READY; r->tries = 0; r->due = nc_port_now(); return;\n    }",
+             "    if (superseded(r)) return;")
+    s = once(s, "        if (r->fly_gen != nc.generation) {\n            r->state = TX_READY; r->due = nc_port_now(); r->tries = 0; return;\n        }",
+             "        if (superseded(r)) return;")
+    s = once(s, """    for (i = 0; i < NC_MAX_DST; i++) if (nc.dst[i].state == TX_FAILED && !nc.dst[i].addr.group) {
+        nc.born = nc_port_now(); nc.fade_end = nc.born + (uint32_t)nc.fade_in * 100u;
+        for (i = 0; i < NC_MAX_DST; i++) if (nc.dst[i].state == TX_FAILED && !nc.dst[i].addr.group) {
+            nc.dst[i].state = TX_READY; nc.dst[i].tries = 0; nc.dst[i].flags |= NC_PENDING;
+            nc.dst[i].due = nc.born;
+        }
+        break;
+    }""",
+             """    int started = 0;
+    for (i = 0; i < NC_MAX_DST; i++) if (nc.dst[i].state == TX_FAILED && !nc.dst[i].addr.group) {
+        if (!started) {
+            nc.born = nc_port_now(); nc.fade_end = nc.born + (uint32_t)nc.fade_in * 100u;
+            started = 1;
+        }
+        nc.dst[i].state = TX_READY; nc.dst[i].tries = 0; nc.dst[i].flags |= NC_PENDING;
+        nc.dst[i].due = nc.born;
+    }""")
+    p.write_text(s)
+
+def clock_compact(root):
+    p = root / "nc_time.c"
+    s = p.read_text()
+    s = once(s, "static const uint16_t ids[7] = {0, 1, 2, 3, 4, 5, 9};",
+             "static const uint8_t ids[14] = {0, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 9, 0};")
+    s = once(s, "    nc_addr_t coordinator;\n    unsigned i;", "    nc_addr_t coordinator;")
+    s = once(s, "    for (i = 0; i < 7; i++) nc_put16(frame + 3 + 2 * i, ids[i]);",
+             "    memcpy(frame + 3, ids, sizeof(ids));")
+    p.write_text(s)
+    p = root / "nc_ctrl.c"
+    s = p.read_text()
+    s = once(s, "void nc_service(void) {",
+             """static uint32_t earlier_deadline(uint32_t delay, uint32_t deadline) {
+    uint32_t now = nc_port_now();
+    uint32_t d = nc_due(now, deadline) ? 1 : deadline - now;
+    return !delay || d < delay ? d : delay;
+}
+
+void nc_service(void) {""")
+    s = once(s, """    if (nc.clock.pending) {
+        uint32_t d = nc_due(nc_port_now(), nc.clock.deadline) ? 1 : nc.clock.deadline - nc_port_now();
+        if (!delay || d < delay) delay = d;
+    }
+    if (nc.clock.sending == 1) {
+        uint32_t d = nc_due(nc_port_now(), nc.clock.tx_deadline) ? 1 : nc.clock.tx_deadline - nc_port_now();
+        if (!delay || d < delay) delay = d;
+    }""",
+             """    if (nc.clock.pending) delay = earlier_deadline(delay, nc.clock.deadline);
+    if (nc.clock.sending == 1) delay = earlier_deadline(delay, nc.clock.tx_deadline);""")
     p.write_text(s)
 
 def host_tests(root):
@@ -126,6 +199,10 @@ def apply(root, profile):
         time_compact(root)
     if profile == "six-parser" or "combined" in profile:
         parser_compact(root)
+    if profile in ("six-combined-tx", "six-combined-round2"):
+        tx_compact(root)
+    if profile in ("six-combined-clock", "six-combined-round2"):
+        clock_compact(root)
     host_tests(root)
 
 if __name__ == "__main__":

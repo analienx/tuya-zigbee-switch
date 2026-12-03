@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [six, six-time, six-parser, six-combined, six-combined-nativecompact]
+        profile: [six-combined, six-combined-tx, six-combined-clock, six-combined-round2]
     env:
       CANDIDATE: ${{github.sha}}
       PROFILE: ${{matrix.profile}}
@@ -95,6 +95,16 @@ jobs:
           python firmware/zg204zl_native/adaptive_overlay.py --native-only --source "$RUNNER_TEMP/footprint/native"
           python firmware/zg204zl_native/footprint_experiment.py --source "$RUNNER_TEMP/footprint/native" --profile "$PROFILE"
           python -m unittest discover -s "$RUNNER_TEMP/footprint" -p test_native.py -v
+          # Run the authenticated v2/config-window/NV suite against the same overlay.
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('firmware/zg204zl_native/test_adaptive.py')
+          s=p.read_text()
+          a='            path.write_text(content)\n        harness = base'
+          assert s.count(a)==1
+          p.write_text(s.replace(a, '            path.write_text(content)\n        from footprint_experiment import apply\n        apply(base / "native", os.environ["PROFILE"])\n        harness = base'))
+          PY
+          (cd firmware/zg204zl_native && python -m unittest -v test_adaptive.Adaptive)
       - uses: actions/upload-artifact@v4
         if: always()
         with:
