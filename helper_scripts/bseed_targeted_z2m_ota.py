@@ -207,6 +207,16 @@ def update_payload(ieee, url, token, max_block_bytes, response_delay_ms=None, re
     return payload
 
 
+def validate_relay_preflight(relay, key, expected, *, require_read=False):
+    if key not in relay:
+        if require_read:
+            raise AssertionError('Fresh stock relay baseline missing; refusing OTA')
+        return False
+    if relay[key] != expected:
+        raise AssertionError('Relay state not verified by read-only GET')
+    return True
+
+
 def validate_metering_preflight(relay, *, non_pm, model, manufacturer, role, max_reported_watts,
                                nonpm_router_transition=False, ts0726=False):
     """Preserve strict model/board identity; return wattage for telemetry ONLY.
@@ -547,6 +557,10 @@ def main():
         if not (state['info'].get('permit_join') is False):
             raise AssertionError('Permit join unexpectedly open')
         log('inventory_ok', {k: d.get(k) for k in ('friendly_name', 'ieee_address', 'manufacturer', 'model_id', 'type', 'software_build_id')})
+        stock_router = bool(campaign and campaign.get('stock_router_conversion') is True)
+        if stock_router:
+            from bseed_ota_campaign import stock_router_conversion
+            stock_router_conversion(campaign)
         # Read-only relay GET. Clear the freshness flag first: an earlier
         # non-retained message must not end the wait with no relay value. A
         # weak route can drop one GET, so re-send it (at most 3, within 20 s).
@@ -562,13 +576,11 @@ def main():
                 break
             log('relay_get_retry', {'key': args.relay_get_key})
         relay = state['relay'] or {}
-        # Owner rule (2026-11-21): an unanswered relay GET does not block the
-        # update; the PM load proof and the automatic relay-OFF step stand on
-        # their own. A relay that answers in the wrong state still refuses.
-        if args.relay_get_key not in relay:
+        # Stock Router conversion needs this sample for its postflash
+        # comparison across the converter change from state to state_relay.
+        if not validate_relay_preflight(relay, args.relay_get_key, args.expect_relay,
+                                        require_read=stock_router):
             log('relay_get_unverified', {'key': args.relay_get_key, 'expected': args.expect_relay})
-        elif relay.get(args.relay_get_key) != args.expect_relay:
-            raise AssertionError('Relay state not verified by read-only GET')
         if args.non_pm:
             from bseed_nonpm_relay_policy import BALCONY_LEGACY_POLICY, relay_policy_matches
             if args.preflash_relay_physical_mode == BALCONY_LEGACY_POLICY:
@@ -593,10 +605,6 @@ def main():
                 raise AssertionError('Fresh target source firmware/role changed since source reconciliation')
 
         meter_input = relay
-        stock_router = bool(campaign and campaign.get('stock_router_conversion') is True)
-        if stock_router:
-            from bseed_ota_campaign import stock_router_conversion
-            stock_router_conversion(campaign)
         if (campaign and campaign.get('require_pm') is True and not stock_router and
                 not getattr(args, 'pm_preflash_physical_unloaded', False) and
                 not args.waive_preflash_pm):
