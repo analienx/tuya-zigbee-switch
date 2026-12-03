@@ -101,7 +101,7 @@ Native motion firmware has a separate architecture.
 
 ## Firmware availability
 
-The public BSEED OTA index offers **Router** firmware and matching stock-conversion images. Sealed Router and mains-Client candidates are tracked alongside them.
+The public BSEED OTA index offers **Router** firmware and matching stock-conversion images. For compatible stock PM Routers, the [targeted migration workflow](docs/bseed_socket_migrate.md) also supports the sealed custom Router candidate while preserving the original relay state. Sealed Router and mains-Client candidates are tracked alongside them.
 
 | Hardware family | Zigbee manufacturer / model | Published firmware | BSEED Router / mains Client candidates |
 | --- | --- | --- | --- |

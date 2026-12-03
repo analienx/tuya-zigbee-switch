@@ -56,15 +56,16 @@ def pm_readiness(device, fresh_state):
     return issues
 
 
-def assess_retained_state(before,after,relay_key,require_pm):
+def assess_retained_state(before,after,relay_key,require_pm,preflash_relay_key=None):
     """Same-role OTA state gate; not proof of physical relay or metrology accuracy."""
     import math
     issues=[]
     if not isinstance(before,dict) or not isinstance(after,dict):
         return ['Missing fresh pre/post OTA state snapshots']
-    if before.get(relay_key) not in ('ON','OFF'):
+    preflash_relay_key = preflash_relay_key or relay_key
+    if before.get(preflash_relay_key) not in ('ON','OFF'):
         issues.append('Preflash relay state missing')
-    elif after.get(relay_key)!=before[relay_key]:
+    elif after.get(relay_key)!=before[preflash_relay_key]:
         issues.append('Relay state changed across same-role OTA')
     if before.get('relay_physical_mode') is not None and (
             after.get('relay_physical_mode')!=before['relay_physical_mode']):
@@ -93,6 +94,8 @@ def arguments():
     p.add_argument('--preflash-lock', help='Same-role OTA lock with captured relay/energy baseline')
     p.add_argument('--expected-image-sha256', help='Required with --preflash-lock')
     p.add_argument('--relay-get-key',choices=['state','state_relay'],default='state')
+    p.add_argument('--preflash-relay-get-key', choices=['state', 'state_relay'],
+                   help='Stock-to-custom relay property before OTA; checked against lock')
     p.add_argument('--skip-state-refresh', action='store_true',
                    help='skip the standard post-update read of relay/PM values (not recommended)')
     p.add_argument('--pm-audit-seconds', type=int,
@@ -248,10 +251,11 @@ def main():
         try:
             lock=json.loads(Path(args.preflash_lock).read_text(encoding='utf8'))
             validate_campaign(lock,args.ieee,args.device,args.expected_image_sha256)
-            if lock.get('relay_get_key')!=args.relay_get_key:
+            pre_key = args.preflash_relay_get_key or args.relay_get_key
+            if lock.get('relay_get_key') != pre_key:
                 raise ValueError('Preflash relay endpoint differs from verification endpoint')
             retention_issues=assess_retained_state(
-                lock.get('preflash_state'),snapshot['state'],args.relay_get_key,args.require_pm)
+                lock.get('preflash_state'),snapshot['state'],args.relay_get_key,args.require_pm,pre_key)
         except (OSError,ValueError,TypeError,KeyError) as error:
             retention_issues=[type(error).__name__+': '+str(error)[:180]]
         problems.extend(retention_issues)

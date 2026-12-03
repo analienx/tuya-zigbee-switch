@@ -109,8 +109,34 @@ def permit_payload(seconds, router_name, transaction):
     return payload
 
 
+def validated_stock_router_rejoin(profile, lock, target, ieee, from_role, expect_role):
+    """Only a successful exact stock conversion can need same-role joining."""
+    if not isinstance(profile, dict) or from_role != 'Router' or expect_role != 'Router':
+        return False
+    from bseed_ota_campaign import stock_router_conversion
+    from bseed_z2m_postota_reinterview import validate_campaign
+    try:
+        if not stock_router_conversion(profile):
+            return False
+        validate_campaign(lock, ieee, profile['device'], profile['sha256'])
+    except (ValueError, KeyError, TypeError):
+        return False
+    response = lock['response']['data']
+    return (
+        profile['ieee'] == ieee == target.get('ieee_address')
+        and target.get('friendly_name') == profile['device']
+        and target.get('type') == 'Router'
+        and target.get('manufacturer') == profile['manufacturer']
+        and target.get('model_id') == profile['model']
+        and lock.get('relay_get_key') == 'state'
+        and (lock.get('preflash_state') or {}).get('state') == profile['expect_relay']
+        and (response.get('to') or {}).get('file_version') == 0xffffffff
+    )
+
+
 def validate_recovery(target_ieee, confirm_ieee, router_name, inventory, permit_join, lock,
-                      network_wide=False, from_role=None, expect_role=None):
+                      network_wide=False, from_role=None, expect_role=None,
+                      stock_router_profile=None):
     if confirm_ieee != target_ieee: raise ValueError('Explicit target IEEE confirmation required')
     if permit_join is not False: raise ValueError('Joining already open; do not override another campaign')
     if lock.get('ieee') != target_ieee or lock.get('phase') not in ('ota_transfer_ok_postflash_unverified','update_ok'):
@@ -121,8 +147,11 @@ def validate_recovery(target_ieee, confirm_ieee, router_name, inventory, permit_
         if len(target) != 1: raise ValueError('Exact target not found')
         # Only a role migration needs a fresh association; same-role updates
         # rejoin with their retained network key and never open the network.
-        if from_role not in ('Router', 'EndDevice') or from_role == expect_role:
-            raise ValueError('Network-wide join is only for a role migration (--from-role != --expect-role)')
+        role_change = from_role in ('Router', 'EndDevice') and from_role != expect_role
+        stock_router = validated_stock_router_rejoin(
+            stock_router_profile, lock, target[0], target_ieee, from_role, expect_role)
+        if not role_change and not stock_router:
+            raise ValueError('Network-wide join is only for a role migration or a completed stock Router conversion')
         if target[0].get('type') not in (from_role, expect_role):
             raise ValueError('Cached inventory type is neither --from-role nor --expect-role')
         return target[0], None
@@ -151,6 +180,7 @@ def arguments():
     p.add_argument('--expect-role',required=True,choices=['Router','EndDevice'])
     p.add_argument('--from-role',choices=['Router','EndDevice'],
                    help='Pre-OTA role; required with --network-wide (must differ from --expect-role)')
+    p.add_argument('--stock-router-profile', help='Exact completed stock Router campaign profile')
     return p.parse_args()
 
 
@@ -161,7 +191,30 @@ def main():
     window_seconds,total_seconds=window_budget(a.seconds,getattr(a,'total_seconds',None),network_wide)
     output=Path(a.output).expanduser().resolve()
     if output.is_relative_to(ROOT) or output.exists(): raise ValueError('Evidence must be new and outside git')
-    lock=json.loads(Path(a.campaign_lock).read_text(encoding='utf8'))
+    lock_path = Path(a.campaign_lock).resolve()
+    lock = json.loads(lock_path.read_text(encoding='utf8'))
+    stock_profile = None
+    if getattr(a, 'stock_router_profile', None):
+        profile_path = Path(a.stock_router_profile).resolve()
+        if not network_wide or profile_path != lock_path.with_name('profile.json'):
+            raise ValueError('Stock Router rejoin requires the profile beside its campaign lock')
+        from bseed_ota_campaign import load_profile
+        from bseed_socket_version_policy import require_increasing
+        stock_profile = load_profile(profile_path)
+        require_increasing(stock_profile)
+        from bseed_network_campaign_lock import require_profile_authority, _lease_group, recovery_path, read_lock
+        own = require_profile_authority(stock_profile)
+        lease = read_lock(own) or {}
+        base, _ = _lease_group(own)
+        if (not recovery_path(base).is_dir() or
+                Path(lock.get('network_lock') or '').resolve() != own.resolve() or
+                lease.get('token') != lock.get('token') or
+                lease.get('ieee') != stock_profile['ieee'] or
+                lease.get('image_sha256') != stock_profile['sha256'] or
+                lease.get('phase') != 'ota_transfer_ok_postflash_unverified'):
+            raise ValueError('Use the canonical campaign rejoin with its exact recovery lease')
+        if stock_profile['postflash_build'] != a.expect_build:
+            raise ValueError('Stock Router rejoin expected build mismatch')
     config=yaml.safe_load(Path(a.mqtt_config).read_text(encoding='utf8'))['mqtt']
     base=config.get('base_topic','zigbee2mqtt');token='bseed-rejoin-'+uuid.uuid4().hex
     state={'info':None,'inventory':None,'response':{},'events':[],'target_state':None,'candidate':None,
@@ -256,7 +309,7 @@ def main():
             raise RuntimeError('Missing bridge info or inventory')
         target,router=validate_recovery(a.ieee,a.confirm_ieee,permit_via,state['inventory'],
                                          state['info'].get('permit_join'),lock,network_wide,
-                                         getattr(a,'from_role',None),a.expect_role)
+                                         getattr(a,'from_role',None),a.expect_role,stock_profile)
         if target.get('friendly_name')!=a.target:raise RuntimeError('Target name/IEEE mismatch')
         print('RECOVERY_GATE',a.target,a.ieee,'network-wide' if network_wide else
               'via router '+router['friendly_name'],flush=True)

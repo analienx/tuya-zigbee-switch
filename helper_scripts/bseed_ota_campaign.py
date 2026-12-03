@@ -97,6 +97,36 @@ def stock_client_conversion(data):
     return True
 
 
+def stock_router_conversion(data):
+    """General stock PM Router conversion, with exact sealed image and relay baseline."""
+    selected = data.get('stock_router_conversion', False)
+    if selected is False:
+        return False
+    if selected is not True:
+        raise ValueError('stock_router_conversion must be Boolean')
+    expected = {
+        'manufacturer': STOCK_PM_MANUFACTURER, 'model': STOCK_PM_MODEL,
+        'preflash_role': 'Router', 'postflash_role': 'Router',
+        'image_type': 54179, 'require_pm': True, 'non_pm': False,
+        'relay_state_policy': 'preserve', 'auto_relay_off': False,
+        'operator_connected_load_risk_accepted': True,
+        'relay_get_key': 'state', 'postflash_relay_get_key': 'state_relay',
+        'pm_preflash_load_proof': 'meter',
+        'postflash_manufacturer': 'b28wrpvx', 'postflash_model': 'TS011F-BS-PM',
+    }
+    for key, value in expected.items():
+        if data.get(key) != value:
+            raise ValueError('Stock Router conversion requires %s=%r' % (key, value))
+    if (str(data.get('file_version')).lower() != '0xffffffff' or
+            data.get('expect_relay') not in ('ON', 'OFF') or
+            data.get('preflash_build') is not None or
+            data.get('force_test_transition') is True or
+            data.get('stock_client_conversion') is True or
+            not data.get('native_image') or not data.get('native_sha256')):
+        raise ValueError('Invalid stock Router conversion profile')
+    return True
+
+
 def load_profile(path):
     source = Path(path).expanduser().resolve()
     if source.is_relative_to(ROOT):
@@ -127,6 +157,7 @@ def load_profile(path):
         raise ValueError('Network lock authority must not be inside repository')
     validate_pm_mode(data)
     stock_client_conversion(data)
+    stock_router_conversion(data)
     import bseed_relay_auto_off
     bseed_relay_auto_off.validate(data)
     import bseed_relay_state_policy
@@ -194,8 +225,8 @@ def post_ota_configure(profile):
     value = _optional_boolean(profile, 'post_ota_configure')
     if value is not None:
         return value
-    return (profile['preflash_role'] != profile['postflash_role'] and
-            profile['postflash_role'] == 'Router')
+    return ((profile['preflash_role'] != profile['postflash_role'] or
+             stock_router_conversion(profile)) and profile['postflash_role'] == 'Router')
 
 
 def join_total_seconds(profile):
@@ -485,10 +516,17 @@ def runner_args(profile, mode, *, confirm_unloaded=False, relay_off_record=None)
 
 def rejoin_cmd(profile, confirmation, evidence_path):
     from bseed_join_policy import DEFAULT_WINDOW_SECONDS
-    if profile['preflash_role'] == profile['postflash_role']:
+    stock_router = stock_router_conversion(profile)
+    if profile['preflash_role'] == profile['postflash_role'] and not stock_router:
         raise ValueError('Rejoin window is only for an explicit cross-role OTA')
     total = join_total_seconds(profile)
-    if join_mode(profile) == 'scoped':
+    if stock_router:
+        from bseed_join_policy import MAX_NETWORK_WIDE_SECONDS
+        if total > MAX_NETWORK_WIDE_SECONDS:
+            raise ValueError('Stock Router rejoin exceeds network-wide budget')
+        via = ['--network-wide', '--from-role', 'Router', '--stock-router-profile',
+               str(Path(profile['workdir']) / 'profile.json')]
+    elif join_mode(profile) == 'scoped':
         via = ['--permit-via', profile['join_via']]
     else:
         via = ['--network-wide', '--from-role', profile['preflash_role']]
@@ -504,10 +542,14 @@ def rejoin_cmd(profile, confirmation, evidence_path):
 
 
 def metadata_cmd(profile, confirmation, evidence):
-    return [sys.executable, '-u', str(ROOT/'helper_scripts/bseed_z2m_metadata_refresh.py'),
+    cmd = [sys.executable, '-u', str(ROOT/'helper_scripts/bseed_z2m_metadata_refresh.py'),
             '--device', profile['device'], '--ieee', profile['ieee'], '--confirm-ieee', confirmation,
             '--expect-role', profile['postflash_role'], '--expect-build', profile['postflash_build'],
             '--mqtt-config', profile['mqtt_config'], '--broker', profile['broker'], '--output', str(evidence)]
+    if stock_router_conversion(profile):
+        cmd.extend(['--expect-manufacturer', profile['postflash_manufacturer'],
+                    '--expect-model', profile['postflash_model']])
+    return cmd
 
 
 def postflash_cmd(profile, evidence):
@@ -527,7 +569,9 @@ def postflash_cmd(profile, evidence):
     if profile['preflash_role']==profile['postflash_role']:
         cmd.extend(['--preflash-lock',str(Path(profile['workdir'])/'ACTIVE_LOCK.json'),
                     '--expected-image-sha256',str(profile['sha256']),
-                    '--relay-get-key',str(profile.get('relay_get_key','state'))])
+                    '--relay-get-key',str(profile.get('postflash_relay_get_key', profile.get('relay_get_key','state')))])
+    if stock_router_conversion(profile):
+        cmd.extend(['--preflash-relay-get-key', 'state'])
     return cmd
 
 
@@ -539,6 +583,13 @@ def reinterview_cmd(profile, confirmation, evidence):
         raise ValueError('Cross-role OTA follows scoped rejoin and metadata workflow')
     if confirmation != profile['ieee']:
         raise ValueError('Confirm exact IEEE for target-only post-OTA interview')
+    lock = Path(profile['workdir']) / 'ACTIVE_LOCK.json'
+    if stock_router_conversion(profile):
+        from bseed_z2m_postota_reinterview import validate_campaign
+        validate_campaign(json.loads(lock.read_text(encoding='utf8')),
+                          profile['ieee'], profile['device'], profile['sha256'])
+        # A reachable socket can still have the stock identity cached.
+        return metadata_cmd(profile, confirmation, evidence)
     cmd=[sys.executable,'-u',str(ROOT/'helper_scripts/bseed_z2m_postota_reinterview.py')]
     for key,flag in [('device','device'),('ieee','ieee'),('manufacturer','manufacturer'),
                      ('model','model'),('postflash_role','expect-role'),('postflash_build','expect-build'),
@@ -549,7 +600,7 @@ def reinterview_cmd(profile, confirmation, evidence):
             cmd[cmd.index('--'+flag)+1]=str(profile[key])
     cmd.extend(['--image-sha256',str(profile['sha256'])])
     cmd.extend(['--confirm-ieee',confirmation,'--campaign-lock',
-                str(Path(profile['workdir'])/'ACTIVE_LOCK.json'),'--output',str(evidence),
+                str(lock),'--output',str(evidence),
                 '--settle-seconds',str(profile.get('postota_settle_seconds',10))])
     return cmd
 
@@ -607,6 +658,12 @@ def verified_router_pm_candidate(profile):
     """Allow only one same-role PM Router candidate proven by the cross-role binary matrix."""
     if profile.get('preflash_role') != 'Router' or profile.get('postflash_role') != 'Router':
         raise ValueError('Router PM candidate may not change Zigbee role')
+    if stock_router_conversion(profile):
+        from bseed_socket_version_policy import require_increasing
+        result = require_increasing(profile)
+        if result.get('source') != 'stock' or result.get('board') != 'b28wrpvx':
+            raise ValueError('Stock Router candidate registry identity mismatch')
+        return True
     path = profile.get('pm_router_matrix_evidence')
     if not path or not Path(path).is_file():
         raise ValueError('Router PM flash requires private cross-role build-matrix evidence')
@@ -666,7 +723,7 @@ def main():
             if args.mode == 'flash':
                 raise SystemExit('Force-test PM Router role change requires --mode transition')
         else:
-            if args.mode != 'flash':
+            if args.mode != 'flash' and not (stock_router_conversion(profile) and args.mode == 'rejoin'):
                 raise SystemExit('Router PM role transition requires an explicit force-test profile')
             verified_router_pm_candidate(profile)
         pm_audit_seconds(profile)
@@ -808,7 +865,8 @@ def main():
     if args.mode in ('transition', 'rejoin', 'metadata'):
         if args.confirm_ieee != profile['ieee']:
             raise SystemExit('Transition/rejoin/metadata refused: confirm exact target IEEE')
-        if profile['preflash_role'] == profile['postflash_role']:
+        stock_router = stock_router_conversion(profile)
+        if profile['preflash_role'] == profile['postflash_role'] and not (stock_router and args.mode == 'rejoin'):
             raise SystemExit('Use normal flash for same-role firmware, not transition/rejoin/metadata')
         import uuid
         if args.mode == 'metadata':
@@ -885,7 +943,7 @@ def main():
                     pm_evidence = work / ('pm_provision_' + uuid.uuid4().hex + '.json')
                     provisioned = subprocess.call(provision_cmd(profile, args.confirm_ieee, pm_evidence))
                     if provisioned: raise SystemExit(provisioned)
-            if args.mode == 'transition' or finalize_only:
+            if args.mode == 'transition' or finalize_only or stock_router:
                 post_evidence = work / ('postflash_' + uuid.uuid4().hex + '.json')
                 status = subprocess.call(postflash_cmd(profile, post_evidence))
                 if status == 0:

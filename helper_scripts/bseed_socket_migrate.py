@@ -32,7 +32,7 @@ plan/publish/run per device and releases each lease only with
 postflash); otherwise it stops after the first candidate.
 
 Routes (anything else is refused with the reason):
-  stock PM  _TZ3000_b28wrpvx/TS011F Router -> custom PM Client (stock wrapper 54179)
+  stock PM  _TZ3000_b28wrpvx/TS011F Router -> custom PM Router or Client (stock wrapper 54179)
   custom PM b28wrpvx/TS011F-BS-PM same role (native image, meter proof)
   custom PM Client <-> Router (FORCE wrapper on the source query type)
   custom non-PM o1jzcxou/TS011F-BS same role (only where the recovery gate admits it)
@@ -83,8 +83,11 @@ def choose_route(live, to):
     if target is None:
         raise Refused('--to must be client, router or same')
     if board == STOCK_PM:
-        if source != 'Router' or target != 'EndDevice':
-            raise Refused('Stock PM sockets convert only to a Client here; no reviewed stock-to-Router route yet')
+        if source != 'Router':
+            raise Refused('Stock PM source must be a Router')
+        if target == 'Router':
+            return dict(kind='stock_pm_to_router', board=CUSTOM_PM, source=source, target=target,
+                        variant='pm-router', wrapper_type=STOCK_IMAGE_TYPE)
         return dict(kind='stock_pm_to_client', board=CUSTOM_PM, source=source, target=target,
                     variant='pm-client', wrapper_type=STOCK_IMAGE_TYPE)
     if board == CUSTOM_PM:
@@ -211,6 +214,11 @@ def build_profile(site, live, route, candidate, *, image, sha256, native_image=N
                       response_delay_ms=1800)
             from bseed_stock_client_loaded_canary import authorized as loaded_authorized
             loaded_authorized(p)
+    elif route['kind'] == 'stock_pm_to_router':
+        p.update(stock_router_conversion=True, relay_get_key='state',
+                 postflash_relay_get_key='state_relay', pm_preflash_load_proof='meter',
+                 postflash_manufacturer=CUSTOM_PM[0], postflash_model=CUSTOM_PM[1],
+                 pm_allow_configure=False)
     else:
         p.update(preflash_build=live['software_build_id'], relay_get_key='state_relay')
         if pm:
@@ -220,7 +228,7 @@ def build_profile(site, live, route, candidate, *, image, sha256, native_image=N
         if preflash_file_version is not None:
             p['preflash_file_version'] = '0x%08X' % preflash_file_version
     device = (site.get('devices') or {}).get(live['friendly_name']) or {}
-    if route['target'] == 'Router' and pm and not role_change:
+    if route['target'] == 'Router' and pm and not role_change and route['kind'] != 'stock_pm_to_router':
         # Same-role PM Router flashes need private build-matrix evidence and
         # this device's settings baseline (site.json devices.<name>).
         for key in ('pm_router_matrix_evidence', 'pm_settings_baseline'):
@@ -441,7 +449,7 @@ def cmd_plan(site, args):
     if hashlib.sha256(native).hexdigest() != candidate['otaSha256']:
         raise Refused('Sealed candidate file hash differs from its package entry')
     source = live.get('software_build_id') or 'stock'
-    label = '%s-to-%s' % ('stock' if route['kind'] == 'stock_pm_to_client' else source, candidate['build'])
+    label = '%s-to-%s' % ('stock' if route['kind'] in ('stock_pm_to_client', 'stock_pm_to_router') else source, candidate['build'])
     work = Path(site['campaign_root']) / args.device / label
     if (work / 'profile.json').exists() and not args.replan:
         raise Refused('Plan already exists: %s (use --replan only before any flash)' % work)

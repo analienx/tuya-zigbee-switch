@@ -268,7 +268,7 @@ def role_recovery_window(profile):
     Preserve every per-device lease and its evidence. An unresolved transport
     (including a stale ota_running record) is not treated as completed.
     """
-    if not profile.get('parallel_role_transition'):
+    if not (profile.get('parallel_role_transition') or profile.get('stock_router_conversion') is True):
         yield
         return
     own = require_profile_authority(profile)

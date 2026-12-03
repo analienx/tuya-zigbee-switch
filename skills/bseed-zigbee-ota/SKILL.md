@@ -13,12 +13,12 @@ For an ordinary socket migration use `helper_scripts/bseed_socket_migrate.py` ([
 set BSEED_SITE=<private site.json>
 python helper_scripts/bseed_socket_migrate.py plan    --device NAME --to client|router|same   # read-only; writes the private workdir
 python helper_scripts/bseed_socket_migrate.py publish --device NAME                            # image + index to HA, served hash checked
-python helper_scripts/bseed_socket_migrate.py run     --device NAME                            # waits for the lease; OFF -> flash -> provision -> postflash -> ON
+python helper_scripts/bseed_socket_migrate.py run     --device NAME                            # waits for the lease, flashes and checks postflash state
 python helper_scripts/bseed_socket_migrate.py release --device NAME --authority "<owner's words>"
 python helper_scripts/bseed_socket_migrate.py queue   --device A --device B --to client [--release-authority "<standing acceptance>"]
 ```
 
-`plan` discovers the live identity, picks the route and the sealed candidate from the site's `candidate_package`, builds the stock or FORCE wrapper when needed, reads the target's live neighbour table to list end devices that will have to re-parent (the strongest Router neighbour is recorded only for information); it then runs `load_profile`, the version policy, automatic relay OFF validation and, for non-PM, the recovery gate, so a refusal costs nothing. `run` resumes a stopped transfer only through `reconcile-source` and only while OTA progress strictly increases (the resume supervisor's gate, at most `--max-resumes`). OTAs run one at a time: the shared single-slot lease is never bypassed, and two-slot mode refuses role changes. Routes: stock PM Router → PM Client; custom PM same role; custom PM Client ↔ Router (FORCE); custom non-PM same role where the recovery gate admits it. Stock → Router and non-PM role changes are refused.
+`plan` discovers the live identity, picks the route and the sealed candidate from the site's `candidate_package`, builds the stock or FORCE wrapper when needed, and reads any required neighbour table. It validates the profile, version policy, relay-preservation policy and applicable recovery gate. `run` resumes a stopped transfer only through `reconcile-source` and only while OTA progress strictly increases (at most `--max-resumes`). Routes include compatible stock PM Router → BSEED PM Router, the separately authorized stock PM Router → PM Client route, custom PM same-role and FORCE transitions, and custom non-PM same-role updates that the recovery gate admits. Stock PM Router → BSEED PM Router requires a fresh stock relay read during preflight and again before the OTA request.
 
 ### A converted socket that never comes back (2026-11-18)
 

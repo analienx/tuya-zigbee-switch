@@ -15,6 +15,19 @@ from bseed_targeted_z2m_ota import verify_image, write_live_status, needs_canoni
 from tests.bseed_image_fixture import image_for
 
 
+@pytest.mark.parametrize('expected', ['ON', 'OFF'])
+def test_stock_router_preflight_requires_matching_relay_read(expected):
+    from bseed_targeted_z2m_ota import validate_relay_preflight
+
+    assert validate_relay_preflight({'state': expected}, 'state', expected, require_read=True)
+    with pytest.raises(AssertionError, match='Fresh stock relay baseline missing'):
+        validate_relay_preflight({'state_relay': expected}, 'state', expected, require_read=True)
+    with pytest.raises(AssertionError, match='Relay state not verified'):
+        validate_relay_preflight({'state': 'OFF' if expected == 'ON' else 'ON'},
+                                 'state', expected, require_read=True)
+    assert not validate_relay_preflight({}, 'state', expected)
+
+
 def test_live_status_new_transaction_drops_previous_failure(tmp_path):
     write_live_status(tmp_path, token='old', phase='update_error',
                       response={'transaction': 'old', 'status': 'error'},
