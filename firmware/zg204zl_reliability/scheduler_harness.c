@@ -41,6 +41,18 @@ static bool selected_security;
 static unsigned requests, rejected_requests, timer_allocations;
 static unsigned full_scans, secure_full_scans, insecure_full_scans;
 static u32 last_mask;
+#if RECOVERY_PARENT
+#include "parent_policy.h"
+typedef struct { u8 status; } nlme_sync_cnf_t;
+enum { MAC_SUCCESS = 0, MAC_STA_CHANNEL_ACCESS_FAILURE = 0xe1, MAC_STA_NO_ACK = 0xe9,
+       MAC_STA_NO_DATA = 0xeb };
+static bool PRE_PARENT_FIRST_WHEN_REJOIN;
+static u8 NWK_NEIGHBORTBL_ADD_LQITHRESHOLD, last_floor;
+static bool last_prefer;
+static u16 parent_address = 0x1234;
+static u16 zb_getParentShortAddr(void) { return parent_address; }
+static u8 rf_lqi2cost(u8 lqi) { return lqi >= 100 ? 2 : 7; }
+#endif
 static bool zb_isDeviceFactoryNew(void) { return factory_new; }
 static bool zb_isUnderRejoinMode(void) { return forced_busy || now_ms < inflight_until; }
 static bool bdb_isIdle(void) { return !bdb_busy; }
@@ -52,6 +64,10 @@ static void zb_rejoinSecModeSet(bool secure) { selected_security = secure; }
 static u8 zb_rejoinReq(u32 mask, u8 duration) {
     assert(!zb_isUnderRejoinMode() && bdb_isIdle() && !tl_stackBusy());
     assert(duration == 3);
+#if RECOVERY_PARENT
+    last_floor = NWK_NEIGHBORTBL_ADD_LQITHRESHOLD;
+    last_prefer = PRE_PARENT_FIRST_WHEN_REJOIN;
+#endif
     if (request_status != RET_OK) {
         rejected_requests++;
         return request_status;
@@ -124,6 +140,9 @@ static void start(void) {
 int main(int argc, char **argv) {
     assert(argc == 2);
     const char *scenario = argv[1];
+#if RECOVERY_PARENT
+    zg_parent_disconnected();
+#endif
     if (!strcmp(scenario, "quiet") || !strcmp(scenario, "motion")) {
         start();
         for (unsigned minute = 0; minute < 480; minute++) {
@@ -266,6 +285,137 @@ int main(int argc, char **argv) {
         assert(timer_allocations == 2 && !pendingRejoin);
         advance(50);
         assert(requests == 1 && full_scans == 1 && rj_step == 3);
+#if RECOVERY_PARENT
+    } else if (!strcmp(scenario, "backward_clock")) {
+        now_ms = rtcMs = 100000;
+        g_sensorAppCtx.linkDown = true;
+        no_timers = true;
+        app_rejoinSchedule(2000);
+        rtcMs = 50000;
+        no_timers = false;
+        app_rejoinService();
+        assert(g_sensorAppCtx.timerRejoinBackoffEvt->timeout == 2000);
+        cancel(&g_sensorAppCtx.timerRejoinBackoffEvt);
+        no_timers = true;
+        app_rejoinSchedule(1800000);
+        rtcMs = 10000;
+        no_timers = false;
+        app_rejoinService();
+        assert(g_sensorAppCtx.timerRejoinBackoffEvt->timeout == 300000);
+        cancel(&g_sensorAppCtx.timerRejoinBackoffEvt);
+        no_timers = true;
+        motionRetryReady = true;
+        app_rejoinSchedule(2000);
+        app_rejoinOnMotion();
+        rtcMs = 5000;
+        no_timers = false;
+        app_rejoinService();
+        assert(g_sensorAppCtx.timerRejoinBackoffEvt->timeout == 100);
+    } else if (!strcmp(scenario, "parent_policy")) {
+        u32 first = UINT32_MAX - 1000;
+        zg_parent_policy_t p = {0};
+        assert(!zg_parent_prefer(&p, 0, first));
+        assert(zg_parent_prefer(&p, 2, first));
+        assert(!zg_parent_prefer(&p, 3, first));
+        assert(zg_parent_floor(true, 0) == 69 && zg_parent_floor(false, 0) == 118);
+        assert(zg_parent_floor(false, 1) == 94 && zg_parent_floor(false, 2) == 69);
+        zg_parent_sample(&p, 40, first);
+        zg_parent_sample(&p, 60, first + 500);
+        assert(p.samples == 2 && p.average == 45 && p.first_sample_ms == first);
+        zg_parent_sample(&p, 60, first + 1000);
+        zg_parent_sample(&p, 60, first + ZG_PARENT_SAMPLE_MS - 1);
+        assert(!zg_parent_poor(&p, p.last_sample_ms));
+        zg_parent_sample(&p, 60, first + ZG_PARENT_SAMPLE_MS);
+        assert(zg_parent_poor(&p, p.last_sample_ms + ZG_PARENT_SAMPLE_MS));
+        assert(zg_parent_fresh(&p, p.last_sample_ms + ZG_PARENT_SAMPLE_MS - 1));
+        assert(!zg_parent_fresh(&p, p.last_sample_ms + ZG_PARENT_SAMPLE_MS));
+        assert(!zg_parent_poor(&p, p.last_sample_ms + ZG_PARENT_SAMPLE_MS + 1));
+        p.samples = 0;
+        zg_parent_poll_failure(&p, first);
+        zg_parent_poll_failure(&p, first + 500);
+        assert(!zg_parent_poor(&p, first + 500));
+        zg_parent_poll_failure(&p, first + 1000);
+        assert(zg_parent_poor(&p, first + ZG_PARENT_POLL_WINDOW_MS - 1));
+        assert(!zg_parent_poor(&p, first + ZG_PARENT_POLL_WINDOW_MS));
+        zg_parent_note(&p.light, first, ZG_PARENT_LIGHT_WINDOW_MS);
+        assert(!zg_parent_poor(&p, first + ZG_PARENT_POLL_WINDOW_MS));
+        for (unsigned i = 0; i < 256; ++i)
+            zg_parent_note(&p.light, first + 1000, ZG_PARENT_LIGHT_WINDOW_MS);
+        assert(zg_parent_count(&p.light, first + 1000, ZG_PARENT_LIGHT_WINDOW_MS) == 255);
+        assert(zg_parent_poor(&p, first + ZG_PARENT_LIGHT_WINDOW_MS - 1));
+        assert(!zg_parent_poor(&p, first + ZG_PARENT_LIGHT_WINDOW_MS));
+        bseed_parent_policy_note_loss(&p.losses, first);
+        bseed_parent_policy_note_loss(&p.losses, first + 1000);
+        bseed_parent_policy_note_loss(&p.losses, first + 2000);
+        assert(!zg_parent_prefer(&p, 2, first + 3000));
+        assert(zg_parent_prefer(&p, 2, first + 2000 + BSEED_PARENT_STABLE_MS));
+        assert(!zg_parent_battery_ok(2599, 0));
+        assert(zg_parent_battery_ok(2600, 120000));
+        assert(!zg_parent_battery_ok(2600, 120001));
+    } else if (!strcmp(scenario, "parent_recovery")) {
+        assert(PRE_PARENT_FIRST_WHEN_REJOIN && NWK_NEIGHBORTBL_ADD_LQITHRESHOLD == 69);
+        parent_joined();
+        zg_parent_rx(0x4321, 150);
+        zg_parent_poll(&(nlme_sync_cnf_t){MAC_STA_NO_DATA});
+        zg_parent_poll(&(nlme_sync_cnf_t){MAC_SUCCESS});
+        assert(!parent.samples && !parent.poll.count);
+        zg_parent_rx(0x1234, 55);
+        zg_parent_poll(&(nlme_sync_cnf_t){MAC_STA_NO_ACK});
+        zg_parent_tx_failure(MAC_STA_CHANNEL_ACCESS_FAILURE);
+        zg_parent_tx_failure(MAC_STA_NO_ACK);
+        zg_parent_tx_failure(0xa7);
+        parent_lost();
+        parent_lost();
+        assert(parent.losses.loss_count == 1 && parent.poll_since_loss == 0);
+        start();
+        advance(100);
+        assert(!last_prefer && last_floor == 118 && parentWatchdog);
+        zg_parent_restore(); /* Commissioning rejoin failure. */
+        assert(!parentWatchdog && PRE_PARENT_FIRST_WHEN_REJOIN);
+        advance(2000);
+        assert(!last_prefer && last_floor == 94 && parentWatchdog);
+        zg_parent_restore();
+        advance(3000);
+        assert(!last_prefer && last_floor == 69);
+        g_sensorAppCtx.linkDown = false;
+        app_rejoinReset(); /* Commissioning success. */
+        parent_address = 0x4321;
+        parent_joined();
+        zg_parent_diagnostics(false);
+        const u8 expected[] = {16,1,18,0x21,0x43,0,0,1,2,1,1,0,0,69,0,0,0};
+        assert(!memcmp(expected, zg_parent_link, sizeof expected));
+        assert(!parentWatchdog && PRE_PARENT_FIRST_WHEN_REJOIN);
+        zg_parent_rx(0x4321, 160);
+        parent_lost();
+        parent_select();
+        assert(PRE_PARENT_FIRST_WHEN_REJOIN && NWK_NEIGHBORTBL_ADD_LQITHRESHOLD == 69);
+        zg_parent_disconnected(); /* Leave, reset and cold startup. */
+        assert(parent.address == ZG_PARENT_UNKNOWN && !parent.samples && !parentWatchdog);
+    } else if (!strcmp(scenario, "parent_watchdog")) {
+        parent_select();
+        assert(!PRE_PARENT_FIRST_WHEN_REJOIN && NWK_NEIGHBORTBL_ADD_LQITHRESHOLD == 118);
+        advance(14999);
+        assert(parentWatchdog && !PRE_PARENT_FIRST_WHEN_REJOIN);
+        advance(1);
+        assert(!parentWatchdog && PRE_PARENT_FIRST_WHEN_REJOIN && NWK_NEIGHBORTBL_ADD_LQITHRESHOLD == 69);
+    } else if (!strcmp(scenario, "parent_busy")) {
+        start();
+        request_status = 1;
+        advance(100);
+        assert(rejected_requests == 1 && !last_prefer && last_floor == 118 && !parent.attempts);
+        assert(!parentWatchdog && PRE_PARENT_FIRST_WHEN_REJOIN && NWK_NEIGHBORTBL_ADD_LQITHRESHOLD == 69);
+        parent_select();
+        forced_busy = true;
+        advance(1000);
+        assert(!requests && !parent.attempts && !parentWatchdog);
+        assert(PRE_PARENT_FIRST_WHEN_REJOIN && NWK_NEIGHBORTBL_ADD_LQITHRESHOLD == 69);
+    } else if (!strcmp(scenario, "parent_timer_pool")) {
+        start();
+        no_timers = true;
+        advance(100);
+        assert(requests == 1 && last_prefer && last_floor == 69 && !parentWatchdog);
+        assert(!timerMotionCooldownEvt && !motionRetryReady);
+#endif
 #else
     } else if (!strcmp(scenario, "first_retry_allocation")) {
         no_timers = true;

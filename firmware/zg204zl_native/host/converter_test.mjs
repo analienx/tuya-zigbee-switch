@@ -57,6 +57,31 @@ assert.equal(scheduleResult.state.native_lighting_schedule.time_enabled, true);
 assert.ok(!Object.hasOwn(scheduleResult.state.native_lighting_schedule, 'brightness_percent'));
 const configReport = definition.fromZigbee.find(c => c.cluster === 'nativeControl');
 assert.deepEqual(configReport.convert(null, {data: {configuration: current}}), scheduleResult.state);
+const parentDevice = {...device, softwareBuildID: '3001-0159'};
+const parentRecord = Buffer.from([1, 0x1f, 0xcd, 0xab, 55, 7, 3, 2, 1, 4, 0, 0, 94, 0x34, 0x12, 0]);
+assert.deepEqual(JSON.parse(configReport.convert(null, {device: parentDevice, data: {parentLink: parentRecord}}).parent_link), {
+    version: 1, rescan_mode: true, poor_link: true, preferred_previous_parent: true,
+    lqi_fresh: true, battery_blocked: true, parent_short_address: 0xabcd, parent_average_lqi: 55, parent_cost: 7,
+    poll_failures_60m: 3, lighting_first_hop_failures_24h: 2, parent_losses_60m: 1,
+    parent_changes: 4, phase_two_attempts: 0, last_phase_two_result: 'none',
+    last_lqi_floor: 94, minutes_since_parent_change: 0x1234,
+});
+const previousDevice = {...device, softwareBuildID: '3001-0158'};
+assert.deepEqual(configReport.convert(null, {device: previousDevice, data: {parentLink: parentRecord}}), {});
+assert.ok(definition.exposes(parentDevice).some(expose => expose.name === 'parent_link'));
+assert.ok(!definition.exposes(previousDevice).some(expose => expose.name === 'parent_link'));
+await assert.rejects(setter.convertGet(entity, 'parent_link', {device: previousDevice}), /does not support parent link/);
+let parentReads = 0;
+await setter.convertGet({ID: 1, read: async (name, attrs, readOptions) => {
+    parentReads++;
+    assert.equal(name, 'nativeControl');
+    assert.deepEqual(attrs, ['parentLink']);
+    assert.equal(readOptions.manufacturerCode, 0x1141);
+}}, 'parent_link', {device: parentDevice});
+assert.equal(parentReads, 1);
+assert.throws(() => configReport.convert(null, {device: parentDevice, data: {parentLink: parentRecord.subarray(0, 15)}}),
+    /Unsupported parent link record/);
+assert.equal(registered.attributes.parentLink.ID, 3);
 await assert.rejects(setter.convertSet(entity, 'native_lighting_schedule', {brightness_percent: 100}, {device}),
     /Unknown native_lighting_schedule setting brightness_percent/);
 assert.equal(frames.length, 2);

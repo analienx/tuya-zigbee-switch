@@ -164,6 +164,78 @@ binary after its identity and hash are pinned.
   Hosted regressions exercise the SDK through ZCL framing and the APS send
   boundary. Physical delivery and battery draw require sensor measurements.
 
+## v0159 parent selection during recovery
+
+Build `3001-0159` uses OTA file version `0x01593001`. It applies a separate overlay
+over v0158. The v0158 native SHA-256 remains
+`6047d8bff6f3d817a62b10df626e1c9aadb943b998c7048c9a26b82d3b404bb3`.
+
+### Pinned SDK findings
+
+The source paths below refer to [SDK_z.zip at c249d8a7](https://github.com/pvvx/ZigbeeTLc/blob/c249d8a7caddb5012d06aba580d4a53d1957f9c1/tools/SDK_z.zip).
+The addresses are from the linked end-device SDK in the
+[hosted TC32 listing](https://github.com/analienx/tuya-zigbee-switch/actions/runs/47396820738)
+for the v0157 baseline at the same SDK pin.
+
+1. Both controls are writable. `zigbee/common/zb_config.c:71,140` defines
+   `NWK_NEIGHBORTBL_ADD_LQITHRESHOLD` and `PRE_PARENT_FIRST_WHEN_REJOIN`.
+   The linked `tl_zbNwkParentChoose` loads those bytes at `0x14e54` and
+   `0x14ec6`. The rejoin scan confirm calls `nwk_rejoinReq` at `0x15504`,
+   and that routine calls parent selection at `0x15192`.
+2. The SDK provides `nwk_neTblGetByShortAddr` and the neighbor's `lqi` and
+   `outgoingCost` fields in `zigbee/nwk/includes/nwk_neighbor.h:84–86,168`.
+   `zigbee/zbapi/zb_api.h:209` declares `zb_getParentShortAddr`. The cost
+   function is at `zigbee/mac/mac_phy.c:403`.
+3. `zigbee/aps/aps_api.h:254–268` carries the immediate MAC sender, LQI and RSSI.
+   The ZCL address wrapper only contains logical addressing and security metadata
+   (`zigbee/zcl/zcl.h:434–444`). The normal end-device data path into
+   `nwkNldeDataInd` has no normal neighbor LQI update, and the MAC ACK/sync
+   confirm dispatch exposes only status. The linked table writes show updates in
+   discovery and join paths. v0159 samples APS indications delivered to the
+   application's endpoints when the immediate sender is the current parent.
+4. `zigbee/zdo/zdo_api.h:150,163` exposes the sync-confirm callback. The
+   linked `zdo_nlme_sync_confirm` calls the optional entry at `0x1b962`
+   and continues its normal confirm processing. The upstream entry is null.
+   [Upstream callback registration](https://github.com/pvvx/ZigbeeTLc/blob/c249d8a7caddb5012d06aba580d4a53d1957f9c1/src/app_main.c#L84-L96)
+5. `zb_rejoinReq` forwards to `zdo_nwkRejoinStart` at `0x1e78a`. The
+   latter checks stack rejoin state and network information before posting an
+   asynchronous request. Startup and outage rejoin failures are handled by BDB.
+   The application sets `linkDown` on `BDB_COMMISSION_STA_REJOIN_FAILURE`.
+   Joined-state acceptance and the actual network state after a failed joined
+   request need a hardware probe before active migration.
+   [Upstream BDB callbacks](https://github.com/pvvx/ZigbeeTLc/blob/c249d8a7caddb5012d06aba580d4a53d1957f9c1/src/zb_appCb.c#L367-L481)
+6. `tl_zbNwkNlmeJoinRequestHandler` copies the requested channel mask and
+   scan duration into the scan request and posts it at `0x15a8a`. Parent
+   selection reads the previous-parent flag after scan confirmation. The flag
+   therefore leaves the initial scan mask and airtime unchanged. Candidate
+   choice can affect the outcome and the number of later recovery attempts.
+
+The first two accepted recovery requests use LQI floors of 118 and 94 when the
+previous parent's measured cost is unknown, above 2, or rescan mode is active.
+Later requests use 69. A good previous parent and a button-initiated request
+use the SDK defaults. Three parent losses in an hour enable rescan mode, which
+ends after six hours without a loss. The sensor restores SDK defaults after
+terminal events, a busy/refused request, or a watchdog at 15 seconds. When the
+timer pool cannot reserve the watchdog, the request uses the defaults.
+
+The new deadline cap applies to v0159. If the RTC moves backward while a retry
+is waiting for a timer slot, the remaining delay cannot exceed the original
+delay or five minutes. A motion-shortened deadline retains its 100 ms cap.
+
+Zigbee2MQTT can read `parent_link` on endpoint 1. Attribute 3 of manufacturer
+cluster `0xfc70` returns the 16-byte version 1 record without reporting. Poll
+and first-hop lighting failure counts saturate and use windows beginning at
+the first failure. The firmware adds no scans, polling or battery samples
+for diagnostics. Active migration is reserved for v0160, subject to Phase 1
+hardware observations and a joined-rejoin probe.
+
+The hosted workflow generates the candidate release note with the exact source
+SHA, flash bytes, linked application RAM, native image hash, and reproducibility
+result. On hardware, compare far and near parents of both router types, verify
+recovery and parent identity, and measure lighting latency and CR2450 current
+including a partly discharged cell. Confirm SWire boot, deadline retention
+across suspend and deep retention, RF and OTA on this image.
+
 ## Release gates
 
 - GitHub-hosted tests of actual native C and real converter protocol on the

@@ -133,9 +133,12 @@ class SchedulerBehavior(unittest.TestCase):
             sys.path.insert(0, str(MODULE.parent.parent / 'zg204zl_native'))
             try:
                 from release_overlay import scheduler_sources
+                from parent_overlay import scheduler_sources as parent_scheduler_sources
             finally:
                 sys.path.pop(0)
             sections['deadline'] = scheduler_sources(sections['candidate'])
+            if os.environ.get('ZG204ZL_TEST_PARENT_POLICY'):
+                sections['parent'] = parent_scheduler_sources(sections['deadline'])
         cls.binaries = {}
         for name, section in sections.items():
             folder = root / name
@@ -146,7 +149,10 @@ class SchedulerBehavior(unittest.TestCase):
                             '-Wno-unused-function', '-Wno-unused-parameter',
                             '-Wno-unused-variable', '-Wno-sign-compare',
                             '-DBASELINE=' + ('1' if name == 'baseline' else '0'),
-                            '-DRECOVERY_DEADLINE=' + ('1' if name == 'deadline' else '0'),
+                            '-DRECOVERY_DEADLINE=' + ('1' if name in ('deadline', 'parent') else '0'),
+                            '-DRECOVERY_PARENT=' + ('1' if name == 'parent' else '0'),
+                            '-I' + str(MODULE.parent.parent / 'zg204zl_native'),
+                            '-I' + str(MODULE.parents[2] / 'src/hal'),
                             '-I' + str(folder), str(MODULE.with_name('scheduler_harness.c')),
                             '-o', str(binary)], check=True)
             cls.binaries[name] = binary
@@ -164,8 +170,17 @@ class SchedulerBehavior(unittest.TestCase):
         for scenario in ('allocation_deadline', 'motion_pending_deadline', 'schedule', 'motion_wrap',
                          'busy', 'success', 'pool', 'button', 'shared_floor', 'unknown_channel',
                          'counter_wrap', 'persistent_rejection', 'cold_boot_restored_channel'):
+            for name in ('deadline', 'parent'):
+                if name in self.binaries:
+                    with self.subTest(variant=name, scenario=scenario):
+                        subprocess.run([str(self.binaries[name]), scenario], check=True, timeout=10)
+
+    @unittest.skipUnless(os.environ.get('ZG204ZL_TEST_PARENT_POLICY'), 'v0159 hosted gate')
+    def test_parent_policy_and_deadline(self):
+        for scenario in ('backward_clock', 'parent_policy', 'parent_recovery',
+                         'parent_watchdog', 'parent_busy', 'parent_timer_pool'):
             with self.subTest(scenario=scenario):
-                subprocess.run([str(self.binaries['deadline']), scenario], check=True, timeout=10)
+                subprocess.run([str(self.binaries['parent']), scenario], check=True, timeout=10)
 
     def test_eight_hour_outage_request_budget(self):
         results = {}
@@ -183,6 +198,8 @@ class SchedulerBehavior(unittest.TestCase):
         self.assertGreaterEqual(moving['full_scans'], (moving['requests'] - 2) // 2)
         self.assertGreater(moving['secure_full_scans'], 0)
         self.assertGreater(moving['insecure_full_scans'], 0)
+        if 'parent' in results:
+            self.assertEqual(results['parent'], results['deadline'])
         evidence = os.environ.get('ZG204ZL_BATTERY_MODEL')
         # Sensitivity examples only, including higher average active current.
         # These assumptions are not a measurement or a bound for the 2.1 V PCB.

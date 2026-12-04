@@ -50,6 +50,7 @@ jobs:
           ZG204ZL_SOURCE: ${{ github.workspace }}/upstream
           HERDSMAN_TIME_VECTORS: ${{ runner.temp }}/herdsman-time.json
           ZG204ZL_TEST_RECOVERY_DEADLINE: '1'
+          ZG204ZL_TEST_PARENT_POLICY: '1'
         run: |
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
           npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund zigbee-herdsman@10.10.0 zigbee-herdsman-converters@26.115.1
@@ -138,7 +139,7 @@ jobs:
           if-no-files-found: error
 
   adaptive-image:
-    name: ${{ matrix.variant }} image
+    name: ${{ matrix.variant }} image${{ matrix.suffix }}
     needs: v0156-image
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -150,6 +151,12 @@ jobs:
             file-version: '01573001'
           - variant: v0158
             file-version: '01583001'
+          - variant: v0159
+            file-version: '01593001'
+          - variant: v0159
+            file-version: '01593001'
+            suffix: ' repeat'
+            artifact-suffix: '-repeat'
     env:
       CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
       VARIANT: ${{ matrix.variant }}
@@ -180,8 +187,11 @@ jobs:
           python control/firmware/zg204zl_native/startup_diagnostic.py --source upstream --profile v0156-safe-switches > evidence/diagnostic-overlay.json
           python control/firmware/zg204zl_native/adaptive_overlay.py --source upstream > evidence/adaptive-overlay.json
           python control/firmware/zg204zl_native/adaptive_crc.py --source upstream > evidence/adaptive-crc.json
-          if [ "$VARIANT" = v0158 ]; then
+          if [ "$VARIANT" = v0158 ] || [ "$VARIANT" = v0159 ]; then
             python control/firmware/zg204zl_native/release_overlay.py --source upstream > evidence/release-overlay.json
+          fi
+          if [ "$VARIANT" = v0159 ]; then
+            python control/firmware/zg204zl_native/parent_overlay.py --source upstream --base-manifest evidence/release-overlay.json > evidence/parent-overlay.json
           fi
       - name: Compile adaptive candidate
         run: |
@@ -222,7 +232,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: zg204zl-${{ matrix.variant }}-development-evidence-${{ github.event.pull_request.head.sha || github.sha }}
+          name: zg204zl-${{ matrix.variant }}-development-evidence-${{ github.event.pull_request.head.sha || github.sha }}${{ matrix.artifact-suffix }}
           path: |
             evidence/*.json
             evidence/*.log
@@ -276,6 +286,14 @@ jobs:
         with:
           name: zg204zl-v0158-development-evidence-${{ env.CANDIDATE }}
           path: v0158
+      - uses: actions/download-artifact@v4
+        with:
+          name: zg204zl-v0159-development-evidence-${{ env.CANDIDATE }}
+          path: v0159
+      - uses: actions/download-artifact@v4
+        with:
+          name: zg204zl-v0159-development-evidence-${{ env.CANDIDATE }}-repeat
+          path: v0159-repeat
       - name: Compare linked application scheduler BSS
         run: |
           python - <<'PY'
@@ -284,7 +302,7 @@ jobs:
           from pathlib import Path
 
           result = {'sourceCommit': os.environ['CANDIDATE']}
-          for variant in ('v0157', 'v0158'):
+          for variant in ('v0157', 'v0158', 'v0159'):
               evidence = Path(variant)
               manifest = json.loads((evidence / 'manifest.json').read_text())
               if manifest['sourceCommit'] != result['sourceCommit'] or manifest['variant'] != variant:
@@ -292,6 +310,8 @@ jobs:
               size = json.loads((evidence / 'size.json').read_text())
               symbols = size['rejoin_pending_symbols_bytes']
               expected = {'pendingRejoinDelayMs'} if variant == 'v0157' else {'pendingRejoin', 'pendingRejoinDueMs'}
+              if variant == 'v0159':
+                  expected.add('pendingRejoinLimitMs')
               if symbols.keys() != expected:
                   raise SystemExit(f'Missing scheduler symbols for {variant}: {symbols}')
               result[variant] = {key: size[key] for key in ('new_ram_budgeted_bytes',
@@ -302,13 +322,39 @@ jobs:
           print(output)
           Path('scheduler-ram.json').write_text(output + '\n')
           baseline, release = result['v0157'], result['v0158']
+          candidate = result['v0159']
+          added_bss = candidate[field] - release[field]
+          candidate_ram = candidate['new_ram_budgeted_bytes'] + added_bss
+          if added_bss <= 0 or candidate_ram > 512:
+              raise SystemExit(f'v0159 RAM gate failed: application BSS delta {added_bss}, total {candidate_ram}/512 B')
+          files = ('manifest.json', 'parent-overlay.json', 'size.json')
+          for file in files:
+              if (Path('v0159') / file).read_bytes() != (Path('v0159-repeat') / file).read_bytes():
+                  raise SystemExit(f'Repeated v0159 build differs: {file}')
+          manifest = json.loads(Path('v0159/manifest.json').read_text())
+          size = json.loads(Path('v0159/size.json').read_text())
+          run = '/'.join((os.environ['GITHUB_SERVER_URL'], os.environ['GITHUB_REPOSITORY'],
+                          'actions/runs', os.environ['GITHUB_RUN_ID']))
+          release_note = (
+              f"## ZG-204ZL v0159 development candidate\n\n"
+              f"Commit `{result['sourceCommit']}`. Two independent hosted builds produced the same "
+              f"native and OTA SHA-256s and patched-source hashes. [Hosted verification]({run})\n\n"
+              f"- Native image **{size['native_bytes']} B**, with **{size['usable_flash_bytes']} B** "
+              f"usable beyond the 256 B reserve.\n"
+              f"- RAM **{candidate_ram}/512 B** including the linked application .bss increase. "
+              f"Application .bss **{release[field]} → {candidate[field]} B**.\n"
+              f"- Native SHA-256 `{manifest['native']['sha256']}`.\n"
+              "- Hardware qualification is pending for SWire boot, parent choice and recovery, timers across "
+              "sleep, RF, CR2450 current, lighting and OTA.\n"
+          )
+          Path('v0159-release-note.md').write_text(release_note)
           with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a') as summary:
-              summary.write(f"Native state **{release['new_ram_budgeted_bytes']}/512 B**, including the port allowance.\n\n")
-              summary.write(f"Application scheduler `.bss` **{baseline[field]} → {release[field]} B** "
-                            f"({result['rejoin_application_bss_delta_bytes']:+d} B) from linked input sections.\n")
+              summary.write(release_note)
           PY
       - uses: actions/upload-artifact@v4
         with:
           name: zg204zl-scheduler-ram-${{ env.CANDIDATE }}
-          path: scheduler-ram.json
+          path: |
+            scheduler-ram.json
+            v0159-release-note.md
           if-no-files-found: error

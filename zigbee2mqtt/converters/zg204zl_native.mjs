@@ -11,6 +11,7 @@ const cluster = {
         configuration: {name: 'configuration', ID: 0, type: 0x41},
         diagnostics: {name: 'diagnostics', ID: 1, type: 0x41},
         configStatus: {name: 'configStatus', ID: 2, type: 0x41},
+        parentLink: {name: 'parentLink', ID: 3, type: 0x41},
     },
     commands: {
         setConfig: {name: 'setConfig', ID: 0, parameters: [
@@ -30,7 +31,8 @@ const configProperties = ['native_lighting', 'native_lighting_schedule', 'native
     'brightness_mode', 'responsiveness_mode'];
 const modes = ['fixed', 'previous_target_owned'];
 const profiles = ['legacy', 'battery_saver', 'balanced', 'responsive'];
-const adaptive = (device) => ['3001-0157', '3001-0158'].includes(device?.softwareBuildID);
+const adaptive = (device) => ['3001-0157', '3001-0158', '3001-0159'].includes(device?.softwareBuildID);
+const hasParentLink = (device) => device?.softwareBuildID === '3001-0159';
 const candidateOptions = {...options, timeout: 8000};
 // Let converter readback govern retries instead of herdsman queueing or recovery.
 const singleCommandAttempt = {sendPolicy: 'immediate', disableRecovery: true};
@@ -159,6 +161,23 @@ function configStatus(raw) {
         brightness_mode:modes[b[12]] ?? 'unknown', previous_target_owned:b[12] === 1, last_sdk_nv_status:b[13]};
 }
 
+function parentLink(raw) {
+    const b = Buffer.from(raw?.data ?? raw);
+    if (b.length !== 16 || b[0] !== 1) throw new Error('Unsupported parent link record');
+    const address = b.readUInt16LE(2);
+    const changeAge = b.readUInt16LE(13);
+    const results = ['none', 'moved', 'no_better_parent', 'refused_or_busy', 'fallback_rejoin'];
+    return {
+        version: b[0], rescan_mode: !!(b[1] & 1), poor_link: !!(b[1] & 2),
+        preferred_previous_parent: !!(b[1] & 4), lqi_fresh: !!(b[1] & 8), battery_blocked: !!(b[1] & 16),
+        parent_short_address: address === 0xffff ? null : address,
+        parent_average_lqi: b[5] ? b[4] : null, parent_cost: b[5] || null,
+        poll_failures_60m: b[6], lighting_first_hop_failures_24h: b[7], parent_losses_60m: b[8],
+        parent_changes: b[9], phase_two_attempts: b[10], last_phase_two_result: results[b[11]] ?? 'unknown',
+        last_lqi_floor: b[12], minutes_since_parent_change: changeAge === 0xffff ? null : changeAge,
+    };
+}
+
 function enqueue(device, task) {
     // Bound queue growth; all requests read fresh state after the previous
     // transaction, including errors. No Promise.race releases the radio slot.
@@ -240,7 +259,7 @@ function writeConfig(entity, device, patch) {
 }
 
 const native = {
-    key: [...configProperties, 'native_diagnostics', 'native_config_status'],
+    key: [...configProperties, 'native_diagnostics', 'native_config_status', 'parent_link'],
     convertSet: async (entity, key, value, meta) => {
         if (!configProperties.includes(key)) throw new Error('Native diagnostics are read-only');
         const patch = configPatch(key, value, meta.message);
@@ -251,6 +270,11 @@ const native = {
     },
     convertGet: async (entity, key, meta) => {
         setup(meta, entity);
+        if (key === 'parent_link') {
+            if (!hasParentLink(meta.device)) throw new Error('This firmware does not support parent link diagnostics');
+            await enqueue(meta.device, () => entity.read('nativeControl', ['parentLink'], candidateOptions));
+            return;
+        }
         const isCandidate = adaptive(meta.device);
         if (['native_config_status','brightness_mode','responsiveness_mode'].includes(key) && !isCandidate)
             throw new Error('This firmware does not support candidate settings');
@@ -294,6 +318,7 @@ export default {
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0156'},
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0157'},
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0158'},
+        {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0159'},
     ],
     model: 'ZG-204ZL-z', vendor: 'Custom devices (DiY)',
     description: 'Luminance motion sensor with native conditional binding and fades',
@@ -329,12 +354,18 @@ export default {
             e.text('native_config_status', ea.STATE_GET).withCategory('diagnostic')
                 .withDescription('Last configuration transaction, persistence uncertainty, voltage sample age and normal poll interval'),
         ] : []),
+        ...(hasParentLink(device) ? [
+            e.text('parent_link', ea.STATE_GET).withCategory('diagnostic')
+                .withDescription('Parent signal quality and the last recovery decision'),
+        ] : []),
     ],
     fromZigbee: [
         {cluster: 'nativeControl', type: ['readResponse', 'attributeReport'], convert: (model, msg) => {
             const result = msg.data.configuration === undefined ? {} : configState(msg.data.configuration, adaptive(msg.device));
             if (msg.data.configStatus !== undefined) result.native_config_status = JSON.stringify(configStatus(msg.data.configStatus));
             if (msg.data.diagnostics !== undefined) result.native_diagnostics = JSON.stringify(diagnostics(msg.data.diagnostics));
+            if (hasParentLink(msg.device) && msg.data.parentLink !== undefined)
+                result.parent_link = JSON.stringify(parentLink(msg.data.parentLink));
             return result;
         }},
         {cluster: 'genOnOff', type: ['readResponse', 'attributeReport'], convert: (model, msg) =>

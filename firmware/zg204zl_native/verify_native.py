@@ -37,20 +37,27 @@ if __name__ == '__main__':
     diagnostics = {tag: (version, mode) for tag, version, mode in PROFILES.values()}
     diagnostics['v0157'] = (0x01573001, 'disable_broken_tc32_jump_tables')
     diagnostics['v0158'] = (0x01583001, 'disable_broken_tc32_jump_tables')
+    diagnostics['v0159'] = (0x01593001, 'disable_broken_tc32_jump_tables')
     p.add_argument('--variant', choices=['v0149', *diagnostics], default='v0149')
     args = p.parse_args()
     version, mode = diagnostics.get(args.variant, (0x01493001, None))
-    tx = ('RF_POWER_INDEX_P3p01dBm', 3.01) if args.variant in ('v0157', 'v0158') else ('RF_POWER_INDEX_P2p61dBm', 2.61)
+    tx = ('RF_POWER_INDEX_P3p01dBm', 3.01) if args.variant in ('v0157', 'v0158', 'v0159') else ('RF_POWER_INDEX_P2p61dBm', 2.61)
     baseline.VARIANTS[args.variant] = baseline.Variant(version, *tx)
     result = verify_image.verify(args.directory / f'ZG204ZL_{args.variant}.bin',
                                  args.directory / f'1141-0232-{version:08X}-ZG204ZL.zigbee', args.variant)
     if result['native']['bytes'] > 0x20000 - 256:
         raise SystemExit('Native feature does not fit with the required 256-byte reserve')
+    if args.variant == 'v0159' and result['native']['bytes'] > 0x20000 - 256 - 200:
+        raise SystemExit('v0159 must retain 200 usable flash bytes beyond the 256-byte reserve')
+    if args.variant == 'v0158' and result['native']['sha256'] != (
+            '6047d8bff6f3d817a62b10df626e1c9aadb943b998c7048c9a26b82d3b404bb3'):
+        raise SystemExit('v0158 differs from the sealed native image')
     result.update(sourceCommit=args.source_commit, upstreamCommit=baseline.UPSTREAM_COMMIT,
                   feature='native conditional binding', deployment='HARDWARE_UNQUALIFIED')
-    if args.variant == 'v0158':
+    if args.variant in ('v0158', 'v0159'):
+        overlay = 'parent-overlay.json' if args.variant == 'v0159' else 'release-overlay.json'
         result['patchedSourcesManifestSha256'] = verify_image.sha256(
-            (args.directory / 'release-overlay.json').read_bytes())
+            (args.directory / overlay).read_bytes())
     if mode:
         result['benchOnly'] = True
         result['diagnostic'] = mode
