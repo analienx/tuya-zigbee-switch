@@ -20,6 +20,7 @@ typedef int8_t s8;typedef int16_t s16;typedef int32_t s32,s24;
 typedef u8 status_t;
 #define TRUE 1
 #define FALSE 0
+#define RET_OK 0
 #define LO_UINT16(v) ((u8)(v))
 #define HI_UINT16(v) ((u8)((v)>>8))
 #define TL_SETSTRUCTCONTENT(s,v) memset(&(s),v,sizeof(s))
@@ -68,7 +69,7 @@ static status_t af_dataSend(u8 srcEp,epInfo_t *dest,u16 cid,u16 n,u8 *p,u8 *aps)
     epdata[10]=dest->useAlias;epdata[11]=dest->aliasSeqNum;epdata[12]=dest->radius;
     epdata[13]=LO_UINT16(dest->aliasSrcAddr);epdata[14]=HI_UINT16(dest->aliasSrcAddr);
     *aps=0x5a;
-    return ZCL_STA_SUCCESS;
+    return RET_OK;
 }
 """
 def protocol(sdkroot):

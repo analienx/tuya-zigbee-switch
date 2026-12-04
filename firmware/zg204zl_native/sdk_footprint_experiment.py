@@ -1,4 +1,4 @@
-"""Pinned SDK footprint measurements only; no deployable image."""
+"""Fail-closed SDK size overlays for hosted measurement and v0158 CI."""
 import argparse
 import hashlib
 import json

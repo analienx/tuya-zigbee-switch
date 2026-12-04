@@ -1,6 +1,4 @@
-"""Measurement-only candidate overlay, applied after v0157 adaptive_overlay.
-Never distribute experimental binaries. All builds/tests are hosted.
-"""
+"""Apply native size profiles over v0157 for hosted measurement or v0158 CI."""
 import argparse
 from pathlib import Path
 
