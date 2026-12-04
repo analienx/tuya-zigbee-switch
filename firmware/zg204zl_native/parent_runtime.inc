@@ -4,6 +4,14 @@ static u8 parentLastFloor;
 static bool parentLastPrefer;
 u8 zg_parent_link[17] = {0};
 
+static __attribute__((noinline)) bool parent_sticky(u32 now) {
+    return bseed_parent_policy_prefer_previous(&parent.losses, now);
+}
+
+static u8 parent_cost(void) {
+    return parent.samples ? rf_lqi2cost(parent.average) : 0;
+}
+
 static void parent_defaults(void) {
     PRE_PARENT_FIRST_WHEN_REJOIN = TRUE;
     NWK_NEIGHBORTBL_ADD_LQITHRESHOLD = BSEED_PARENT_FLOOR_DEFAULT;
@@ -22,8 +30,7 @@ static s32 parent_watchdog(void *arg) {
 }
 
 static void parent_select(void) {
-    bool prefer = parent.manual ||
-        zg_parent_prefer(&parent, parent.samples ? rf_lqi2cost(parent.average) : 0, rtcMs);
+    bool prefer = parent.manual || (parent_sticky(rtcMs) && bseed_parent_previous_good(parent_cost()));
     u8 floor = zg_parent_floor(prefer, parent.attempts);
     if (!prefer) {
         /* Fail open if no watchdog can own restoration. */
@@ -52,22 +59,24 @@ static void parent_lost(void) {
     bseed_parent_policy_note_loss(&parent.losses, rtcMs);
 }
 
+static __attribute__((noinline)) void parent_reset_link(u16 address) {
+    parent.address = address;
+    parent.average = parent.samples = parent.attempts = 0;
+    parent.manual = parent.outage = false;
+}
+
 static void parent_joined(void) {
     u16 address = zb_getParentShortAddr();
     if (parent.address != ZG_PARENT_UNKNOWN && parent.address != address) {
         zg_parent_increment(&parent.changes);
         parent.change_ms = rtcMs;
     }
-    parent.address = address;
-    parent.average = parent.samples = parent.attempts = 0;
-    parent.manual = parent.outage = false;
+    parent_reset_link(address);
 }
 
 void zg_parent_disconnected(void) {
     zg_parent_restore();
-    parent.address = ZG_PARENT_UNKNOWN;
-    parent.average = parent.samples = parent.attempts = 0;
-    parent.manual = parent.outage = false;
+    parent_reset_link(ZG_PARENT_UNKNOWN);
 }
 
 void zg_parent_rx(u16 mac_source, u8 lqi) {
@@ -93,13 +102,16 @@ void zg_parent_diagnostics(bool battery_ok) {
     u16 minutes = parent.changes && age < UINT16_MAX ? age : UINT16_MAX;
     zg_parent_link[0] = 16;
     zg_parent_link[1] = 1;
-    zg_parent_link[2] = (!bseed_parent_policy_prefer_previous(&parent.losses, now)) |
-        (zg_parent_poor(&parent, now) << 1) | (parentLastPrefer << 2) |
-        (zg_parent_fresh(&parent, now) << 3) | (!battery_ok << 4);
+    u8 flags = parentLastPrefer ? 4 : 0;
+    if (!parent_sticky(now)) flags |= 1;
+    if (zg_parent_poor(&parent, now)) flags |= 2;
+    if (zg_parent_fresh(&parent, now)) flags |= 8;
+    if (!battery_ok) flags |= 16;
+    zg_parent_link[2] = flags;
     zg_parent_link[3] = parent.address;
     zg_parent_link[4] = parent.address >> 8;
     zg_parent_link[5] = parent.average;
-    zg_parent_link[6] = parent.samples ? rf_lqi2cost(parent.average) : 0;
+    zg_parent_link[6] = parent_cost();
     zg_parent_link[7] = zg_parent_count(&parent.poll, now, ZG_PARENT_POLL_WINDOW_MS);
     zg_parent_link[8] = zg_parent_count(&parent.light, now, ZG_PARENT_LIGHT_WINDOW_MS);
     zg_parent_link[9] = bseed_parent_losses_recent(&parent.losses, now);

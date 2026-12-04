@@ -195,6 +195,8 @@ jobs:
           fi
       - name: Compile adaptive candidate
         run: |
+          profile=reference
+          if [ "$VARIANT" = v0159 ]; then profile=compact; fi
           make -C upstream -f makefile \
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/sdk-size.mk" \
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/app-size.mk" \
@@ -204,7 +206,7 @@ jobs:
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/unity.mk" \
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/safe-switches.mk" \
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/adaptive-size.mk" \
-            ADAPTIVE_SIZE_PROFILE=reference \
+            ADAPTIVE_SIZE_PROFILE="$profile" \
             -j2 PROJECT_NAME=ZG204ZL POJECT_DEF="-DBOARD=BOARD_ZG204ZL" \
             VERSION_BIN="_$VARIANT" ZNAME="Sonoff:ZG-204ZL-z" \
             LNK_FLAGS="--gc-sections -nostartfiles -Map=build/ZG204ZL.map" > evidence/build.log 2>&1 || { tail -100 evidence/build.log; exit 1; }

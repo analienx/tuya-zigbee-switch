@@ -17,13 +17,19 @@ typedef struct {
 } zg_parent_window_t;
 
 typedef struct {
-    bseed_parent_policy_t losses;
-    zg_parent_window_t poll, light;
-    uint32_t first_sample_ms, last_sample_ms, change_ms;
+    /* TC32 byte loads have a short immediate offset. Put frequently used
+     * counters and flags first and leave the larger loss history at the end. */
     uint16_t address;
     uint8_t average, samples, changes, poll_since_loss, attempts;
     bool outage, manual;
-} zg_parent_policy_t;
+    uint8_t alignment_pad[3];
+    zg_parent_window_t poll, light;
+    uint32_t first_sample_ms, last_sample_ms, change_ms;
+    bseed_parent_policy_t losses;
+} __attribute__((aligned(4))) zg_parent_policy_t;
+
+typedef char zg_parent_time_alignment[(__builtin_offsetof(zg_parent_policy_t, losses) % 4 == 0 &&
+                                      __builtin_offsetof(zg_parent_policy_t, first_sample_ms) % 4 == 0) ? 1 : -1];
 
 static inline void zg_parent_increment(uint8_t *count) {
     if (*count != UINT8_MAX) ++*count;
@@ -34,19 +40,20 @@ static inline uint8_t zg_parent_count(const zg_parent_window_t *window,
     return now - window->first_ms < length ? window->count : 0;
 }
 
-static inline void zg_parent_note(zg_parent_window_t *window, uint32_t now,
-                                  uint32_t length) {
-    if (!zg_parent_count(window, now, length)) {
+static __attribute__((noinline)) bool zg_parent_note(zg_parent_window_t *window, uint32_t now,
+                                                    uint32_t length) {
+    bool reset = now - window->first_ms >= length;
+    if (reset || !window->count) {
         window->first_ms = now;
         window->count = 0;
     }
     zg_parent_increment(&window->count);
+    return reset;
 }
 
 static inline void zg_parent_poll_failure(zg_parent_policy_t *p, uint32_t now) {
-    if (!zg_parent_count(&p->poll, now, ZG_PARENT_POLL_WINDOW_MS))
+    if (zg_parent_note(&p->poll, now, ZG_PARENT_POLL_WINDOW_MS))
         p->poll_since_loss = 0;
-    zg_parent_note(&p->poll, now, ZG_PARENT_POLL_WINDOW_MS);
     zg_parent_increment(&p->poll_since_loss);
 }
 
