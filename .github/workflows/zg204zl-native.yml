@@ -321,7 +321,7 @@ jobs:
           output = json.dumps(result, indent=2)
           print(output)
           Path('scheduler-ram.json').write_text(output + '\n')
-          baseline, release = result['v0157'], result['v0158']
+          release = result['v0158']
           candidate = result['v0159']
           added_bss = candidate[field] - release[field]
           candidate_ram = candidate['new_ram_budgeted_bytes'] + added_bss
