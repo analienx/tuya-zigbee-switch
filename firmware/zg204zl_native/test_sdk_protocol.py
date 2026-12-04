@@ -188,6 +188,8 @@ int header_matches(u8 specific, u8 direction, u8 disable, u16 manufacturer, u8 s
 """
     for n in ('sdk_reply_target','sdk_discover'):
         src+='\n'+sdk.function(candidate[sdk.ZCL],n)
+    src += '\n' + sdk.function(parent_sdk_overlay.compact_discovery(candidate[sdk.ZCL]),
+                               'sdk_discover').replace('sdk_discover', 'compact_discover')
     src += '\n' + sdk.function(raw, 'zcl_sendDfltRsp').replace('zcl_sendDfltRsp', 'legacy_default')
     src += '\n' + sdk.function(candidate[sdk.ZCL], 'zcl_sendDfltRsp')
     # Compile each real changed call site and its original counterpart. The
@@ -226,7 +228,8 @@ int run_discovery(int optimized,int ext,int exists,int count,int start,int max,i
     u8 req[3]={LO_UINT16(start),HI_UINT16(start),max};
     zclIncoming_t cmd={.msg=&msg,.hdr={.manufCode=0x1141,.seqNum=0x81},.pData=req,.dataLen=len};
     cmd.hdr.frmCtrl.bf.dir=dir;
-    u8 status=optimized?sdk_discover(&cmd,ext):(ext?zcl_discAttrsExtendedHandler(&cmd):zcl_discAttrsHandler(&cmd));
+    u8 status=optimized==2?compact_discover(&cmd,ext):optimized?sdk_discover(&cmd,ext):
+        (ext?zcl_discAttrsExtendedHandler(&cmd):zcl_discAttrsHandler(&cmd));
     ev_buf_free(cmd.attrCmd);
     out[0]=status;out[1]=sent;out[2]=live;out[3]=LO_UINT16(outlen);out[4]=HI_UINT16(outlen);
     memcpy(out+5,epdata,17);memcpy(out+22,wire,outlen);
@@ -293,6 +296,7 @@ int run_default(int optimized, int secure, int dir, int manufacturer, u8 *out) {
                                     a = discovery(0, *args)
                                     b = discovery(1, *args)
                                     assert a==b,(args,a.hex(),b.hex())
+                                    assert a == discovery(2, *args), args
                                     count+=1
         for extended in (0, 1):
             args = (1, extended, 1, 7, 0, 5, 2, 0)
@@ -300,6 +304,11 @@ int run_default(int optimized, int secure, int dir, int manufacturer, u8 *out) {
                 assert discovery(*args, allocation_failure=position)[:5] == bytes([0x89, 0, 0, 0, 0])
             for length in range(3):
                 assert discovery(*args, request_length=length)[:5] == bytes([0x80, 0, 0, 0, 0])
+            compact_args = (2, *args[1:])
+            for position in (1, 2):
+                assert discovery(*compact_args, allocation_failure=position)[:5] == bytes([0x89, 0, 0, 0, 0])
+            for length in range(3):
+                assert discovery(*compact_args, request_length=length)[:5] == bytes([0x80, 0, 0, 0, 0])
         print('Discovery exact payload/address/status equivalence vectors:', count, flush=True)
         rng=random.Random(157)
         mismatch={}

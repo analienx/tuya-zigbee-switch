@@ -24,6 +24,24 @@ def compact_header(source):
               (manufCode ? 4 : 0) | ((dir & 1) << 3) | ((disDefRsp & 1) << 4);''')
     return once(source, old, new)
 
+
+def compact_discovery(source):
+    # The sensor's foundation hook has no Discover Attributes request handler.
+    # Its response builder can read the validated three-byte request directly.
+    old = function(source, 'sdk_discover')
+    new = once(old, '''    zclDiscoverAttrCmd_t *cmd;
+    epInfo_t dstEp;
+    if (pCmd->dataLen < 3) return ZCL_STA_MALFORMED_COMMAND;
+    cmd = zcl_parseInDiscAttrsCmd(pCmd);
+    if (!cmd) return ZCL_STA_INSUFFICIENT_SPACE;
+    pCmd->attrCmd = (void *)cmd;''', '''    epInfo_t dstEp;
+    if (pCmd->dataLen < 3) return ZCL_STA_MALFORMED_COMMAND;
+    u16 start = BUILD_U16(pCmd->pData[0], pCmd->pData[1]);
+    u8 maximum = pCmd->pData[2];''')
+    new = once(new, 'cmd->startAttr', 'start', expected=2)
+    new = once(new, 'cmd->maxAttrIDs', 'maximum')
+    return once(source, old, new)
+
 WRITE_HANDLERS = """_CODE_ZCL_ static status_t sdk_write_attributes(zclIncoming_t *cmd, bool undivided)
 {
     u16 cluster = cmd->msg->indInfo.cluster_id;
@@ -71,7 +89,7 @@ WRITE_HANDLERS = """_CODE_ZCL_ static status_t sdk_write_attributes(zclIncoming_
 
 
 def sources(zcl, header):
-    zcl = compact_header(zcl)
+    zcl = compact_discovery(compact_header(zcl))
     header = once(header, '''typedef struct {
     u16 attrID;                 //!< attribute ID
     u8 dataType;                //!< attribute data type
