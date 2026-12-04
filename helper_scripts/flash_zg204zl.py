@@ -31,6 +31,7 @@ V0145_BYTES = 130628
 V0145_ARTIFACT = 'https://github.com/analienx/tuya-zigbee-switch/actions/runs/44706913369/artifacts/14615831032'
 VANT_BUILD = 'https://github.com/analienx/tuya-zigbee-switch/actions/runs/44788806210'
 NATIVE_VERSION = 'v0156'
+APP_ONLY_VERSIONS = (NATIVE_VERSION, 'v0157')
 NATIVE_FILE = 'ZG204ZL_v0156.bin'
 NATIVE_SHA = 'cec5b1a2fc081a24cd192b440fafb1a72c075379721703d92aadfdee3ed4e06e'
 IDENTITY_ADDRESS = 0x76000
@@ -67,6 +68,10 @@ def firmware_profiles():
             NATIVE_FILE, NATIVE_SHA, 130772, IMAGE.with_name(NATIVE_FILE),
             source='https://github.com/analienx/tuya-zigbee-switch/releases/download/zg204zl-v0156/'
                    + NATIVE_FILE),
+        'v0157': Firmware(
+            'ZG204ZL_v0157.bin', 'a1ea4611e062a5e77084d437a3c48e54a3847556ab89a6c7c54173ae4ded3209',
+            130708, IMAGE.with_name('ZG204ZL_v0157.bin'),
+            artifact='https://github.com/analienx/tuya-zigbee-switch/actions/workflows/zg204zl-native.yml'),
     }
 
 
@@ -230,7 +235,19 @@ def readback(port, output, reader, backup_receipt, report, *, address=0, size=FL
 
 
 def preflight_without_backup(port, reader, folder, report, retry_seconds):
-    halt = swire.await_cpu_halted(port, reader, retry_seconds=retry_seconds, out=report)
+    preferred_divider = None
+
+    def capture(port, reader, out):
+        nonlocal preferred_divider
+        try:
+            return swire.verify_cpu_halted(port, reader, out, activation_ms=8000 if retry_seconds >= 8 else 3000,
+                                          preferred_divider=preferred_divider)
+        except swire.RecoveryError as error:
+            preferred_divider = error.details.get('candidateDivider', error.details.get('divider', preferred_divider))
+            raise
+
+    halt = swire.await_cpu_halted(port, reader, retry_seconds=retry_seconds, out=report,
+                                halt_check=capture, stop_on_unstable_echo=True)
     receipt = {'haltChecks': [halt]}
     for address in (0, *ALTERNATE_SLOTS):
         header = folder / f'header-{address:05x}.bin'
@@ -407,8 +424,8 @@ def verify_only(port):
 
 def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False, auto_refresh=False):
     from serial.tools import list_ports
-    if skip_backup and version != NATIVE_VERSION:
-        raise RuntimeError(f'--skip-backup requires --version {NATIVE_VERSION}.')
+    if skip_backup and version not in APP_ONLY_VERSIONS:
+        raise RuntimeError('--skip-backup requires --version v0156 or v0157.')
     firmware = firmware_profiles()[version]
     print(f'ZG-204ZL | {firmware.filename} | {port}', flush=True)
     image = load_firmware(firmware, image_path)
@@ -500,6 +517,8 @@ def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False, a
         except BaseException as error:
             state['failedPhase'] = state['phase']
             state['lastError'] = str(error)
+            if isinstance(error, swire.RecoveryError):
+                state.update(errorCode=error.code, errorDetails=error.details)
             save('FAILED')
             report('STOPPED. ' + ('Write may have changed flash. Do not retry or power-cycle until inspected.'
                                   if state['writeAttempted'] else 'No firmware write was attempted.'))
@@ -557,7 +576,7 @@ def main():
     mode.add_argument('--write-saved', action='store_true',
                       help='resume the last complete backup stopped before writing; then verify once')
     mode.add_argument('--skip-backup', action='store_true',
-                      help='v0156 only: inspect 104 bytes of layout and identity, flash, then verify the application')
+                      help='v0156 or v0157: inspect 104 bytes of layout and identity, flash, then verify the application')
     mode.add_argument('--refresh-z2m', action='store_true',
                       help='after power-cycle, verify the last v0156 device and refresh its Zigbee2MQTT interview')
     parser.add_argument('--mqtt-config', type=Path, help='private broker YAML or site JSON. For v0156, refresh automatically after flashing.')
@@ -568,8 +587,8 @@ def main():
         parser.error('--verify-only uses the saved image. Omit --version and --image.')
     if args.write_saved and (args.version is not None or args.image is not None):
         parser.error('--write-saved uses the saved operation. Omit --verify-only, --version and --image.')
-    if args.skip_backup and args.version != NATIVE_VERSION:
-        parser.error(f'--skip-backup requires --version {NATIVE_VERSION}.')
+    if args.skip_backup and args.version not in APP_ONLY_VERSIONS:
+        parser.error('--skip-backup requires --version v0156 or v0157.')
     if args.refresh_z2m:
         if args.mqtt_config is None or args.version is not None or args.image is not None:
             parser.error('--refresh-z2m requires --mqtt-config and uses the saved v0156 flash receipt.')

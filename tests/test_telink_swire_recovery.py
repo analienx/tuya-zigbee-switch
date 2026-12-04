@@ -1895,6 +1895,31 @@ def test_echo_only_reads_explain_missing_target_samples(tmp_path):
     assert any('1/9 UART samples (adapter echo only)' in message for message in messages)
 
 
+def test_short_uart_echo_aborts_divider_discovery_with_counts():
+    class TruncatedEcho(DiagnosticPort):
+        def write(self, data):
+            super().write(data)
+            self.rx.clear()
+            return len(data)
+
+    probe = quick_probe(TruncatedEcho(), 921600)
+    with pytest.raises(RecoveryError) as error:
+        probe.find_divider()
+    assert error.value.code == 'UART_ECHO_TIMEOUT'
+    assert error.value.details == {'expectedBytes': 70, 'receivedBytes': 0}
+    assert probe.stats['dividerAttempts'] == 1
+    assert probe.stats['targetBytesDecoded'] == 0
+
+
+def test_divider_scans_likely_clocks_first_and_falls_back_from_a_bad_hint():
+    for hint, expected_writes in ((None, [52]), (54, [54, 52])):
+        port = DiagnosticPort()
+        probe = quick_probe(port, 921600)
+        assert probe.find_divider(hint) == 52
+        assert [data[0] for _, data in port.writes] == expected_writes
+        assert probe.stats['targetBytesDecoded'] == 3
+
+
 def test_no_more_serial_cleanup_traffic_after_read_io_failure():
     class BrokenRead(DiagnosticPort):
         def read(self, size):
@@ -2069,7 +2094,7 @@ def test_pause_retries_through_a_power_cycle_then_gives_up():
                                    halt_check=scripted_pause('SWIRE_RESPONSE_TIMEOUT', 'TARGET_NOT_HALTED', 'paused'),
                                    **timing)
     assert record['attempts'] == 3 and sleeps == [10, 10]
-    assert any('off and on' in message for message in messages)
+    assert any('back on at the next Activate' in message for message in messages)
     clock[0] = 0.0
     with pytest.raises(RecoveryError) as error:
         tool.await_cpu_halted('COM5', Path('r.py'), retry_seconds=15,
@@ -2079,6 +2104,18 @@ def test_pause_retries_through_a_power_cycle_then_gives_up():
         tool.await_cpu_halted('COM5', Path('r.py'), retry_seconds=300,
                               halt_check=scripted_pause('PORT_LOCKED'), **timing)
     assert error.value.code == 'PORT_LOCKED'
+
+
+def test_flash_launcher_pause_stops_on_two_consecutive_echo_faults():
+    timer, sleep = watch_timer()
+    messages = []
+    with pytest.raises(RecoveryError, match='adapter-only link test') as error:
+        tool.await_cpu_halted(
+            'COM5', Path('r.py'), retry_seconds=300, out=messages.append,
+            halt_check=scripted_pause('UART_ECHO_TIMEOUT', 'UART_ECHO_MISMATCH', 'paused'),
+            clock=timer, sleep=sleep, stop_on_unstable_echo=True)
+    assert len(error.value.details['attempts']) == 2
+    assert not any('switch target power' in message for message in messages)
 
 
 def test_paused_read_allowed_after_a_finished_flash_but_not_while_staged(tmp_path, monkeypatch):
@@ -2186,7 +2223,7 @@ def test_read_refuses_to_overwrite_earlier_live_diagnostics(tmp_path, monkeypatc
     assert target.with_name('flash.bin.reader-1.live.log').read_text() == 'earlier evidence'
 
 
-@pytest.mark.parametrize('code', ['UART_RESPONSE_LENGTH', 'UART_SHORT_WRITE'])
+@pytest.mark.parametrize('code', ['UART_RESPONSE_LENGTH', 'UART_SHORT_WRITE', 'UART_ECHO_TIMEOUT'])
 def test_watch_keeps_going_after_stray_bytes_or_a_short_write(tmp_path, code):
     timer, sleep = watch_timer()
     calls = []
@@ -2198,6 +2235,23 @@ def test_watch_keeps_going_after_stray_bytes_or_a_short_write(tmp_path, code):
     result = tool.watch_link('COM5', tmp_path / 'watch', device='gledopto-gl-sd-301p', seconds=10,
                              inventory=lambda: [USB_ROW], probe=probe, clock=timer, sleep=sleep)
     assert len(calls) == 2 and result['status'] == 'TARGET_REPLIES_VERIFIED'
+
+
+def test_watch_promotes_a_tentative_divider_and_waits_for_confirmed_replies(tmp_path):
+    timer, sleep = watch_timer()
+    hints = []
+
+    def probe(name, receipt, *, preferred_divider, **kwargs):
+        hints.append(preferred_divider)
+        if len(hints) == 1:
+            tool.atomic_json(receipt, {'status': 'LINK_TEST_FAILED', 'statistics': {'candidateDivider': 54}})
+            raise RecoveryError('third reply missing', code='SWIRE_RESPONSE_TIMEOUT')
+        return {'status': 'SWIRE_RESPONSE_OK', 'targetReplyVerified': True, 'proofLevel': 'target-register-readback'}
+
+    result = tool.watch_link('COM5', tmp_path / 'watch', device='generic-tlsr8258', seconds=10,
+                             inventory=lambda: [USB_ROW], probe=probe, clock=timer, sleep=sleep)
+    assert hints == [None, 54]
+    assert result['status'] == 'TARGET_REPLIES_VERIFIED'
 
 
 def test_watch_survives_a_truncated_probe_receipt(tmp_path):

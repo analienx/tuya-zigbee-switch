@@ -35,10 +35,12 @@ if __name__ == '__main__':
     p.add_argument('--directory', type=Path, required=True)
     p.add_argument('--source-commit', required=True)
     diagnostics = {tag: (version, mode) for tag, version, mode in PROFILES.values()}
+    diagnostics['v0157'] = (0x01573001, 'disable_broken_tc32_jump_tables')
     p.add_argument('--variant', choices=['v0149', *diagnostics], default='v0149')
     args = p.parse_args()
     version, mode = diagnostics.get(args.variant, (0x01493001, None))
-    baseline.VARIANTS[args.variant] = baseline.Variant(version, 'RF_POWER_INDEX_P2p61dBm', 2.61)
+    tx = ('RF_POWER_INDEX_P3p01dBm', 3.01) if args.variant == 'v0157' else ('RF_POWER_INDEX_P2p61dBm', 2.61)
+    baseline.VARIANTS[args.variant] = baseline.Variant(version, *tx)
     result = verify_image.verify(args.directory / f'ZG204ZL_{args.variant}.bin',
                                  args.directory / f'1141-0232-{version:08X}-ZG204ZL.zigbee', args.variant)
     if result['native']['bytes'] > 0x20000 - 256:
