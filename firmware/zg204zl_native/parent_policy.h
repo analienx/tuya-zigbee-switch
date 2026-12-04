@@ -35,19 +35,20 @@ static inline uint8_t zg_parent_count(const zg_parent_window_t *window,
     return now - window->first_ms < length ? window->count : 0;
 }
 
-static inline void zg_parent_note(zg_parent_window_t *window, uint32_t now,
-                                  uint32_t length) {
-    if (!zg_parent_count(window, now, length)) {
+static __attribute__((noinline)) bool zg_parent_note(zg_parent_window_t *window, uint32_t now,
+                                                    uint32_t length) {
+    bool reset = now - window->first_ms >= length || !window->count;
+    if (reset) {
         window->first_ms = now;
         window->count = 0;
     }
     zg_parent_increment(&window->count);
+    return reset;
 }
 
 static inline void zg_parent_poll_failure(zg_parent_policy_t *p, uint32_t now) {
-    if (!zg_parent_count(&p->poll, now, ZG_PARENT_POLL_WINDOW_MS))
+    if (zg_parent_note(&p->poll, now, ZG_PARENT_POLL_WINDOW_MS))
         p->poll_since_loss = 0;
-    zg_parent_note(&p->poll, now, ZG_PARENT_POLL_WINDOW_MS);
     zg_parent_increment(&p->poll_since_loss);
 }
 

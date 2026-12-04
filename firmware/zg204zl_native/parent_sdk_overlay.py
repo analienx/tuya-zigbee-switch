@@ -7,6 +7,23 @@ from sdk_release_overlay import ZCL, function
 HEADER = 'zigbee/zcl/zcl.h'
 HEADER_SHA256 = '99b30f64b9fb2bbe25fdd2bc5a314602a08adeefd6b152243666ae1b9207d5fc'
 
+
+def compact_header(source):
+    # A single wire-byte store avoids five TC32 packed bitfield updates.
+    old = function(source, 'zcl_buildHdr')
+    new = once(old, '''    u8 *pBuf = buf;
+
+    ((zclFrmCtrl_t *)pBuf)->bf.type = (clusterSpec) ? ZCL_FRAME_TYPE_SPECIFIC_CMD : ZCL_FRAME_TYPE_PROFILE_CMD;
+    ((zclFrmCtrl_t *)pBuf)->bf.manufSpec = manufCode ? 1 : 0;
+    ((zclFrmCtrl_t *)pBuf)->bf.dir = dir;
+    ((zclFrmCtrl_t *)pBuf)->bf.disDefResp = disDefRsp;
+    ((zclFrmCtrl_t *)pBuf)->bf.reserved = 0;
+
+    pBuf++;''', '''    u8 *pBuf = buf;
+    *pBuf++ = (clusterSpec ? ZCL_FRAME_TYPE_SPECIFIC_CMD : ZCL_FRAME_TYPE_PROFILE_CMD) |
+              (manufCode ? 4 : 0) | ((dir & 1) << 3) | ((disDefRsp & 1) << 4);''')
+    return once(source, old, new)
+
 WRITE_HANDLERS = """_CODE_ZCL_ static status_t sdk_write_attributes(zclIncoming_t *cmd, bool undivided)
 {
     u16 cluster = cmd->msg->indInfo.cluster_id;
@@ -54,6 +71,7 @@ WRITE_HANDLERS = """_CODE_ZCL_ static status_t sdk_write_attributes(zclIncoming_
 
 
 def sources(zcl, header):
+    zcl = compact_header(zcl)
     header = once(header, '''typedef struct {
     u16 attrID;                 //!< attribute ID
     u8 dataType;                //!< attribute data type

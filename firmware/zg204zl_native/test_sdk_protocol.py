@@ -175,6 +175,17 @@ def protocol(sdkroot):
            'zcl_discAttrsExtendedRsp', 'zcl_discAttrsHandler', 'zcl_discAttrsExtendedHandler']
     raw = raw.replace('\r', '')
     src=STUB+'\n'+macros+'\n'+'\n'.join(sdk.function(raw,n) for n in funcs)
+    header = sdk.function(parent_sdk_overlay.compact_header(candidate[sdk.ZCL]), 'zcl_buildHdr')
+    src += '\n' + header.replace('zcl_buildHdr', 'compact_header') + r"""
+int header_matches(u8 specific, u8 direction, u8 disable, u16 manufacturer, u8 seq, u8 command) {
+    u8 old[5] = {0xff, 0xee, 0xdd, 0xcc, 0xbb};
+    u8 revised[5];
+    memcpy(revised, old, sizeof(old));
+    return zcl_buildHdr(old, specific, direction, disable, manufacturer, seq, command) ==
+           compact_header(revised, specific, direction, disable, manufacturer, seq, command) &&
+           !memcmp(old, revised, sizeof(old));
+}
+"""
     for n in ('sdk_reply_target','sdk_discover'):
         src+='\n'+sdk.function(candidate[sdk.ZCL],n)
     src += '\n' + sdk.function(raw, 'zcl_sendDfltRsp').replace('zcl_sendDfltRsp', 'legacy_default')
@@ -238,6 +249,12 @@ int run_default(int optimized, int secure, int dir, int manufacturer, u8 *out) {
         p=pathlib.Path(tmp);(p/'probe.c').write_text(src)
         subprocess.run(['cc','-shared','-fPIC','-O2','-fwrapv','-funsigned-char',str(p/'probe.c'),'-o',str(p/'probe.so')],check=True)
         lib=C.CDLL(str(p/'probe.so'))
+        lib.header_matches.argtypes = [C.c_uint8] * 3 + [C.c_uint16] + [C.c_uint8] * 2
+        for specific in (0, 1, 2, 255):
+            for direction in (0, 1, 2, 255):
+                for disable in (0, 1, 2, 255):
+                    for manufacturer in (0, 1, 0x1141, 0xffff):
+                        assert lib.header_matches(specific, direction, disable, manufacturer, 0x81, 0x0b)
         lib.run_discovery.argtypes=[C.c_int]*10+[C.c_void_p]
         lib.run_default.argtypes = [C.c_int]*4 + [C.c_void_p]
         for security in (0, 1, 2, 3):

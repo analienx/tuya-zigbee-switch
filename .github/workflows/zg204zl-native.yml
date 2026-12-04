@@ -243,6 +243,13 @@ jobs:
             evidence/*.map
             evidence/*.lst
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: success() && matrix.variant == 'v0159' && !matrix.artifact-suffix
+        with:
+          name: zg204zl-v0159-native-build-input-${{ env.CANDIDATE }}
+          path: evidence/ZG204ZL_v0159.bin
+          retention-days: 1
+          if-no-files-found: error
       - name: Match the wired launcher pin and assemble the canary kit
         if: matrix.variant == 'v0157'
         run: |
@@ -298,9 +305,14 @@ jobs:
         with:
           name: zg204zl-v0159-development-evidence-${{ env.CANDIDATE }}-repeat
           path: v0159-repeat
+      - uses: actions/download-artifact@v4
+        with:
+          name: zg204zl-v0159-native-build-input-${{ env.CANDIDATE }}
+          path: v0159
       - name: Compare linked application scheduler BSS
         run: |
           python - <<'PY'
+          import hashlib
           import json
           import os
           from pathlib import Path
@@ -337,6 +349,10 @@ jobs:
                   raise SystemExit(f'Repeated v0159 build differs: {file}')
           manifest = json.loads(Path('v0159/manifest.json').read_text())
           size = json.loads(Path('v0159/size.json').read_text())
+          binary = Path('v0159/ZG204ZL_v0159.bin').read_bytes()
+          if (len(binary), hashlib.sha256(binary).hexdigest()) != (
+                  manifest['native']['bytes'], manifest['native']['sha256']):
+              raise SystemExit('Native bench output differs from the reproducible manifests')
           run = '/'.join((os.environ['GITHUB_SERVER_URL'], os.environ['GITHUB_REPOSITORY'],
                           'actions/runs', os.environ['GITHUB_RUN_ID']))
           release_note = (
@@ -360,5 +376,15 @@ jobs:
           name: zg204zl-scheduler-ram-${{ env.CANDIDATE }}
           path: |
             scheduler-ram.json
+            v0159-release-note.md
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zg204zl-v0159-hardware-unqualified-${{ env.CANDIDATE }}
+          path: |
+            v0159/ZG204ZL_v0159.bin
+            v0159/manifest.json
+            v0159/parent-overlay.json
+            v0159/size.json
             v0159-release-note.md
           if-no-files-found: error
