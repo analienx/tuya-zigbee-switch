@@ -3,6 +3,7 @@ import ctypes as C
 import datetime as dt
 import json
 import os
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -17,11 +18,22 @@ class Native(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
-        lib = Path(cls.tmp.name) / 'native.so'
+        build = Path(cls.tmp.name)
+        source = ROOT
+        if os.environ.get('ZG204ZL_TEST_RELEASE'):
+            from adaptive_overlay import native_sources
+            from native_release_overlay import apply
+            source = build
+            shutil.copytree(ROOT / 'native', source / 'native')
+            shutil.copytree(ROOT / 'host', source / 'host')
+            for path, content in native_sources(source / 'native').items():
+                path.write_text(content)
+            apply(source / 'native')
+        lib = build / 'native.so'
         subprocess.run(['cc', '-shared', '-fPIC', '-std=c99', '-Os', '-Wall', '-Wextra', '-Werror',
                         '-fsanitize=undefined', '-fno-sanitize-recover=all',
-                        '-DNC_HOST', '-I', str(ROOT / 'native'),
-                        str(ROOT / 'native/nc_all.c'), '-o', str(lib)], check=True)
+                        '-DNC_HOST', '-I', str(source / 'native'),
+                        str(source / 'native/nc_all.c'), '-o', str(lib)], check=True)
         cls.fw = C.CDLL(str(lib))
         cls.fw.nc_configure.argtypes = [C.c_void_p, C.c_uint]
         cls.fw.nc_configure.restype = C.c_uint8
@@ -32,6 +44,8 @@ class Native(unittest.TestCase):
 
     def setUp(self):
         self.fw.host_reset()
+        self.capacity = self.fw.host_binding_capacity()
+        self.release = self.capacity == 6
 
     def config(self, flags=0, start=1080, end=420, level=152, fade_in=15, fade_out=30):
         raw = struct.pack('<4B4H', 1, flags, level, 0, start, end, fade_in, fade_out)
@@ -181,7 +195,10 @@ class Native(unittest.TestCase):
         self.assertEqual(self.fw.host_count(), 0)
         self.assertTrue(self.diag()[7] & 4)
         self.event('nc_absence')
-        self.assertEqual(self.frame(0)[3], 0)
+        if self.release:
+            self.assertEqual(self.fw.host_count(), 0)
+        else:
+            self.assertEqual(self.frame(0)[3], 0)
 
     def test_maximum_two_inflight_and_binding_removal(self):
         self.config()
@@ -356,13 +373,13 @@ class Native(unittest.TestCase):
 
     def test_full_binding_table_replacement_is_seen_in_one_scan(self):
         self.config()
-        for i in range(12): self.fw.host_bind(i, 100+i, 1, 2, 0)
+        for i in range(self.capacity): self.fw.host_bind(i, 100+i, 1, 2, 0)
         self.event('nc_motion')
-        for i in range(12): self.ack(i)
-        self.assertEqual(self.fw.host_count(), 12)
-        for i in range(12): self.fw.host_bind(i, 200+i, 1, 2, 0)
+        for i in range(self.capacity): self.ack(i)
+        self.assertEqual(self.fw.host_count(), self.capacity)
+        for i in range(self.capacity): self.fw.host_bind(i, 200+i, 1, 2, 0)
         self.fw.nc_service()
-        self.assertEqual(self.fw.host_count(), 14)
+        self.assertEqual(self.fw.host_count(), self.capacity + 2)
 
     def test_group_off_all_first_hops_failed_rearms_at_next_absence(self):
         self.config(flags=2); self.fw.host_bind(0, 123, 0, 2, 1)
@@ -442,7 +459,7 @@ class Native(unittest.TestCase):
             rng = random.Random(seed)
             self.fw.host_reset(); self.config()
             self.fw.host_bind(0, 123, 1, 2, 0)
-            model = Controller(); now = cursor = 0
+            model = Controller(require_submitted_on=self.release); now = cursor = 0
             for step in range(1000):
                 event = rng.choice(events)
                 with self.subTest(seed=seed, step=step, event=event):
@@ -476,6 +493,146 @@ class Native(unittest.TestCase):
                         self.ack(cursor)
                     self.assertLessEqual(self.fw.host_inflight(), 2)
                     cursor = count
+
+    def bind_lights(self, count, group=False):
+        for i in range(count):
+            self.fw.host_bind(i, 100 + i, 0 if group else 1, 2, group)
+
+    def destinations(self):
+        return [self.fw.host_destination(i) for i in range(self.fw.host_count())]
+
+    @unittest.skipUnless(os.environ.get('ZG204ZL_TEST_RELEASE'), 'six-destination release overlay')
+    def test_scans_and_deduplicates_all_twelve_rows(self):
+        self.config()
+        self.fw.host_bind(11, 123, 1, 2, 0)
+        self.event('nc_motion')
+        self.assertEqual(self.destinations(), [123])
+        self.fw.host_reset()
+        self.config()
+        self.bind_lights(6)
+        for i in range(6):
+            self.fw.host_bind(i + 6, 100 + i, 1, 1, 0)
+        self.event('nc_motion')
+        for i in range(6):
+            self.assertEqual(self.fw.host_cluster(i), 8)
+            self.ack(i)
+        self.assertEqual(self.destinations(), list(range(100, 106)))
+        self.assertFalse(self.diag()[7] & 16)
+
+    @unittest.skipUnless(os.environ.get('ZG204ZL_TEST_RELEASE'), 'six-destination release overlay')
+    def test_overflow_clear_readmits_continuous_occupancy(self):
+        for group in (False, True):
+            with self.subTest(group=group):
+                self.fw.host_reset()
+                self.config()
+                self.bind_lights(7, group)
+                self.event('nc_motion')
+                self.advance(60001)
+                self.assertEqual(self.fw.host_phase(), 0)
+                self.assertEqual(self.fw.host_reason(), 9)
+                self.assertTrue(self.diag()[7] & 16)
+                self.assertEqual(self.destinations(), [])
+                self.fw.host_bind(6, 0, 0, 0, 0)
+                self.fw.nc_service()
+                for i in range(6):
+                    self.assertEqual(self.frame(i)[2:4], bytes([4, 152]))
+                    self.assertEqual(self.frame(i)[4:6], bytes([15, 0]))
+                    self.ack(i)
+                self.assertEqual(self.destinations(), list(range(100, 106)))
+                self.assertFalse(self.diag()[7] & 16)
+
+    @unittest.skipUnless(os.environ.get('ZG204ZL_TEST_RELEASE'), 'six-destination release overlay')
+    def test_overflow_clear_requires_occupancy_and_current_lux_admission(self):
+        for occupied in (False, True):
+            with self.subTest(occupied=occupied):
+                self.fw.host_reset()
+                self.config(flags=2)
+                self.bind_lights(7)
+                self.event('nc_motion')
+                self.fw.host_occupied(occupied)
+                self.fw.host_dark(0)
+                self.fw.host_bind(6, 0, 0, 0, 0)
+                self.fw.nc_service()
+                self.assertEqual(self.destinations(), [])
+                self.assertFalse(self.diag()[7] & 16)
+                self.assertEqual(self.fw.host_lux_reads(), int(occupied))
+
+    @unittest.skipUnless(os.environ.get('ZG204ZL_TEST_RELEASE'), 'six-destination release overlay')
+    def test_overflow_after_cycle_cannot_send_old_off_to_new_bindings(self):
+        self.config()
+        self.bind_lights(1)
+        self.event('nc_motion'); self.ack(0)
+        self.event('nc_absence'); self.ack(1)
+        self.bind_lights(7)
+        self.advance(6000)
+        self.event('nc_motion')
+        self.assertEqual(self.fw.host_reason(), 9)
+        self.assertTrue(self.diag()[7] & 16)
+        self.event('nc_absence')
+        self.fw.host_bind(6, 0, 0, 0, 0)
+        self.fw.nc_service()
+        self.assertEqual(self.destinations(), [100, 100])
+
+    @unittest.skipUnless(os.environ.get('ZG204ZL_TEST_RELEASE'), 'six-destination release overlay')
+    def test_active_overflow_only_turns_off_submitted_destinations(self):
+        self.config()
+        self.bind_lights(6)
+        self.event('nc_motion')
+        self.assertEqual(self.destinations(), [100, 101])
+        self.bind_lights(7)
+        self.ack(0); self.ack(1)
+        self.advance(60001)
+        self.assertTrue(self.diag()[7] & 16)
+        self.assertEqual(self.destinations(), [100, 101])
+        self.event('nc_absence')
+        self.assertEqual(self.destinations(), [100, 101, 100, 101])
+        for i in (2, 3):
+            self.assertEqual(self.frame(i)[2:4], bytes([4, 0]))
+            self.ack(i)
+        self.assertEqual(self.fw.host_count(), 4)
+
+    @unittest.skipUnless(os.environ.get('ZG204ZL_TEST_RELEASE'), 'six-destination release overlay')
+    def test_overflow_cancels_fade_resume_and_readmits_after_grace(self):
+        self.config()
+        self.bind_lights(6)
+        self.event('nc_motion')
+        for i in range(6): self.ack(i)
+        self.event('nc_absence')
+        generation = self.fw.host_generation()
+        self.bind_lights(7)
+        self.event('nc_motion')
+        self.assertEqual(self.fw.host_phase(), 2)
+        self.assertEqual(self.fw.host_generation(), generation)
+        self.assertEqual(self.fw.host_reason(), 9)
+        for i in range(6, 12):
+            self.assertEqual(self.frame(i)[2:4], bytes([4, 0]))
+            self.ack(i)
+        self.fw.host_bind(6, 0, 0, 0, 0)
+        self.event('nc_motion')
+        self.assertEqual(self.fw.host_delay(), 5000)
+        self.advance(4999)
+        self.assertEqual(self.fw.host_count(), 12)
+        self.advance(1)
+        self.assertEqual(self.fw.host_generation(), generation + 1)
+        self.assertEqual(self.frame(12)[2:4], bytes([4, 152]))
+
+    @unittest.skipUnless(os.environ.get('ZG204ZL_TEST_RELEASE'), 'six-destination release overlay')
+    def test_rejoin_requires_fresh_motion_to_rearm_unsent_group_on(self):
+        self.config()
+        self.bind_lights(1, group=True)
+        self.fw.host_joined(0)
+        self.event('nc_motion')
+        self.advance(60001)
+        self.fw.host_joined(1)
+        self.fw.nc_service()
+        self.assertEqual(self.destinations(), [])
+        self.event('nc_motion')
+        self.assertEqual(self.frame(0)[2:4], bytes([4, 152]))
+        self.advance(60001)
+        self.event('nc_motion')
+        self.ack(0, 0xa7)
+        self.event('nc_motion')
+        self.assertEqual(self.destinations(), [100])
 
 
 if __name__ == '__main__':

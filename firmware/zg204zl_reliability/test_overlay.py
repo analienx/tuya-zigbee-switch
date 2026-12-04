@@ -11,6 +11,7 @@ from pathlib import Path
 import tempfile
 import unittest
 import subprocess
+import sys
 import json
 from unittest.mock import patch
 
@@ -128,6 +129,13 @@ class SchedulerBehavior(unittest.TestCase):
             'baseline': original[original.index('/* Rejoin period, ms.'):original.index(end)],
             'candidate': changed[changed.index('/* Injected only'):changed.index(end)],
         }
+        if os.environ.get('ZG204ZL_TEST_RECOVERY_DEADLINE'):
+            sys.path.insert(0, str(MODULE.parent.parent / 'zg204zl_native'))
+            try:
+                from release_overlay import scheduler_sources
+            finally:
+                sys.path.pop(0)
+            sections['deadline'] = scheduler_sources(sections['candidate'])
         cls.binaries = {}
         for name, section in sections.items():
             folder = root / name
@@ -138,6 +146,7 @@ class SchedulerBehavior(unittest.TestCase):
                             '-Wno-unused-function', '-Wno-unused-parameter',
                             '-Wno-unused-variable', '-Wno-sign-compare',
                             '-DBASELINE=' + ('1' if name == 'baseline' else '0'),
+                            '-DRECOVERY_DEADLINE=' + ('1' if name == 'deadline' else '0'),
                             '-I' + str(folder), str(MODULE.with_name('scheduler_harness.c')),
                             '-o', str(binary)], check=True)
             cls.binaries[name] = binary
@@ -149,6 +158,14 @@ class SchedulerBehavior(unittest.TestCase):
                          'cold_boot_restored_channel'):
             with self.subTest(scenario=scenario):
                 subprocess.run([str(self.binaries['candidate']), scenario], check=True, timeout=10)
+
+    @unittest.skipUnless(os.environ.get('ZG204ZL_TEST_RECOVERY_DEADLINE'), 'v0158 hosted gate')
+    def test_deadline_scheduler(self):
+        for scenario in ('allocation_deadline', 'motion_pending_deadline', 'schedule', 'motion_wrap',
+                         'busy', 'success', 'pool', 'button', 'shared_floor', 'unknown_channel',
+                         'counter_wrap', 'persistent_rejection', 'cold_boot_restored_channel'):
+            with self.subTest(scenario=scenario):
+                subprocess.run([str(self.binaries['deadline']), scenario], check=True, timeout=10)
 
     def test_eight_hour_outage_request_budget(self):
         results = {}

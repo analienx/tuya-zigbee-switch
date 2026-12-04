@@ -31,6 +31,9 @@ static struct { u8 phyChannelCur; } g_zbMacPib = {11};
 static struct { u8 scanDuration; } g_bdbAttrs = {3};
 static ev_timer_event_t timers[8];
 static uint64_t now_ms, inflight_until;
+#if RECOVERY_DEADLINE
+u32 rtcMs;
+#endif
 static bool factory_new, forced_busy, bdb_busy, stack_busy, no_timers;
 static bool timer_pool_pressure;
 static u8 request_status;
@@ -94,6 +97,9 @@ static void advance(u32 elapsed) {
         for (unsigned i = 0; i < 8; i++)
             if (timers[i].active && timers[i].timeout < step) step = timers[i].timeout;
         now_ms += step;
+#if RECOVERY_DEADLINE
+        rtcMs = (u32)now_ms;
+#endif
         for (unsigned i = 0; i < 8; i++) if (timers[i].active) timers[i].timeout -= step;
         for (unsigned i = 0; i < 8; i++) if (timers[i].active && !timers[i].timeout) {
             s32 next = timers[i].cb(timers[i].data);
@@ -216,6 +222,51 @@ int main(int argc, char **argv) {
         no_timers = false;
         advance(2000);
         assert(requests == 2 && timerMotionCooldownEvt && !motionRetryReady);
+#if RECOVERY_DEADLINE
+    } else if (!strcmp(scenario, "allocation_deadline")) {
+        /* Lose the first timer, cross the 32-bit clock wrap, then recover a
+         * slot before the original due time. */
+        now_ms = rtcMs = UINT32_MAX - 1000;
+        g_sensorAppCtx.linkDown = true;
+        no_timers = true;
+        app_rejoinSchedule(2000);
+        advance(1200);
+        app_rejoinService();
+        assert(timer_allocations == 2 && pendingRejoin);
+        no_timers = false;
+        app_rejoinService();
+        advance(799);
+        assert(!requests);
+        advance(1);
+        assert(requests == 1 && rj_step == 1);
+
+        cancel(&g_sensorAppCtx.timerRejoinBackoffEvt);
+        no_timers = true;
+        app_rejoinSchedule(300000);
+        advance(300000);
+        assert(motionRetryReady && pendingRejoin);
+        app_rejoinOnMotion();
+        no_timers = false;
+        app_rejoinService();
+        advance(1);
+        assert(requests == 2 && rj_step == 2 && !pendingRejoin);
+    } else if (!strcmp(scenario, "motion_pending_deadline")) {
+        g_sensorAppCtx.linkDown = true;
+        rj_chan = 11;
+        rj_step = 2;
+        motionRetryReady = true;
+        no_timers = true;
+        app_rejoinSchedule(300000);
+        app_rejoinOnMotion();
+        assert(!motionRetryReady && pendingRejoinDueMs == 100);
+        advance(50);
+        app_rejoinOnMotion();
+        no_timers = false;
+        app_rejoinService();
+        assert(timer_allocations == 2 && !pendingRejoin);
+        advance(50);
+        assert(requests == 1 && full_scans == 1 && rj_step == 3);
+#else
     } else if (!strcmp(scenario, "first_retry_allocation")) {
         no_timers = true;
         start(); /* The first unattended request has no timer slot. */
@@ -244,6 +295,7 @@ int main(int argc, char **argv) {
         app_rejoinService();
         advance(1000);
         assert(requests == 1 && !pendingRejoinDelayMs && !g_sensorAppCtx.timerRejoinBackoffEvt);
+#endif
     } else if (!strcmp(scenario, "persistent_rejection")) {
         const u32 expected[] = {1000, 1000, 1000, 5000, 15000, 60000, 300000, 300000};
         start();

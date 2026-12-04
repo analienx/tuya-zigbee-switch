@@ -134,13 +134,44 @@ and turns off only when all leases expire or clear. Manual override and
 controller reboot semantics need target integration. Do not bind multiple
 independent OFF senders to the same target and claim occupancy aggregation.
 
+## v0158 networking and recovery candidate
+
+Build `3001-0158` uses OTA file version `0x01583001`. The native workflow keeps
+its image manifest, hashes of the patched native and SDK files, and linker-map
+measurements as development evidence. Wired acceptance must use the exact hosted
+binary after its identity and hash are pinned.
+
+- The sensor scans all 12 binding rows and coalesces them into at most six
+  unique destinations. Overflow blocks a new lighting cycle and marks
+  `binding_capacity_exceeded` in `native_diagnostics`. If the room is still
+  occupied after the binding rescan clears overflow, the sensor evaluates time
+  and light conditions again and can start a fresh cycle. Overflow cancels a
+  fade resume and allows the existing fade to finish. Earlier OFF operations
+  continue, and new OFFs target only destinations where the stack accepted an
+  ON or where an earlier OFF remains unresolved.
+- After parent loss, a retry waiting for an SDK timer slot keeps its original
+  deadline. Once a slot is free, recovery waits only for the remaining time. A
+  motion event can bring that deadline forward once per five-minute cooldown
+  while the pool is full. This consumes the motion retry as soon as the pending
+  deadline is updated, before the Zigbee stack accepts a rejoin request.
+- A group ON that expired before submission can be rearmed by fresh motion
+  after the link recovers. Rejoin alone leaves expired commands dormant.
+  An ON already submitted to the stack still follows the group's normal
+  first-hop and repeat rules.
+- The optimized SDK builds both forms of attribute discovery and shares reply
+  addressing. Signed 24-bit values use two's-complement ordering, and signed
+  32-bit reporting uses the full mathematical difference across both extremes.
+  Hosted regressions exercise the SDK through ZCL framing and the APS send
+  boundary. Physical delivery and battery draw require sensor measurements.
+
 ## Release gates
 
 - GitHub-hosted tests of actual native C and real converter protocol on the
   exact candidate source; unchanged v0156 reproducibility gate.
 - TC32 image maximum 130,816 bytes (256 bytes of reserve within 131,072).
-  New-state RAM budget 512 bytes, including safety allowance. No relaxing
-  either gate and no removing OTA or mandatory transport/security.
+  The 512-byte limit covers native state and its port allowance. The hosted
+  comparison reports the rejoin scheduler's application `.bss` separately for
+  v0157 and v0158.
 - v0157 uses a 16-entry table for the existing Telink CRC32. Hosted tests
   compare its output with the pinned SDK for NV records and incremental
   OTA image checks. Measure OTA and NV timing on the sensor.
@@ -148,6 +179,8 @@ independent OFF senders to the same target and claim occupancy aggregation.
   configuration readback, migration/rollback, binding and target fades,
   missed OFF/rejoin recovery, battery current and lifetime, +3.01 dBm VANT RF
   margin on a CR2450, and OTA.
+- Confirm the pending rejoin deadline keeps elapsed time across suspend and
+  deep retention on the sensor, including timer allocation after wake.
 - No review request or release promotion until the implementation and
   software gates are complete. Hardware-only evidence must be separately
   recorded; no automatic flash or deployment.

@@ -48,3 +48,21 @@ Linker script and memory map
         0x845284 nc
 ''')
             self.assertEqual(report(path, path)['new_ram_budgeted_bytes'], 432)
+
+    def test_measures_scheduler_bss_separately_from_native_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'target.map'
+            path.write_text('''Discarded input sections
+ .bss.pendingRejoinDelayMs 0x0000 0x4 ./build/src/zb_appCb.o
+Linker script and memory map
+ .bss.pendingRejoinDueMs
+                0x842514 0x4 ok now generated...
+./build/src/zb_appCb.o
+ .bss.pendingRejoin 0x842525 0x1 ./build/src/zb_appCb.o
+ .bss.motionRetryReady 0x842526 0x1 ./build/src/zb_appCb.o
+ .bss.nc 0x842528 0x12c ./build/src/nc_all.o
+''')
+            result = report(path, path)
+            self.assertEqual(result['rejoin_application_bss_bytes'], 6)
+            self.assertEqual(result['rejoin_pending_symbols_bytes'], {'pendingRejoinDueMs': 4, 'pendingRejoin': 1})
+            self.assertEqual(result['new_ram_budgeted_bytes'], 316)

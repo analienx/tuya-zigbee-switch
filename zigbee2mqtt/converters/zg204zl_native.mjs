@@ -30,7 +30,7 @@ const configProperties = ['native_lighting', 'native_lighting_schedule', 'native
     'brightness_mode', 'responsiveness_mode'];
 const modes = ['fixed', 'previous_target_owned'];
 const profiles = ['legacy', 'battery_saver', 'balanced', 'responsive'];
-const adaptive = (device) => device?.softwareBuildID === '3001-0157';
+const adaptive = (device) => ['3001-0157', '3001-0158'].includes(device?.softwareBuildID);
 const candidateOptions = {...options, timeout: 8000};
 // Let converter readback govern retries instead of herdsman queueing or recovery.
 const singleCommandAttempt = {sendPolicy: 'immediate', disableRecovery: true};
@@ -135,12 +135,13 @@ function diagnostics(raw) {
     const b = bytes(raw);
     if (b[0] !== 1) throw new Error('Unsupported lighting diagnostics record');
     const reasons = ['admitted', 'master_disabled', 'clock_unknown', 'outside_time_window',
-        'lux_threshold_missing', 'too_bright_or_lux_invalid', 'resumed_fade', 'no_binding', 'configuration_uncertain'];
+        'lux_threshold_missing', 'too_bright_or_lux_invalid', 'resumed_fade', 'no_binding', 'configuration_uncertain',
+        'binding_capacity_exceeded'];
     return {version: b[0], phase: ['idle', 'active', 'releasing'][b[1] & 3],
         reason: reasons[b[1] >> 2] ?? 'unknown', clock_valid: !!b[2],
         clock_age_minutes: b.readUInt16LE(3), last_aps_status: b[5], last_zcl_status: b[6],
         configured: !!(b[7] & 1), off_unconfirmed: !!(b[7] & 2), stale_on_dropped: !!(b[7] & 4),
-        transport_blocked: !!(b[7] & 8),
+        transport_blocked: !!(b[7] & 8), binding_capacity_exceeded: !!(b[7] & 16),
         onoff_destinations: b[8], level_destinations: b[9], group_destinations: b[10],
         last_zcl_cluster: b[11] & 0x80 ? 8 : 6, last_zcl_command: b[11] & 0x7f};
 }
@@ -292,6 +293,7 @@ export default {
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0149'},
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0156'},
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0157'},
+        {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0158'},
     ],
     model: 'ZG-204ZL-z', vendor: 'Custom devices (DiY)',
     description: 'Luminance motion sensor with native conditional binding and fades',

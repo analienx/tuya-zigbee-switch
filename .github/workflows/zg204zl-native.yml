@@ -49,6 +49,7 @@ jobs:
           CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
           ZG204ZL_SOURCE: ${{ github.workspace }}/upstream
           HERDSMAN_TIME_VECTORS: ${{ runner.temp }}/herdsman-time.json
+          ZG204ZL_TEST_RECOVERY_DEADLINE: '1'
         run: |
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
           npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund zigbee-herdsman@10.10.0 zigbee-herdsman-converters@26.115.1
@@ -56,10 +57,14 @@ jobs:
           node firmware/zg204zl_native/host/converter_test.mjs
           python -m unittest discover -s firmware/zg204zl_native -p 'test_*.py' -v
           python -m unittest discover -s firmware/zg204zl_reliability -p 'test_*.py' -v
-          # Re-run the entire real-C baseline suite on the exact candidate overlay.
+          # Keep the real-C v0157 baseline and run the actual release overlay separately.
           cp -a firmware/zg204zl_native "$RUNNER_TEMP/zg-candidate"
           python firmware/zg204zl_native/adaptive_overlay.py --native-only --source "$RUNNER_TEMP/zg-candidate/native"
           python -m unittest discover -s "$RUNNER_TEMP/zg-candidate" -p 'test_native.py' -v
+          ZG204ZL_TEST_RELEASE=1 python -m unittest discover -s firmware/zg204zl_native -p 'test_native.py' -v
+          (cd firmware/zg204zl_native && ZG204ZL_TEST_RELEASE=1 python -m unittest -v test_adaptive.Adaptive)
+          unzip -q "$ZG204ZL_SOURCE/tools/SDK_z.zip" -d "$RUNNER_TEMP/zg-sdk"
+          python firmware/zg204zl_native/test_sdk_protocol.py "$RUNNER_TEMP/zg-sdk"
 
   v0156-image:
     needs: host
@@ -132,12 +137,23 @@ jobs:
           path: evidence/
           if-no-files-found: error
 
-  v0157-image:
+  adaptive-image:
+    name: ${{ matrix.variant }} image
     needs: v0156-image
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: v0157
+            file-version: '01573001'
+          - variant: v0158
+            file-version: '01583001'
     env:
       CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+      VARIANT: ${{ matrix.variant }}
+      FILE_VERSION: ${{ matrix.file-version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -164,7 +180,10 @@ jobs:
           python control/firmware/zg204zl_native/startup_diagnostic.py --source upstream --profile v0156-safe-switches > evidence/diagnostic-overlay.json
           python control/firmware/zg204zl_native/adaptive_overlay.py --source upstream > evidence/adaptive-overlay.json
           python control/firmware/zg204zl_native/adaptive_crc.py --source upstream > evidence/adaptive-crc.json
-      - name: Compile v0157 wired canary candidate
+          if [ "$VARIANT" = v0158 ]; then
+            python control/firmware/zg204zl_native/release_overlay.py --source upstream > evidence/release-overlay.json
+          fi
+      - name: Compile adaptive candidate
         run: |
           make -C upstream -f makefile \
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/sdk-size.mk" \
@@ -177,11 +196,11 @@ jobs:
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/adaptive-size.mk" \
             ADAPTIVE_SIZE_PROFILE=reference \
             -j2 PROJECT_NAME=ZG204ZL POJECT_DEF="-DBOARD=BOARD_ZG204ZL" \
-            VERSION_BIN=_v0157 ZNAME="Sonoff:ZG-204ZL-z" \
+            VERSION_BIN="_$VARIANT" ZNAME="Sonoff:ZG-204ZL-z" \
             LNK_FLAGS="--gc-sections -nostartfiles -Map=build/ZG204ZL.map" > evidence/build.log 2>&1 || { tail -100 evidence/build.log; exit 1; }
-          cp upstream/bin/*v0157.bin upstream/bin/*01573001* evidence/
+          cp upstream/bin/*"$VARIANT".bin upstream/bin/*"$FILE_VERSION"* evidence/
           cp upstream/build/ZG204ZL.{elf,map,lst} evidence/
-          python control/firmware/zg204zl_native/size_report.py --image evidence/ZG204ZL_v0157.bin --map evidence/ZG204ZL.map --output evidence/size.json
+          python control/firmware/zg204zl_native/size_report.py --image "evidence/ZG204ZL_$VARIANT.bin" --map evidence/ZG204ZL.map --output evidence/size.json
           python - <<'PY'
           import json
           from pathlib import Path
@@ -190,9 +209,8 @@ jobs:
           PY
       - name: Enforce flash and image integrity
         run: |
-          python control/firmware/zg204zl_native/verify_native.py --variant v0157 --directory evidence --source-commit "$CANDIDATE"
-      - name: Enforce candidate RAM gate
-        if: always()
+          python control/firmware/zg204zl_native/verify_native.py --variant "$VARIANT" --directory evidence --source-commit "$CANDIDATE"
+      - name: Enforce native state RAM gate
         run: |
           python - <<'PY'
           import json
@@ -204,7 +222,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: zg204zl-v0157-development-evidence-${{ github.event.pull_request.head.sha || github.sha }}
+          name: zg204zl-${{ matrix.variant }}-development-evidence-${{ github.event.pull_request.head.sha || github.sha }}
           path: |
             evidence/*.json
             evidence/*.log
@@ -212,6 +230,7 @@ jobs:
             evidence/*.lst
           if-no-files-found: error
       - name: Match the wired launcher pin and assemble the canary kit
+        if: matrix.variant == 'v0157'
         run: |
           python - <<'PY'
           import json
@@ -237,8 +256,54 @@ jobs:
           cp control/helper_scripts/{flash_zg204zl,telink_swire_recovery}.py wired-kit/
           cp control/docs/flashing/zg204zl_launcher.md wired-kit/README.md
       - uses: actions/upload-artifact@v4
-        if: success() && github.event_name != 'pull_request'
+        if: success() && matrix.variant == 'v0157' && github.event_name != 'pull_request'
         with:
           name: zg204zl-v0157-wired-canary-${{ github.sha }}
           path: wired-kit/
+          if-no-files-found: error
+
+  compare-adaptive-ram:
+    needs: adaptive-image
+    runs-on: ubuntu-24.04
+    env:
+      CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: zg204zl-v0157-development-evidence-${{ env.CANDIDATE }}
+          path: v0157
+      - uses: actions/download-artifact@v4
+        with:
+          name: zg204zl-v0158-development-evidence-${{ env.CANDIDATE }}
+          path: v0158
+      - name: Compare linked application scheduler BSS
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          result = {'sourceCommit': os.environ['CANDIDATE']}
+          for variant in ('v0157', 'v0158'):
+              evidence = Path(variant)
+              manifest = json.loads((evidence / 'manifest.json').read_text())
+              if manifest['sourceCommit'] != result['sourceCommit'] or manifest['variant'] != variant:
+                  raise SystemExit(f'Wrong source or variant for {variant}')
+              size = json.loads((evidence / 'size.json').read_text())
+              symbols = size['rejoin_pending_symbols_bytes']
+              expected = {'pendingRejoinDelayMs'} if variant == 'v0157' else {'pendingRejoin', 'pendingRejoinDueMs'}
+              if symbols.keys() != expected:
+                  raise SystemExit(f'Missing scheduler symbols for {variant}: {symbols}')
+              result[variant] = {key: size[key] for key in ('new_ram_budgeted_bytes',
+                                 'rejoin_application_bss_bytes', 'rejoin_pending_symbols_bytes')}
+          field = 'rejoin_application_bss_bytes'
+          result['rejoin_application_bss_delta_bytes'] = result['v0158'][field] - result['v0157'][field]
+          output = json.dumps(result, indent=2)
+          print(output)
+          Path('scheduler-ram.json').write_text(output + '\n')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zg204zl-scheduler-ram-${{ env.CANDIDATE }}
+          path: scheduler-ram.json
           if-no-files-found: error

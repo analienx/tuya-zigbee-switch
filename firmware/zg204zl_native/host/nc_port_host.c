@@ -39,6 +39,8 @@ void host_bind(unsigned index, unsigned id, unsigned ep, unsigned caps, int grou
     nc_put16(b->addr.id, id);
 }
 unsigned host_count(void) { return count; }
+unsigned host_binding_capacity(void) { return NC_MAX_DST; }
+unsigned host_destination(unsigned i) { return nc_le16(frames[i].addr.id); }
 unsigned host_writes(void) { return nv_writes; }
 unsigned host_lux_reads(void) { return lux_reads; }
 unsigned host_fast_polls(void) { return fast_polls; }

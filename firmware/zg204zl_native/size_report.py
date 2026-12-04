@@ -5,6 +5,17 @@ import re
 from pathlib import Path
 
 
+def scheduler_bss(text):
+    sections = re.findall(r'^\s*(\.bss(?:\.\S+)?)\s+0x[0-9a-fA-F]+\s+0x([0-9a-fA-F]+)'
+                          r'\s+\S*\bzb_appCb\.o$', text, re.MULTILINE)
+    pending = {name.removeprefix('.bss.'): int(size, 16) for name, size in sections
+               if name.startswith('.bss.pendingRejoin')}
+    if not sections:
+        return {}
+    return {'rejoin_application_bss_bytes': sum(int(size, 16) for _, size in sections),
+            'rejoin_pending_symbols_bytes': pending}
+
+
 def report(image, map_path):
     totals = {}
     # GNU ld prints a section/address/size/object line, sometimes wrapped.
@@ -31,7 +42,9 @@ def report(image, map_path):
             pending = ""
     length = image.stat().st_size
     result = {"native_bytes": length, "free_bytes": 0x20000 - length,
+              "usable_flash_bytes": 0x20000 - 256 - length,
               "objects": dict(sorted(totals.items(), key=lambda item: -item[1]))}
+    result.update(scheduler_bss(text))
     state = re.search(r"\.bss\.nc\s+0x[0-9a-fA-F]+\s+0x([0-9a-fA-F]+)\s", text)
     if not state:
         # GCC 4.5 uses COMMON for tentative definitions even with data-sections.

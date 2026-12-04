@@ -25,6 +25,9 @@ class Adaptive(unittest.TestCase):
         shutil.copytree(ROOT / 'host', base / 'host')
         for path, content in native_sources(base / 'native').items():
             path.write_text(content)
+        if os.environ.get('ZG204ZL_TEST_RELEASE'):
+            from native_release_overlay import apply
+            apply(base / 'native')
         harness = base / 'native' / 'adaptive_test.c'
         harness.write_text('#include "nc_all.c"\n'
                            'unsigned stage(void) { return nc.config_diag[2]; }\n'

@@ -8,6 +8,8 @@ class Controller:
     generation: int = 0
     master: bool = True
     dark: bool = True
+    require_submitted_on: bool = False
+    light_on: bool = False
     grace: int = 0
     config: tuple = (False, 152, 15, 30)
     snapshot: tuple = (False, 152, 15, 30)
@@ -37,4 +39,7 @@ class Controller:
                 self.phase = 0
         if intent is not None:
             self.generation = (self.generation + 1) % 65536
+            if self.require_submitted_on and not intent and not self.light_on:
+                return None
+            self.light_on = intent
         return intent

@@ -1,0 +1,221 @@
+"""Hosted protocol regressions for the pinned Telink ZCL source."""
+import ctypes as C
+import pathlib
+import random
+import re
+import subprocess
+import sys
+import tempfile
+
+import sdk_release_overlay as sdk
+
+STUB = r"""
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+#define _CODE_ZCL_
+typedef uint8_t u8;typedef uint16_t u16;typedef uint32_t u32,u24;
+typedef int8_t s8;typedef int16_t s16;typedef int32_t s32,s24;
+typedef u8 status_t;
+#define TRUE 1
+#define FALSE 0
+#define RET_OK 0
+#define LO_UINT16(v) ((u8)(v))
+#define HI_UINT16(v) ((u8)((v)>>8))
+#define TL_SETSTRUCTCONTENT(s,v) memset(&(s),v,sizeof(s))
+#define APS_SHORT_DSTADDR_WITHEP 2
+#define APS_TX_OPT_SECURITY_ENABLED 1
+#define APS_TX_OPT_ACK_TX 4
+#define SECURITY_IN_APSLAYER 2
+#define ZCL_STA_SUCCESS 0
+#define ZCL_STA_INSUFFICIENT_SPACE 0x89
+#define ZCL_STA_MALFORMED_COMMAND 0x80
+#define ZCL_STA_CMD_HAS_RESP 0xff
+#define ZCL_CMD_DISCOVER_ATTR_RSP 0x0d
+#define ZCL_CMD_DISCOVER_ATTR_EXTD_RSP 0x16
+#define ZCL_CMD_DEFAULT_RSP 0x0b
+#define ZCL_FRAME_TYPE_SPECIFIC_CMD 1
+#define ZCL_FRAME_TYPE_PROFILE_CMD 0
+#define ACCESS_CONTROL_EXT_MASK 7
+typedef struct {union {u16 shortAddr;u8 ext[8];} dstAddr;u16 profileId,aliasSrcAddr;
+    u8 useAlias,aliasSeqNum,dstAddrMode,dstEp,txOptions,radius;} epInfo_t;
+typedef struct {u16 cluster_id,profile_id,src_short_addr;u8 dst_ep,src_ep,security_status;} ind_t;
+typedef struct {ind_t indInfo;} apsdeDataInd_t;
+typedef union {u8 byte;struct {u8 type:2,manufSpec:1,dir:1,disDefResp:1,reserved:3;} bf;} zclFrmCtrl_t;
+typedef struct {u16 manufCode;zclFrmCtrl_t frmCtrl;u8 seqNum;} hdr_t;
+typedef struct {apsdeDataInd_t *msg;hdr_t hdr;u8 *pData;u16 dataLen;void *attrCmd;} zclIncoming_t;
+typedef struct {u16 id;u8 type,access;} zclAttrInfo_t;
+typedef struct {const zclAttrInfo_t *attrTable;u8 attrNum;} clusterInfo_t;
+typedef struct {u16 startAttr;u8 maxAttrIDs;} zclDiscoverAttrCmd_t;
+typedef struct {u16 attrID;u8 dataType;} zclDiscoverAttrInfo_t;
+typedef struct {u16 attrID;u8 dataType,accessControl;} zclExtAttrInfo_t;
+typedef struct {u8 discComplete,numAttr;zclDiscoverAttrInfo_t attrList[];} zclDiscoverAttrRspCmd_t;
+typedef struct {u8 discComplete,numAttr;zclExtAttrInfo_t extAttrInfo[];} zclDiscoverAttrExtRspCmd_t;
+static unsigned allocs, fail_at, present, outlen, sent, live;
+static u8 wire[1100];
+static u8 epdata[32];
+static zclAttrInfo_t attrs[255];
+static clusterInfo_t cluster;
+static void *ev_buf_allocate(u16 n){allocs++;if(allocs==fail_at)return NULL;void *p=calloc(1,n);if(p)live++;return p;}
+static void ev_buf_free(void *p){if(p){live--;free(p);}}
+static clusterInfo_t *zcl_findCluster(u8 e,u16 c){(void)e;(void)c;return present?&cluster:NULL;}
+static status_t af_dataSend(u8 srcEp,epInfo_t *dest,u16 cid,u16 n,u8 *p,u8 *aps){
+    sent++;outlen=n;memcpy(wire,p,n);
+    epdata[0]=srcEp;epdata[1]=dest->dstEp;epdata[2]=dest->txOptions;epdata[3]=dest->dstAddrMode;
+    epdata[4]=LO_UINT16(dest->dstAddr.shortAddr);epdata[5]=HI_UINT16(dest->dstAddr.shortAddr);
+    epdata[6]=LO_UINT16(dest->profileId);epdata[7]=HI_UINT16(dest->profileId);
+    epdata[8]=LO_UINT16(cid);epdata[9]=HI_UINT16(cid);
+    epdata[10]=dest->useAlias;epdata[11]=dest->aliasSeqNum;epdata[12]=dest->radius;
+    epdata[13]=LO_UINT16(dest->aliasSrcAddr);epdata[14]=HI_UINT16(dest->aliasSrcAddr);
+    *aps=0x5a;
+    return RET_OK;
+}
+"""
+def protocol(sdkroot):
+    raw=(sdkroot/sdk.ZCL).read_text()
+    report=(sdkroot/sdk.REPORT).read_text()
+    candidate=sdk.sources(sdkroot)
+    const=(sdkroot/'zigbee/zcl/zcl_const.h').read_text()
+    utility=(sdkroot/'proj/common/utility.h').read_text()
+    macros='\n'.join(l for l in const.splitlines() if re.match(r'#define\s+ZCL_DATA_TYPE_(?:U?INT)(?:8|16|24|32)\s',l))
+    macros+='\n'+'\n'.join(l for l in utility.splitlines() if re.match(r'#define\s+BUILD_[US](?:16|24|32)\b',l))
+    funcs=['zcl_buildHdr', 'zcl_sendCmd', 'zcl_parseInDiscAttrsCmd', 'zcl_discAttrsRsp',
+           'zcl_discAttrsExtendedRsp', 'zcl_discAttrsHandler', 'zcl_discAttrsExtendedHandler']
+    raw = raw.replace('\r', '')
+    src=STUB+'\n'+macros+'\n'+'\n'.join(sdk.function(raw,n) for n in funcs)
+    for n in ('sdk_reply_target','sdk_discover'):
+        src+='\n'+sdk.function(candidate[sdk.ZCL],n)
+    src += '\n' + sdk.function(raw, 'zcl_sendDfltRsp').replace('zcl_sendDfltRsp', 'legacy_default')
+    src += '\n' + sdk.function(candidate[sdk.ZCL], 'zcl_sendDfltRsp')
+    # Compile each real changed call site and its original counterpart. The
+    # other handler logic stays in the SDK and contributes no address fields.
+    address_tests = []
+    for header in re.finditer(r'(?m)^_CODE_ZCL_ [^\n]*\b(zcl_\w+Handler)\(', raw):
+        name = header[1]
+        legacy = sdk.function(raw, name)
+        if 'TL_SETSTRUCTCONTENT(dstEp, 0);' not in legacy:
+            continue
+        revised = sdk.function(candidate[sdk.ZCL], name)
+        original_address = legacy[legacy.index('TL_SETSTRUCTCONTENT(dstEp, 0);'):]
+        original_address = original_address[:original_address.index('\n\n', original_address.index('APS_TX_OPT_SECURITY_ENABLED;'))]
+        revised_address = re.search(r'sdk_reply_target\(&dstEp, pCmd, [^\n]+;', revised)
+        if not revised_address:
+            continue  # Discovery is covered through its full handler below.
+        address_tests.append(f'''    {{ /* {name} */
+        epInfo_t dstEp, expected;
+        memset(&dstEp, 0x33, sizeof(dstEp));
+        {original_address}
+        memcpy(&expected, &dstEp, sizeof(dstEp));
+        memset(&dstEp, 0x55, sizeof(dstEp));
+        {revised_address[0]}
+        if (memcmp(&dstEp, &expected, sizeof(dstEp))) return 0;
+    }}''')
+    assert len(address_tests) == 5
+    src += '\nint address_calls_match(zclIncoming_t *pCmd) {\n' + '\n'.join(address_tests) + '\n    return 1;\n}\n'
+    src+='\n'+sdk.function(report,'reportableChangeValueChk').replace('reportableChangeValueChk','legacy_report')
+    src+='\n'+sdk.function(candidate[sdk.REPORT],'sdk_report_load')+'\n'+sdk.function(candidate[sdk.REPORT],'reportableChangeValueChk')
+    src+=r"""
+int run_discovery(int optimized,int ext,int exists,int count,int start,int max,int secure,int dir,int failure,int len,u8 *out){
+    present=exists;cluster.attrTable=attrs;cluster.attrNum=count;
+    for(int i=0;i<count;i++){attrs[i].id=(i*17+3);attrs[i].type=(i+0x20)&255;attrs[i].access=i&15;}
+    allocs=sent=outlen=live=0;fail_at=failure;memset(epdata,0,sizeof(epdata));
+    apsdeDataInd_t msg={.indInfo={.cluster_id=0xfc70,.profile_id=0x104,.src_short_addr=0x1234,.dst_ep=1,.src_ep=2,.security_status=secure}};
+    u8 req[3]={LO_UINT16(start),HI_UINT16(start),max};
+    zclIncoming_t cmd={.msg=&msg,.hdr={.manufCode=0x1141,.seqNum=0x81},.pData=req,.dataLen=len};
+    cmd.hdr.frmCtrl.bf.dir=dir;
+    u8 status=optimized?sdk_discover(&cmd,ext):(ext?zcl_discAttrsExtendedHandler(&cmd):zcl_discAttrsHandler(&cmd));
+    ev_buf_free(cmd.attrCmd);
+    out[0]=status;out[1]=sent;out[2]=live;out[3]=LO_UINT16(outlen);out[4]=HI_UINT16(outlen);
+    memcpy(out+5,epdata,17);memcpy(out+22,wire,outlen);
+    return 22+outlen;
+}
+int run_default(int optimized, int secure, int dir, int manufacturer, u8 *out) {
+    allocs=sent=outlen=live=0;fail_at=0;memset(epdata,0,sizeof(epdata));
+    apsdeDataInd_t msg={.indInfo={.cluster_id=0x1234,.profile_id=0x0109,.src_short_addr=0xcdef,
+                                 .dst_ep=11,.src_ep=53,.security_status=secure}};
+    zclIncoming_t cmd={.msg=&msg,.hdr={.manufCode=manufacturer,.seqNum=0x81}};
+    cmd.hdr.frmCtrl.bf.dir=dir;
+    if (!address_calls_match(&cmd)) return -1;
+    u8 status=optimized?zcl_sendDfltRsp(&cmd,4,0x86):legacy_default(&cmd,4,0x86);
+    if (status || sent != 1 || live) return -1;
+    memcpy(out,epdata,17);memcpy(out+17,wire,outlen);
+    return 17+outlen;
+}
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        p=pathlib.Path(tmp);(p/'probe.c').write_text(src)
+        subprocess.run(['cc','-shared','-fPIC','-O2','-fwrapv','-funsigned-char',str(p/'probe.c'),'-o',str(p/'probe.so')],check=True)
+        lib=C.CDLL(str(p/'probe.so'))
+        lib.run_discovery.argtypes=[C.c_int]*10+[C.c_void_p]
+        lib.run_default.argtypes = [C.c_int]*4 + [C.c_void_p]
+        for security in (0, 1, 2, 3):
+            for direction in (0, 1):
+                for manufacturer in (0, 0x1141):
+                    outputs = []
+                    for optimized in (0, 1):
+                        buffer = C.create_string_buffer(24)
+                        length = lib.run_default(optimized, security, direction, manufacturer, buffer)
+                        assert length == (24 if manufacturer else 22)
+                        outputs.append(buffer.raw[:length])
+                    assert outputs[0] == outputs[1]
+                    assert outputs[1][:10] == bytes([11, 53, 4 | (security >> 1), 2,
+                                                     0xef, 0xcd, 9, 1, 0x34, 0x12])
+                    header = bytes([0x10 | ((not direction) << 3) | (4 if manufacturer else 0)])
+                    if manufacturer:
+                        header += manufacturer.to_bytes(2, 'little')
+                    assert outputs[1][17:] == header + bytes([0x81, 0x0b, 4, 0x86])
+        def discovery(optimized, ext, exists, count, start, maximum, secure, direction,
+                      allocation_failure=0, request_length=3):
+            buffer = C.create_string_buffer(1122)
+            length = lib.run_discovery(optimized, ext, exists, count, start, maximum,
+                                       secure, direction, allocation_failure, request_length, buffer)
+            return buffer.raw[:length]
+        for name in ('legacy_report','reportableChangeValueChk'):
+            f=getattr(lib,name);f.argtypes=[C.c_uint8,C.c_void_p,C.c_void_p,C.c_void_p];f.restype=C.c_bool
+        count=0
+        for ext in (0,1):
+            for exists in (0,1):
+                for size in (0,1,7,30,255):
+                    for start in (0,3,4,50,65535):
+                        for maximum in (0,1,5,255):
+                            for secure in (0,2):
+                                for direction in (0,1):
+                                    args=(ext,exists,size,start,maximum,secure,direction)
+                                    a = discovery(0, *args)
+                                    b = discovery(1, *args)
+                                    assert a==b,(args,a.hex(),b.hex())
+                                    count+=1
+        for extended in (0, 1):
+            args = (1, extended, 1, 7, 0, 5, 2, 0)
+            for position in (1, 2, 3):
+                assert discovery(*args, allocation_failure=position)[:5] == bytes([0x89, 0, 0, 0, 0])
+            for length in range(3):
+                assert discovery(*args, request_length=length)[:5] == bytes([0x80, 0, 0, 0, 0])
+        print('Discovery exact payload/address/status equivalence vectors:', count, flush=True)
+        rng=random.Random(157)
+        mismatch={}
+        total=0
+        for base in (0x20,0x28):
+            for width in range(1,5):
+                code=base+width-1;maxval=(1<<(8*width))-1
+                edge=[0,1,2,maxval,maxval-1,maxval//2,maxval//2+1]
+                for p0,c0,r0 in [(p,c,r) for p in edge for c in edge for r in edge]+[tuple(rng.randrange(maxval+1) for _ in range(3)) for _ in range(10000)]:
+                    a,b,d=[v.to_bytes(width,'little') for v in (p0,c0,r0)]
+                    old=bool(lib.legacy_report(code,b,a,d));new=bool(lib.reportableChangeValueChk(code,b,a,d))
+                    previous, current, threshold = (int.from_bytes(value, 'little', signed=base == 0x28)
+                                                    for value in (a, b, d))
+                    expected = previous != current and abs(previous - current) >= threshold
+                    assert new == expected, (hex(code), previous, current, threshold, new)
+                    if old!=new:
+                        m=mismatch.setdefault(hex(code),[0,[p0,c0,r0,old,new]]);m[0]+=1
+                    total+=1
+        print('Reporting comparisons to mathematical reference:', total,
+              'legacy differences:', mismatch, flush=True)
+        assert set(mismatch) == {'0x2a', '0x2b'}, mismatch
+        neg=(0xffffff).to_bytes(3,'little')
+        zero=bytes(3);threshold=(2).to_bytes(3,'little')
+        assert lib.legacy_report(0x2a, zero, neg, threshold)
+        assert not lib.reportableChangeValueChk(0x2a, zero, neg, threshold)
+if __name__=='__main__':
+    protocol(pathlib.Path(sys.argv[1]))
