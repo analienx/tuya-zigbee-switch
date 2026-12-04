@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from native_release_overlay import once
+import parent_sdk_overlay
 from release_overlay import scheduler_sources as release_scheduler_sources
 
 
@@ -63,13 +64,9 @@ def source_updates(source):
 
     main = once(read('app_main.c'), '\tNULL,//nlme sync cnf cb', '\tzg_parent_poll,//nlme sync cnf cb')
     main = once(main, '\tzb_init();\n', '\tzb_init();\n\tzg_parent_disconnected();\n')
-    # A second endpoint routes valid messages to the same ZCL handler after sampling.
-    main = once(main, 'sensorDevice_simpleDesc2, zcl_rx_handler, NULL);',
-                'sensorDevice_simpleDesc2, zg_parent_rx_ep2, NULL);')
     header = once(read('app_main.h'), 'void app_rejoinService(void);', '''void app_rejoinService(void);
 void zg_parent_disconnected(void);
-void zg_parent_poll(nlme_sync_cnf_t *confirm);
-void zg_parent_rx_ep2(void *message);''')
+void zg_parent_poll(nlme_sync_cnf_t *confirm);''')
     ui = once(read('app_ui.c'), '\t\t\tnv_resetModule(NV_MODULE_APP);',
               '\t\t\tzg_parent_disconnected();\n\t\t\tnv_resetModule(NV_MODULE_APP);')
     ui = once(ui, '\t\t\ttl_bdbReset2FN();', '\t\t\tzg_parent_disconnected();\n\t\t\ttl_bdbReset2FN();')
@@ -79,21 +76,8 @@ void zg_parent_rx_ep2(void *message);''')
 #include "parent_policy.h"
 
 extern u8 zg_parent_link[17];
-void zg_parent_rx(u16 mac_source, u8 lqi);
 void zg_parent_tx_failure(u8 status);
 void zg_parent_diagnostics(bool battery_ok);''')
-    port = once(port, 'void nc_rx(void *message) {',
-                '''#if (DEV_SERVICES & SERVICE_PLM)
-void zg_parent_rx_ep2(void *message) {
-    apsdeDataInd_t *m = message;
-    zg_parent_rx(m->indInfo.srcMacAddr, m->indInfo.lqi);
-    zcl_rx_handler(message);
-}
-#endif
-
-void nc_rx(void *message) {''')
-    port = once(port, '    nc_addr_t source;\n    {',
-                '    nc_addr_t source;\n    zg_parent_rx(m->indInfo.srcMacAddr, m->indInfo.lqi);\n    {')
     port = once(port, '            nc_diagnostics();',
                 '            nc_diagnostics();\n'
                 '            zg_parent_diagnostics(nc.battery_seen &&\n'
@@ -129,7 +113,9 @@ def apply(source, base_manifest):
     manifest = json.loads(base_manifest.read_text())
     if manifest['build_id'] != '3001-0158':
         raise ValueError('Expected the v0158 release overlay manifest')
+    hashes = manifest['patched_source_sha256']
     files = source_updates(source)
+    files.update(parent_sdk_overlay.updates(source / 'SDK_z', hashes))
     for path in (ROOT / 'parent_policy.h', ROOT / 'parent_runtime.inc',
                  ROOT.parents[1] / 'src/hal/link_policy.h'):
         destination = f'src/{path.name}'
@@ -138,7 +124,6 @@ def apply(source, base_manifest):
         files[destination] = path.read_bytes()
     for name, body in files.items():
         (source / name).write_bytes(body)
-    hashes = manifest['patched_source_sha256']
     hashes.update({name: hashlib.sha256(body).hexdigest() for name, body in files.items()})
     print(json.dumps({'build_id': '3001-0159', 'file_version': '0x01593001',
                       'patched_source_sha256': hashes}, sort_keys=True, indent=2))

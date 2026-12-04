@@ -70,10 +70,19 @@ void zg_parent_disconnected(void) {
     parent.manual = parent.outage = false;
 }
 
-void zg_parent_rx(u16 mac_source, u8 lqi) {
+static void zg_parent_rx(u16 mac_source, u8 lqi) {
     if (!g_sensorAppCtx.linkDown && parent.address != ZG_PARENT_UNKNOWN &&
         parent.address == mac_source)
         zg_parent_sample(&parent, lqi, rtcMs);
+}
+
+void __real_af_aps_data_entry(void *message);
+void __wrap_af_aps_data_entry(void *message) {
+    const apsdeDataInd_t *ind = message;
+    /* Local APS binding loopback zeroes the receive timestamp and LQI. */
+    if (ind->indInfo.rx_tick || ind->indInfo.lqi)
+        zg_parent_rx(ind->indInfo.srcMacAddr, ind->indInfo.lqi);
+    __real_af_aps_data_entry(message);
 }
 
 void zg_parent_poll(nlme_sync_cnf_t *confirm) {

@@ -1,0 +1,82 @@
+"""Share equivalent ZCL write/report code in the v0159 SDK build."""
+import hashlib
+
+from native_release_overlay import once
+from sdk_release_overlay import ZCL, function
+
+HEADER = 'zigbee/zcl/zcl.h'
+HEADER_SHA256 = '99b30f64b9fb2bbe25fdd2bc5a314602a08adeefd6b152243666ae1b9207d5fc'
+
+WRITE_HANDLERS = """_CODE_ZCL_ static status_t sdk_write_attributes(zclIncoming_t *cmd, bool undivided)
+{
+    u16 cluster = cmd->msg->indInfo.cluster_id;
+    u8 endpoint = cmd->msg->indInfo.dst_ep;
+    zclWriteCmd_t *write = zcl_parseInWriteCmd(cmd);
+    zclWriteRspCmd_t *response = NULL;
+    u8 failed = 0;
+    if (!write) return ZCL_STA_INSUFFICIENT_SPACE;
+    cmd->attrCmd = write;
+    if (undivided || cmd->hdr.cmd == ZCL_CMD_WRITE) {
+        u8 capacity = write->numAttr ? write->numAttr : 1;
+        response = ev_buf_allocate(sizeof(*response) + capacity * sizeof(response->attrList[0]));
+        if (!response) return ZCL_STA_INSUFFICIENT_SPACE;
+    }
+
+    for (u8 i = 0; i < write->numAttr; ++i) {
+        zclWriteRec_t *record = &write->attrList[i];
+        u8 status = zcl_attrWrite(endpoint, cluster, record, !undivided);
+        if (response && (undivided || status != ZCL_STA_SUCCESS)) {
+            u8 slot = undivided ? i : failed;
+            response->attrList[slot].status = status;
+            response->attrList[slot].attrID = record->attrID;
+            failed += status != ZCL_STA_SUCCESS;
+        }
+    }
+    if (!response) return ZCL_STA_CMD_HAS_RESP;
+
+    if (failed) response->numAttr = undivided ? write->numAttr : failed;
+    else {
+        if (undivided)
+            for (u8 i = 0; i < write->numAttr; ++i)
+                zcl_attrWrite(endpoint, cluster, &write->attrList[i], TRUE);
+        response->numAttr = 1;
+        response->attrList[0].status = ZCL_STA_SUCCESS;
+    }
+
+    epInfo_t dst;
+    sdk_reply_target(&dst, cmd, undivided ? 0 : APS_TX_OPT_ACK_TX);
+    u8 status = zcl_writeRsp(endpoint, &dst, cluster, cmd->hdr.manufCode, TRUE,
+                             !cmd->hdr.frmCtrl.bf.dir, cmd->hdr.seqNum, response);
+    ev_buf_free(response);
+    return status == ZCL_STA_SUCCESS ? ZCL_STA_CMD_HAS_RESP : status;
+}
+"""
+
+
+def sources(zcl, header):
+    header = once(header, '''typedef struct {
+    u16 attrID;                 //!< attribute ID
+    u8 dataType;                //!< attribute data type
+    u8 *attrData;               //!< this structure is allocated, so the data is HERE
+} zclReport_t;''', 'typedef zclWriteRec_t zclReport_t;')
+    header = once(header, '''typedef struct {
+    u8 numAttr;                 //!< number of reports in the list
+    zclReport_t attrList[];     //!< attribute report list
+} zclReportCmd_t;''', 'typedef zclWriteCmd_t zclReportCmd_t;')
+    report = function(zcl, 'zcl_parseInReportCmd')
+    zcl = once(zcl, report, report.split('\n{')[0] + '\n{\n    return zcl_parseInWriteCmd(pCmd);\n}')
+    for name, argument in (('zcl_writeHandler', 'FALSE'), ('zcl_writeUndividedHandler', 'TRUE')):
+        old = function(zcl, name)
+        body = old.split('\n{')[0] + f'\n{{\n    return sdk_write_attributes(pCmd, {argument});\n}}'
+        zcl = once(zcl, old, (WRITE_HANDLERS + '\n' if argument == 'FALSE' else '') + body)
+    return {ZCL: zcl, HEADER: header}
+
+
+def updates(sdk, base_hashes):
+    zcl = (sdk / ZCL).read_bytes()
+    header = (sdk / HEADER).read_bytes()
+    for name, body, pin in ((ZCL, zcl, base_hashes['SDK_z/' + ZCL]), (HEADER, header, HEADER_SHA256)):
+        if hashlib.sha256(body).hexdigest() != pin:
+            raise ValueError(f'{name} has a different SDK source hash')
+    return {'SDK_z/' + name: body.encode() for name, body in
+            sources(zcl.decode().replace('\r', ''), header.decode().replace('\r', '')).items()}

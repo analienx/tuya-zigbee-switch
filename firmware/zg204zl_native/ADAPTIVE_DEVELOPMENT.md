@@ -191,18 +191,22 @@ for the v0157 baseline at the same SDK pin.
    (`zigbee/zcl/zcl.h:434–444`). The normal end-device data path into
    `nwkNldeDataInd` has no normal neighbor LQI update, and the MAC ACK/sync
    confirm dispatch exposes only status. The linked table writes show updates in
-   discovery and join paths. v0159 samples APS indications delivered to the
-   application's endpoints when the immediate sender is the current parent.
+   discovery and join paths. v0159 samples APS indications at the SDK's AF
+   receive boundary when the immediate sender is the current parent. Hosted
+   image verification checks the linked receive hook. Local binding loopback
+   provides neither a receive timestamp nor LQI and is left out of the average.
 4. `zigbee/zdo/zdo_api.h:150,163` exposes the sync-confirm callback. The
    linked `zdo_nlme_sync_confirm` calls the optional entry at `0x1b962`
    and continues its normal confirm processing. The upstream entry is null.
    [Upstream callback registration](https://github.com/pvvx/ZigbeeTLc/blob/c249d8a7caddb5012d06aba580d4a53d1957f9c1/src/app_main.c#L84-L96)
 5. `zb_rejoinReq` forwards to `zdo_nwkRejoinStart` at `0x1e78a`. The
    latter checks stack rejoin state and network information before posting an
-   asynchronous request. Startup and outage rejoin failures are handled by BDB.
-   The application sets `linkDown` on `BDB_COMMISSION_STA_REJOIN_FAILURE`.
-   Joined-state acceptance and the actual network state after a failed joined
-   request need a hardware probe before active migration.
+   asynchronous request. It clears the same joined bit at `0x1bcda` that
+   `zb_isDeviceJoinedNwk` reads at `0x1e6d8`; a started rejoin disrupts the
+   joined state. The explicit rejoin failure flows via `zdo_nlme_join_confirm`
+   and `zdo_startDeviceCnf`; the app sets `linkDown` on
+   `BDB_COMMISSION_STA_REJOIN_FAILURE`. A hardware probe is still needed to
+   measure recovery after an unsuccessful joined-state attempt.
    [Upstream BDB callbacks](https://github.com/pvvx/ZigbeeTLc/blob/c249d8a7caddb5012d06aba580d4a53d1957f9c1/src/zb_appCb.c#L367-L481)
 6. `tl_zbNwkNlmeJoinRequestHandler` copies the requested channel mask and
    scan duration into the scan request and posts it at `0x15a8a`. Parent

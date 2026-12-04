@@ -17,12 +17,13 @@ typedef struct {
 } zg_parent_window_t;
 
 typedef struct {
-    bseed_parent_policy_t losses;
-    zg_parent_window_t poll, light;
     uint32_t first_sample_ms, last_sample_ms, change_ms;
     uint16_t address;
     uint8_t average, samples, changes, poll_since_loss, attempts;
     bool outage, manual;
+    uint8_t reserved[3];
+    zg_parent_window_t poll, light;
+    bseed_parent_policy_t losses;
 } zg_parent_policy_t;
 
 static inline void zg_parent_increment(uint8_t *count) {

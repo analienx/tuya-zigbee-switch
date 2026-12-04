@@ -195,6 +195,10 @@ jobs:
           fi
       - name: Compile adaptive candidate
         run: |
+          link_flags="--gc-sections -nostartfiles -Map=build/ZG204ZL.map"
+          if [ "$VARIANT" = v0159 ]; then
+            link_flags="$link_flags --wrap=af_aps_data_entry"
+          fi
           make -C upstream -f makefile \
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/sdk-size.mk" \
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/app-size.mk" \
@@ -207,7 +211,7 @@ jobs:
             ADAPTIVE_SIZE_PROFILE=reference \
             -j2 PROJECT_NAME=ZG204ZL POJECT_DEF="-DBOARD=BOARD_ZG204ZL" \
             VERSION_BIN="_$VARIANT" ZNAME="Sonoff:ZG-204ZL-z" \
-            LNK_FLAGS="--gc-sections -nostartfiles -Map=build/ZG204ZL.map" > evidence/build.log 2>&1 || { tail -100 evidence/build.log; exit 1; }
+            LNK_FLAGS="$link_flags" > evidence/build.log 2>&1 || { tail -100 evidence/build.log; exit 1; }
           cp upstream/bin/*"$VARIANT".bin upstream/bin/*"$FILE_VERSION"* evidence/
           cp upstream/build/ZG204ZL.{elf,map,lst} evidence/
           python control/firmware/zg204zl_native/size_report.py --image "evidence/ZG204ZL_$VARIANT.bin" --map evidence/ZG204ZL.map --output evidence/size.json

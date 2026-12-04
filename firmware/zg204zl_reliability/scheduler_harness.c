@@ -44,6 +44,9 @@ static u32 last_mask;
 #if RECOVERY_PARENT
 #include "parent_policy.h"
 typedef struct { u8 status; } nlme_sync_cnf_t;
+typedef struct { struct { u16 srcMacAddr; u8 lqi; u32 rx_tick; } indInfo; } apsdeDataInd_t;
+static unsigned aps_received;
+void __real_af_aps_data_entry(void *message) { assert(message); ++aps_received; }
 enum { MAC_SUCCESS = 0, MAC_STA_CHANNEL_ACCESS_FAILURE = 0xe1, MAC_STA_NO_ACK = 0xe9,
        MAC_STA_NO_DATA = 0xeb };
 static bool PRE_PARENT_FIRST_WHEN_REJOIN;
@@ -355,11 +358,13 @@ int main(int argc, char **argv) {
     } else if (!strcmp(scenario, "parent_recovery")) {
         assert(PRE_PARENT_FIRST_WHEN_REJOIN && NWK_NEIGHBORTBL_ADD_LQITHRESHOLD == 69);
         parent_joined();
-        zg_parent_rx(0x4321, 150);
+        __wrap_af_aps_data_entry(&(apsdeDataInd_t){{0x4321, 150, 100}});
+        __wrap_af_aps_data_entry(&(apsdeDataInd_t){{0x1234, 0, 0}});
         zg_parent_poll(&(nlme_sync_cnf_t){MAC_STA_NO_DATA});
         zg_parent_poll(&(nlme_sync_cnf_t){MAC_SUCCESS});
         assert(!parent.samples && !parent.poll.count);
-        zg_parent_rx(0x1234, 55);
+        __wrap_af_aps_data_entry(&(apsdeDataInd_t){{0x1234, 55, 100}});
+        assert(parent.samples == 1 && parent.average == 55 && aps_received == 3);
         zg_parent_poll(&(nlme_sync_cnf_t){MAC_STA_NO_ACK});
         zg_parent_tx_failure(MAC_STA_CHANNEL_ACCESS_FAILURE);
         zg_parent_tx_failure(MAC_STA_NO_ACK);

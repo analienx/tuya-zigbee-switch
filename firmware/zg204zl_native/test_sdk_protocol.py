@@ -8,6 +8,7 @@ import sys
 import tempfile
 
 import sdk_release_overlay as sdk
+import parent_sdk_overlay
 
 STUB = r"""
 #include <stdint.h>
@@ -43,7 +44,7 @@ typedef struct {union {u16 shortAddr;u8 ext[8];} dstAddr;u16 profileId,aliasSrcA
 typedef struct {u16 cluster_id,profile_id,src_short_addr;u8 dst_ep,src_ep,security_status;} ind_t;
 typedef struct {ind_t indInfo;} apsdeDataInd_t;
 typedef union {u8 byte;struct {u8 type:2,manufSpec:1,dir:1,disDefResp:1,reserved:3;} bf;} zclFrmCtrl_t;
-typedef struct {u16 manufCode;zclFrmCtrl_t frmCtrl;u8 seqNum;} hdr_t;
+typedef struct {u16 manufCode;zclFrmCtrl_t frmCtrl;u8 seqNum,cmd;} hdr_t;
 typedef struct {apsdeDataInd_t *msg;hdr_t hdr;u8 *pData;u16 dataLen;void *attrCmd;} zclIncoming_t;
 typedef struct {u16 id;u8 type,access;} zclAttrInfo_t;
 typedef struct {const zclAttrInfo_t *attrTable;u8 attrNum;} clusterInfo_t;
@@ -72,6 +73,96 @@ static status_t af_dataSend(u8 srcEp,epInfo_t *dest,u16 cid,u16 n,u8 *p,u8 *aps)
     return RET_OK;
 }
 """
+
+
+def parent_write_protocol(sdkroot):
+    original = (sdkroot / sdk.ZCL).read_text()
+    release = sdk.sources(sdkroot)[sdk.ZCL]
+    header = (sdkroot / parent_sdk_overlay.HEADER).read_text()
+    parent = parent_sdk_overlay.sources(release, header)[sdk.ZCL]
+    structs = '\n'.join(re.search(r'typedef struct \{[^}]*\} ' + name + r';', header).group()
+                        for name in ('zclWriteRec_t', 'zclWriteCmd_t', 'zclWriteRspStatus_t', 'zclWriteRspCmd_t'))
+    legacy_report = '\n'.join(re.search(r'typedef struct \{[^}]*\} ' + name + r';', header).group()
+                              for name in ('zclReport_t', 'zclReportCmd_t'))
+    src = STUB + structs + legacy_report + r"""
+#define BUILD_U16(a,b) ((u16)((a) | ((u16)(b) << 8)))
+#define ZCL_CMD_WRITE 2
+#define ZCL_CMD_WRITE_RSP 4
+#define ZCL_CMD_WRITE_NO_RSP 5
+typedef zclWriteCmd_t report_record_t;
+static u16 zcl_getAttrSize(u8 type, u8 *data) {
+    return type == 0x41 ? (u16)(1 + data[0]) : type == 0x21 ? 2 : 1;
+}
+static unsigned applied, checked, denied;
+static u8 zcl_attrWrite(u8 endpoint, u16 cluster, zclWriteRec_t *record, bool apply) {
+    if (endpoint != 1 || cluster != 0xfc70) abort();
+    if (!apply) ++checked;
+    if ((denied & (1u << record->attrID))) return 0x88;
+    if (apply) applied |= 1u << record->attrID;
+    return 0;
+}
+"""
+    for name in ('zcl_buildHdr', 'zcl_sendCmd', 'zcl_writeRsp', 'zcl_parseInWriteCmd'):
+        src += '\n' + sdk.function(original, name)
+    for name in ('sdk_reply_target', 'sdk_write_attributes', 'zcl_writeHandler', 'zcl_writeUndividedHandler'):
+        src += '\n' + sdk.function(parent, name)
+    for name in ('zcl_writeHandler', 'zcl_writeUndividedHandler', 'zcl_parseInReportCmd'):
+        src += '\n' + sdk.function(original, name).replace(name, 'legacy_' + name, 1)
+    revised_report = sdk.function(parent, 'zcl_parseInReportCmd')
+    src += '\n' + revised_report.replace('zclReportCmd_t', 'report_record_t')
+    src += r"""
+int compare_report(void) {
+    u8 request[] = {1,0,0x20,0xff, 2,0,0x21,0x76,0x54, 3,0,0x41,2,0x19,0x93};
+    zclIncoming_t cmd = {.pData=request,.dataLen=sizeof request};
+    zclReportCmd_t *a = legacy_zcl_parseInReportCmd(&cmd);
+    report_record_t *b = zcl_parseInReportCmd(&cmd);
+    if (!a || !b || a->numAttr != 3 || a->numAttr != b->numAttr) return 0;
+    for (u8 i=0; i<a->numAttr; ++i) {
+        zclReport_t *x=&a->attrList[i];
+        zclWriteRec_t *y=&b->attrList[i];
+        if (x->attrID != y->attrID || x->dataType != y->dataType ||
+            memcmp(x->attrData,y->attrData,zcl_getAttrSize(x->dataType,x->attrData))) return 0;
+    }
+    ev_buf_free(a); ev_buf_free(b);
+    return !live;
+}
+unsigned run_write(int candidate, int mode, int failures, int secure, int direction, int allocation, u8 *out) {
+    allocs=sent=outlen=live=applied=checked=0;fail_at=allocation;denied=failures;
+    u8 request[] = {1,0,0x20,0xff, 2,0,0x21,0x76,0x54, 3,0,0x41,2,0x19,0x93};
+    apsdeDataInd_t msg={.indInfo={.cluster_id=0xfc70,.profile_id=0x104,.src_short_addr=0x1234,
+                                 .dst_ep=1,.src_ep=2,.security_status=secure}};
+    zclIncoming_t cmd={.msg=&msg,.hdr={.cmd=mode,.manufCode=0x1141,.seqNum=0x81},.pData=request,.dataLen=sizeof request};
+    cmd.hdr.frmCtrl.bf.dir=direction;
+    u8 status = mode == 3 ? (candidate ? zcl_writeUndividedHandler(&cmd) : legacy_zcl_writeUndividedHandler(&cmd)) :
+                            (candidate ? zcl_writeHandler(&cmd) : legacy_zcl_writeHandler(&cmd));
+    ev_buf_free(cmd.attrCmd);
+    out[0]=status;out[1]=sent;out[2]=applied;out[3]=checked;out[4]=live;
+    if (!sent) return 5;
+    memcpy(out+5,epdata,17);memcpy(out+22,wire,outlen);
+    return 22+outlen;
+}
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        (root / 'write.c').write_text(src)
+        subprocess.run(['cc', '-shared', '-fPIC', '-O2', str(root / 'write.c'), '-o', str(root / 'write.so')],
+                       check=True)
+        lib = C.CDLL(str(root / 'write.so'))
+        assert lib.compare_report() == 1
+        lib.run_write.argtypes = [C.c_int] * 6 + [C.c_void_p]
+        for mode in (2, 3, 5):
+            for failures in range(0, 16, 2):
+                for secure in (0, 2):
+                    for direction in (0, 1):
+                        for allocation in range(4):
+                            outputs = []
+                            for candidate in (0, 1):
+                                buffer = C.create_string_buffer(64)
+                                size = lib.run_write(candidate, mode, failures, secure, direction, allocation, buffer)
+                                outputs.append(buffer.raw[:size])
+                            assert outputs[0] == outputs[1], (mode, failures, secure, direction, allocation)
+        print('v0159 write and report parity passed', flush=True)
+
 def protocol(sdkroot):
     raw=(sdkroot/sdk.ZCL).read_text()
     report=(sdkroot/sdk.REPORT).read_text()
@@ -218,4 +309,6 @@ int run_default(int optimized, int secure, int dir, int manufacturer, u8 *out) {
         assert lib.legacy_report(0x2a, zero, neg, threshold)
         assert not lib.reportableChangeValueChk(0x2a, zero, neg, threshold)
 if __name__=='__main__':
-    protocol(pathlib.Path(sys.argv[1]))
+    sdkroot = pathlib.Path(sys.argv[1])
+    protocol(sdkroot)
+    parent_write_protocol(sdkroot)

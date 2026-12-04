@@ -30,6 +30,20 @@ def verify_switch_dispatch(listing):
         raise ValueError(f'Missing compiled switch functions: {sorted(affected - seen)}')
     return sorted(seen)
 
+
+def verify_parent_receive_hook(listing):
+    wrapper = re.search(r'^([0-9a-f]+) <__wrap_af_aps_data_entry>:$', listing, re.MULTILINE)
+    if not wrapper:
+        raise ValueError('Missing parent APS receive wrapper')
+    address = f'{int(wrapper[1], 16) | 1:08x}'
+    for receiver in ('aps_deliver_group_msg', 'aps_data_indication_process',
+                     'aps_interPanDataIndCb', 'bindingTxBack'):
+        body = re.search(rf'^[0-9a-f]+ <{receiver}>:\n(.*?)(?=\n[0-9a-f]+ <|\Z)',
+                         listing, re.MULTILINE | re.DOTALL)
+        if not body or not re.search(rf'\.word\s+0x{address}\b', body[1]):
+            raise ValueError(f'{receiver} does not use the parent APS receive wrapper')
+
+
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--directory', type=Path, required=True)
@@ -64,7 +78,9 @@ if __name__ == '__main__':
         result['benchOnly'] = True
         result['diagnostic'] = mode
     if mode == 'disable_broken_tc32_jump_tables':
-        result['checkedSwitchFunctions'] = verify_switch_dispatch(
-            (args.directory / 'ZG204ZL.lst').read_text())
+        listing = (args.directory / 'ZG204ZL.lst').read_text()
+        result['checkedSwitchFunctions'] = verify_switch_dispatch(listing)
+        if args.variant == 'v0159':
+            verify_parent_receive_hook(listing)
     (args.directory / 'manifest.json').write_text(json.dumps(result, indent=2) + '\n')
     print(json.dumps(result, indent=2))
