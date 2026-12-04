@@ -1,53 +1,13 @@
-"""Review-only probes against unchanged 6572412e optimization code."""
+"""Hosted protocol regressions for the pinned Telink ZCL source."""
 import ctypes as C
-import importlib.util
 import pathlib
 import random
 import re
-import shutil
-import struct
 import subprocess
 import sys
 import tempfile
 
-ROOT=pathlib.Path(__file__).resolve().parent
-sys.path.insert(0,str(ROOT))
-import adaptive_overlay
-import footprint_experiment
 import sdk_footprint_experiment as sdk
-
-def native():
-    with tempfile.TemporaryDirectory() as tmp:
-        base=pathlib.Path(tmp)/'native-review'
-        shutil.copytree(ROOT,base)
-        for p,s in adaptive_overlay.native_sources(base/'native').items(): p.write_text(s)
-        footprint_experiment.apply(base/'native','six-combined-round2')
-        spec=importlib.util.spec_from_file_location('review_native',base/'test_native.py')
-        mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
-        cls=mod.Native
-        cls.setUpClass()
-        try:
-            t=cls();t.setUp()
-            assert t.config()==0
-            for i in range(7): t.fw.host_bind(i,100+i,1,2,0)
-            t.event('nc_motion')
-            assert t.fw.host_count()==0
-            assert t.diag()[7]&16
-            t.event('nc_absence')
-            for i in range(6):
-                assert t.frame(i)[2:4]==bytes([4,0]),(i,t.frame(i))
-                t.ack(i)
-            print('REVIEW unsolicited OFF after zero ON transmissions:',t.fw.host_count(),flush=True)
-            assert t.fw.host_count()==6
-            t.setUp();assert t.config()==0
-            for i in range(7): t.fw.host_bind(i,100+i,0,2,1)
-            t.event('nc_motion'); assert t.fw.host_count()==0
-            t.advance(60001);t.fw.host_bind(6,0,0,0,0);t.fw.nc_service()
-            assert not t.diag()[7]&16
-            t.event('nc_motion')
-            print('REVIEW group ON after overflow removed at 60s and fresh motion:',t.fw.host_count(),flush=True)
-            assert t.fw.host_count()==0
-        finally: cls.doClassCleanups()
 
 STUB = r"""
 #include <stdint.h>
@@ -108,7 +68,7 @@ static status_t zcl_sendCmd(u8 srcEp,epInfo_t *dest,u16 cid,u8 cmd,u8 specific,u
 def protocol(sdkroot):
     raw=(sdkroot/sdk.ZCL).read_text()
     report=(sdkroot/sdk.REPORT).read_text()
-    candidate=sdk.sources(sdkroot,'sdk-combined')
+    candidate=sdk.sources(sdkroot,'sdk-recovery')
     const=(sdkroot/'zigbee/zcl/zcl_const.h').read_text()
     utility=(sdkroot/'proj/common/utility.h').read_text()
     macros='\n'.join(l for l in const.splitlines() if re.match(r'#define\s+ZCL_DATA_TYPE_(?:U?INT)(?:8|16|24|32)\s',l))
@@ -120,13 +80,13 @@ def protocol(sdkroot):
     src+='\n'+sdk.function(report,'reportableChangeValueChk').replace('reportableChangeValueChk','legacy_report')
     src+='\n'+sdk.function(candidate[sdk.REPORT],'sdk_report_load')+'\n'+sdk.function(candidate[sdk.REPORT],'reportableChangeValueChk')
     src+=r"""
-int run_discovery(int optimized,int ext,int exists,int count,int start,int max,int secure,int dir,int failure,u8 *out){
+int run_discovery(int optimized,int ext,int exists,int count,int start,int max,int secure,int dir,int failure,int len,u8 *out){
     present=exists;cluster.attrTable=attrs;cluster.attrNum=count;
     for(int i=0;i<count;i++){attrs[i].id=(i*17+3);attrs[i].type=(i+0x20)&255;attrs[i].access=i&15;}
     allocs=sent=outlen=live=0;fail_at=failure;memset(epdata,0,sizeof(epdata));
     apsdeDataInd_t msg={.indInfo={.cluster_id=0xfc70,.profile_id=0x104,.src_short_addr=0x1234,.dst_ep=1,.src_ep=2,.security_status=secure}};
     u8 req[3]={LO_UINT16(start),HI_UINT16(start),max};
-    zclIncoming_t cmd={.msg=&msg,.hdr={.manufCode=0x1141,.seqNum=0x81},.pData=req,.dataLen=3};
+    zclIncoming_t cmd={.msg=&msg,.hdr={.manufCode=0x1141,.seqNum=0x81},.pData=req,.dataLen=len};
     cmd.hdr.frmCtrl.bf.dir=dir;
     u8 status=optimized?sdk_discover(&cmd,ext):(ext?zcl_discAttrsExtendedHandler(&cmd):zcl_discAttrsHandler(&cmd));
     ev_buf_free(cmd.attrCmd);
@@ -139,7 +99,13 @@ int run_discovery(int optimized,int ext,int exists,int count,int start,int max,i
         p=pathlib.Path(tmp);(p/'probe.c').write_text(src)
         subprocess.run(['cc','-shared','-fPIC','-O2','-fwrapv','-funsigned-char',str(p/'probe.c'),'-o',str(p/'probe.so')],check=True)
         lib=C.CDLL(str(p/'probe.so'))
-        lib.run_discovery.argtypes=[C.c_int]*9+[C.c_void_p]
+        lib.run_discovery.argtypes=[C.c_int]*10+[C.c_void_p]
+        def discovery(optimized, ext, exists, count, start, maximum, secure, direction,
+                      allocation_failure=0, request_length=3):
+            buffer = C.create_string_buffer(1122)
+            length = lib.run_discovery(optimized, ext, exists, count, start, maximum,
+                                       secure, direction, allocation_failure, request_length, buffer)
+            return buffer.raw[:length]
         for name in ('legacy_report','reportableChangeValueChk'):
             f=getattr(lib,name);f.argtypes=[C.c_uint8,C.c_void_p,C.c_void_p,C.c_void_p];f.restype=C.c_bool
         count=0
@@ -150,12 +116,18 @@ int run_discovery(int optimized,int ext,int exists,int count,int start,int max,i
                         for maximum in (0,1,5,255):
                             for secure in (0,2):
                                 for direction in (0,1):
-                                    args=(ext,exists,size,start,maximum,secure,direction,0)
-                                    buf=C.create_string_buffer(1122);n=lib.run_discovery(0,*args,buf);a=buf.raw[:n]
-                                    n=lib.run_discovery(1,*args,buf);b=buf.raw[:n]
+                                    args=(ext,exists,size,start,maximum,secure,direction)
+                                    a = discovery(0, *args)
+                                    b = discovery(1, *args)
                                     assert a==b,(args,a.hex(),b.hex())
                                     count+=1
-        print('REVIEW discovery exact payload/address/status equivalence vectors:',count,flush=True)
+        for extended in (0, 1):
+            args = (1, extended, 1, 7, 0, 5, 2, 0)
+            for position in (1, 2):
+                assert discovery(*args, allocation_failure=position)[:5] == bytes([0x89, 0, 0, 0, 0])
+            for length in range(3):
+                assert discovery(*args, request_length=length)[:5] == bytes([0x80, 0, 0, 0, 0])
+        print('Discovery exact payload/address/status equivalence vectors:', count, flush=True)
         rng=random.Random(157)
         mismatch={}
         total=0
@@ -166,16 +138,19 @@ int run_discovery(int optimized,int ext,int exists,int count,int start,int max,i
                 for p0,c0,r0 in [(p,c,r) for p in edge for c in edge for r in edge]+[tuple(rng.randrange(maxval+1) for _ in range(3)) for _ in range(10000)]:
                     a,b,d=[v.to_bytes(width,'little') for v in (p0,c0,r0)]
                     old=bool(lib.legacy_report(code,b,a,d));new=bool(lib.reportableChangeValueChk(code,b,a,d))
+                    previous, current, threshold = (int.from_bytes(value, 'little', signed=base == 0x28)
+                                                    for value in (a, b, d))
+                    expected = previous != current and abs(previous - current) >= threshold
+                    assert new == expected, (hex(code), previous, current, threshold, new)
                     if old!=new:
                         m=mismatch.setdefault(hex(code),[0,[p0,c0,r0,old,new]]);m[0]+=1
                     total+=1
-        print('REVIEW reporting comparisons:',total,'legacy differences:',mismatch,flush=True)
-        assert not (set(mismatch)-{'0x2b'}),mismatch
+        print('Reporting comparisons to mathematical reference:', total,
+              'legacy differences:', mismatch, flush=True)
+        assert set(mismatch) == {'0x2a', '0x2b'}, mismatch
         neg=(0xffffff).to_bytes(3,'little')
         zero=bytes(3);threshold=(2).to_bytes(3,'little')
-        print('REVIEW signed24 -1 to 0 at threshold 2: old',bool(lib.legacy_report(0x2a,zero,neg,threshold)),'new',bool(lib.reportableChangeValueChk(0x2a,zero,neg,threshold)),flush=True)
-        assert lib.reportableChangeValueChk(0x2a,zero,neg,threshold)
-        # Review-only evidence, not a promotion gate: legacy signed32 overflow is undefined C.
+        assert lib.legacy_report(0x2a, zero, neg, threshold)
+        assert not lib.reportableChangeValueChk(0x2a, zero, neg, threshold)
 if __name__=='__main__':
-    native()
     protocol(pathlib.Path(sys.argv[1]))

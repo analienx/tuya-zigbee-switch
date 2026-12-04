@@ -6,6 +6,7 @@ from pathlib import Path
 
 PROFILES = ("six", "six-time", "six-parser", "six-combined", "six-combined-nativecompact",
             "six-combined-tx", "six-combined-clock", "six-combined-round2")
+RECOVERY_PROFILE = "six-recovery"
 
 def once(text, old, new):
     if text.count(old) != 1:
@@ -137,7 +138,7 @@ void nc_service(void) {""")
     if (nc.clock.sending == 1) delay = earlier_deadline(delay, nc.clock.tx_deadline);""")
     p.write_text(s)
 
-def host_tests(root):
+def host_tests(root, recovery):
     p = root.parent / "test_native.py"
     if not p.exists():
         return
@@ -191,9 +192,83 @@ def host_tests(root):
         self.assertEqual(self.fw.host_count(), 12)
         self.assertTrue(self.diag()[7] & 16)
 """ + s[end:]
+    if recovery:
+        s = once(s, "        for i in range(6): self.ack(i)\n        self.assertEqual(self.fw.host_count(), 6)\n\n    def test_overflow_does_not_block_existing_off", """        self.assertEqual(self.fw.host_count(), 0)
+        self.event('nc_absence')
+        self.assertEqual(self.fw.host_count(), 0)
+        self.event('nc_motion')
+        for i in range(6): self.ack(i)
+        self.assertEqual(self.fw.host_count(), 6)
+
+    def test_overflow_never_creates_off_for_a_rejected_cycle(self):
+        self.config()
+        for i in range(7): self.fw.host_bind(i, 100+i, 1, 2, 0)
+        self.event('nc_motion')
+        self.assertEqual(self.fw.host_phase(), 0)
+        self.assertEqual(self.fw.host_reason(), 9)
+        self.event('nc_absence')
+        self.fw.host_master(0)
+        self.fw.nc_service()
+        self.assertEqual(self.fw.host_count(), 0)
+
+    def test_fresh_group_motion_recovers_after_prolonged_overflow(self):
+        self.config()
+        for i in range(7): self.fw.host_bind(i, 100+i, 0, 2, 1)
+        self.event('nc_motion')
+        self.advance(60001)
+        self.fw.host_bind(6, 0, 0, 0, 0)
+        self.fw.nc_service()
+        self.assertEqual(self.fw.host_count(), 0)
+        self.event('nc_motion')
+        for i in range(6):
+            self.assertEqual(self.frame(i)[2:4], bytes([4, 152]))
+            self.ack(i)
+        self.assertEqual(self.fw.host_count(), 6)
+
+    def test_overflow_during_fade_keeps_existing_off_generation(self):
+        self.config()
+        for i in range(6): self.fw.host_bind(i, 100+i, 1, 2, 0)
+        self.event('nc_motion')
+        for i in range(6): self.ack(i)
+        self.event('nc_absence')
+        generation = self.fw.host_generation()
+        self.fw.host_bind(11, 900, 1, 2, 0)
+        self.event('nc_motion')
+        self.assertEqual(self.fw.host_phase(), 2)
+        self.assertEqual(self.fw.host_generation(), generation)
+        for i in range(6, 12):
+            self.assertEqual(self.frame(i)[2:4], bytes([4, 0]))
+            self.ack(i)
+        self.assertEqual(self.fw.host_count(), 12)
+
+    def test_overflow_does_not_block_existing_off""")
     p.write_text(s)
 
+def overflow_admission(root):
+    header = root / "nc.h"
+    control = root / "nc_ctrl.c"
+    ht = once(header.read_text(), "NC_CONFIG_UNCERTAIN };",
+              "NC_CONFIG_UNCERTAIN, NC_BINDING_OVERFLOW };")
+    ct = once(control.read_text(),
+              "    if (nc.phase == NC_ACTIVE) { nc_tx_kick(); return; }",
+              """    nc_tx_scan();
+    if (nc.dst_overflow) {
+        /* Discard this motion, including a possible fade resume. An older
+         * admitted cycle still owns its OFF and in-flight completions. */
+        nc.pending_motion = 0;
+        if (nc.phase == NC_IDLE && nc_tx_off_unknown()) nc.reoff = 1;
+        nc.reason = NC_BINDING_OVERFLOW;
+        return;
+    }
+    if (nc.phase == NC_ACTIVE) { nc_tx_kick(); return; }""")
+    header.write_text(ht)
+    control.write_text(ct)
+
+
 def apply(root, profile):
+    recovery = profile == RECOVERY_PROFILE
+    if recovery:
+        profile = "six-combined-round2"
     capacity(root)
     if profile == "six-time" or "combined" in profile:
         time_compact(root)
@@ -203,11 +278,13 @@ def apply(root, profile):
         tx_compact(root)
     if profile in ("six-combined-clock", "six-combined-round2"):
         clock_compact(root)
-    host_tests(root)
+    host_tests(root, recovery)
+    if recovery:
+        overflow_admission(root)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, required=True)
-    parser.add_argument("--profile", choices=PROFILES, required=True)
+    parser.add_argument("--profile", choices=(*PROFILES, RECOVERY_PROFILE), required=True)
     args = parser.parse_args()
     apply(args.source, args.profile)

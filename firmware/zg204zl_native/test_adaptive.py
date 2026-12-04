@@ -25,6 +25,9 @@ class Adaptive(unittest.TestCase):
         shutil.copytree(ROOT / 'host', base / 'host')
         for path, content in native_sources(base / 'native').items():
             path.write_text(content)
+        if profile := os.environ.get('ZG204ZL_FOOTPRINT_PROFILE'):
+            from footprint_experiment import apply
+            apply(base / 'native', profile)
         harness = base / 'native' / 'adaptive_test.c'
         harness.write_text('#include "nc_all.c"\n'
                            'unsigned stage(void) { return nc.config_diag[2]; }\n'

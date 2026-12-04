@@ -11,7 +11,8 @@ PINS = {
     ZCL: '5f11eb33626af3821fc830b64bcbce79fb48633ea1ca00890b722144c17b2f2d',
     REPORT: 'ba31fbc5689ab6c8d5c1f2efcfc2e7b6bce739477033a9299d1110c1c229028a',
 }
-PROFILES = ('sdk-reference','sdk-reply','sdk-discovery','sdk-reporting','sdk-combined')
+PROFILES = ('sdk-reference', 'sdk-reply', 'sdk-discovery', 'sdk-reporting',
+            'sdk-combined', 'sdk-recovery')
 
 def once(s, old, new):
     if s.count(old) != 1:
@@ -143,8 +144,14 @@ _CODE_ZCL_ bool reportableChangeValueChk(u8 dataType, u8 *curValue, u8 *prevValu
     return (p > c ? p - c : c - p) >= r;
 }
 """
-def reporting(s):
-    return once(s,function(s,'reportableChangeValueChk'),REPORT_IMPL.rstrip())
+def reporting(s, signed24=False):
+    implementation = REPORT_IMPL
+    if signed24:
+        implementation = once(implementation, """        /* Pinned SDK BUILD_S24 is zero-extended, not sign-extended. Preserve
+         * its ordering. 8/16/32-bit signed order uses sign-bit bias. */
+        sign = width != 3;""", """        /* Bias the wire sign bit to order all two's-complement widths. */
+        sign = 1;""")
+    return once(s, function(s, 'reportableChangeValueChk'), implementation.rstrip())
 
 def sources(root, profile):
     result={}
@@ -152,10 +159,12 @@ def sources(root, profile):
         raw=(root/name).read_bytes()
         if hashlib.sha256(raw).hexdigest()!=pin: raise ValueError(f'{name} source pin mismatch')
         result[name]=raw.decode().replace('\r','')
-    shared = profile in ('sdk-reply','sdk-combined')
+    shared = profile in ('sdk-reply', 'sdk-combined', 'sdk-recovery')
     if shared: result[ZCL]=reply(result[ZCL])
-    if profile in ('sdk-discovery','sdk-combined'): result[ZCL]=discovery(result[ZCL],shared)
-    if profile in ('sdk-reporting','sdk-combined'): result[REPORT]=reporting(result[REPORT])
+    if profile in ('sdk-discovery', 'sdk-combined', 'sdk-recovery'):
+        result[ZCL] = discovery(result[ZCL], shared)
+    if profile in ('sdk-reporting', 'sdk-combined', 'sdk-recovery'):
+        result[REPORT] = reporting(result[REPORT], signed24=profile == 'sdk-recovery')
     return result
 
 if __name__=='__main__':

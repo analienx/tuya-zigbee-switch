@@ -31,6 +31,7 @@ def report(image, map_path):
             pending = ""
     length = image.stat().st_size
     result = {"native_bytes": length, "free_bytes": 0x20000 - length,
+              "usable_flash_bytes": 0x20000 - 256 - length,
               "objects": dict(sorted(totals.items(), key=lambda item: -item[1]))}
     state = re.search(r"\.bss\.nc\s+0x[0-9a-fA-F]+\s+0x([0-9a-fA-F]+)\s", text)
     if not state:
