@@ -370,7 +370,23 @@ def test_stock_router_rejoin_requires_original_successful_transport(tmp_path):
     active_lock.write_text(json.dumps(lock), encoding='utf8')
     cmd = campaign.reinterview_cmd(profile, profile['ieee'], tmp_path / 'metadata.json')
     assert Path(cmd[2]).name == 'bseed_z2m_metadata_refresh.py'
+    assert '--stock-repair' in cmd
     assert cmd[cmd.index('--expect-manufacturer') + 1] == 'b28wrpvx'
     active_lock.write_text(json.dumps(dict(lock, token='foreign')), encoding='utf8')
     with pytest.raises(ValueError, match='matched target OTA success response'):
         campaign.reinterview_cmd(profile, profile['ieee'], tmp_path / 'metadata.json')
+
+def test_stock_router_rejoin_fallback_requires_target_specific_exhaustion(tmp_path):
+    _, _, profile = planned(tmp_path, STOCK, 'router')
+    receipt = {'ieee': profile['ieee'], 'device': profile['device'],
+               'result': 'unconfirmed', 'target_unreachable': True,
+               'all_attempts_unreachable': True}
+    assert campaign.stock_rejoin_needed(profile, receipt)
+    for changed in ({'target_unreachable': False}, {'all_attempts_unreachable': False},
+                    {'ieee': '0x0011223344556677'}, {'result': 'metadata_refreshed'}):
+        assert not campaign.stock_rejoin_needed(profile, dict(receipt, **changed))
+    join = {'ieee': profile['ieee'], 'target': profile['device'], 'closed_verified': True}
+    assert campaign.closed_stock_rejoin_can_repair(profile, join)
+    for changed in ({'closed_verified': False}, {'foreign_join': 'other'},
+                    {'failure': 'permit_join_unconfirmed'}, {'target': 'other'}):
+        assert not campaign.closed_stock_rejoin_can_repair(profile, dict(join, **changed))
