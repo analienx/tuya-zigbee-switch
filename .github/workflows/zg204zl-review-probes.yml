@@ -1,0 +1,25 @@
+name: ZG-204ZL independent review probes
+on:
+  push:
+    branches: [review/zg204zl-footprint-20261204]
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: control
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: pvvx/ZigbeeTLc
+          ref: c249d8a7caddb5012d06aba580d4a53d1957f9c1
+          path: upstream
+          persist-credentials: false
+      - name: Extract exact SDK and run review-only probes
+        run: |
+          unzip -q upstream/tools/SDK_z.zip -d upstream/SDK_z
+          python control/firmware/zg204zl_native/review_footprint_probes.py upstream/SDK_z
