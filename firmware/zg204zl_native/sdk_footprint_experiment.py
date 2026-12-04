@@ -20,7 +20,7 @@ def once(s, old, new):
     return s.replace(old, new, 1)
 
 def function(s, name):
-    m = re.search(r'(?m)^_CODE_ZCL_ [^\n]*\b'+name+r'\([^;\n]*\)\n\{', s)
+    m = re.search(r'(?m)^_CODE_ZCL_ [^\n]*\b' + name + r'\([^;{}]*?\)\n\{', s)
     if not m:
         raise ValueError(name)
     return s[m.start():s.index('\n}',m.end())+2]

@@ -33,12 +33,16 @@ typedef u8 status_t;
 #define ZCL_STA_CMD_HAS_RESP 0xff
 #define ZCL_CMD_DISCOVER_ATTR_RSP 0x0d
 #define ZCL_CMD_DISCOVER_ATTR_EXTD_RSP 0x16
+#define ZCL_CMD_DEFAULT_RSP 0x0b
+#define ZCL_FRAME_TYPE_SPECIFIC_CMD 1
+#define ZCL_FRAME_TYPE_PROFILE_CMD 0
 #define ACCESS_CONTROL_EXT_MASK 7
 typedef struct {union {u16 shortAddr;u8 ext[8];} dstAddr;u16 profileId,aliasSrcAddr;
     u8 useAlias,aliasSeqNum,dstAddrMode,dstEp,txOptions,radius;} epInfo_t;
 typedef struct {u16 cluster_id,profile_id,src_short_addr;u8 dst_ep,src_ep,security_status;} ind_t;
 typedef struct {ind_t indInfo;} apsdeDataInd_t;
-typedef struct {u16 manufCode;union {u8 byte;struct {u8 dir:1;} bf;} frmCtrl;u8 seqNum;} hdr_t;
+typedef union {u8 byte;struct {u8 type:2,manufSpec:1,dir:1,disDefResp:1,reserved:3;} bf;} zclFrmCtrl_t;
+typedef struct {u16 manufCode;zclFrmCtrl_t frmCtrl;u8 seqNum;} hdr_t;
 typedef struct {apsdeDataInd_t *msg;hdr_t hdr;u8 *pData;u16 dataLen;void *attrCmd;} zclIncoming_t;
 typedef struct {u16 id;u8 type,access;} zclAttrInfo_t;
 typedef struct {const zclAttrInfo_t *attrTable;u8 attrNum;} clusterInfo_t;
@@ -55,13 +59,15 @@ static clusterInfo_t cluster;
 static void *ev_buf_allocate(u16 n){allocs++;if(allocs==fail_at)return NULL;void *p=calloc(1,n);if(p)live++;return p;}
 static void ev_buf_free(void *p){if(p){live--;free(p);}}
 static clusterInfo_t *zcl_findCluster(u8 e,u16 c){(void)e;(void)c;return present?&cluster:NULL;}
-static status_t zcl_sendCmd(u8 srcEp,epInfo_t *dest,u16 cid,u8 cmd,u8 specific,u8 dir,u8 dis,u16 manu,u8 seq,u16 n,u8 *p){
+static status_t af_dataSend(u8 srcEp,epInfo_t *dest,u16 cid,u16 n,u8 *p,u8 *aps){
     sent++;outlen=n;memcpy(wire,p,n);
     epdata[0]=srcEp;epdata[1]=dest->dstEp;epdata[2]=dest->txOptions;epdata[3]=dest->dstAddrMode;
     epdata[4]=LO_UINT16(dest->dstAddr.shortAddr);epdata[5]=HI_UINT16(dest->dstAddr.shortAddr);
     epdata[6]=LO_UINT16(dest->profileId);epdata[7]=HI_UINT16(dest->profileId);
-    epdata[8]=LO_UINT16(cid);epdata[9]=HI_UINT16(cid);epdata[10]=cmd;epdata[11]=specific;
-    epdata[12]=dir;epdata[13]=dis;epdata[14]=LO_UINT16(manu);epdata[15]=HI_UINT16(manu);epdata[16]=seq;
+    epdata[8]=LO_UINT16(cid);epdata[9]=HI_UINT16(cid);
+    epdata[10]=dest->useAlias;epdata[11]=dest->aliasSeqNum;epdata[12]=dest->radius;
+    epdata[13]=LO_UINT16(dest->aliasSrcAddr);epdata[14]=HI_UINT16(dest->aliasSrcAddr);
+    *aps=0x5a;
     return ZCL_STA_SUCCESS;
 }
 """
@@ -73,10 +79,39 @@ def protocol(sdkroot):
     utility=(sdkroot/'proj/common/utility.h').read_text()
     macros='\n'.join(l for l in const.splitlines() if re.match(r'#define\s+ZCL_DATA_TYPE_(?:U?INT)(?:8|16|24|32)\s',l))
     macros+='\n'+'\n'.join(l for l in utility.splitlines() if re.match(r'#define\s+BUILD_[US](?:16|24|32)\b',l))
-    funcs=['zcl_parseInDiscAttrsCmd','zcl_discAttrsRsp','zcl_discAttrsExtendedRsp','zcl_discAttrsHandler','zcl_discAttrsExtendedHandler']
+    funcs=['zcl_buildHdr', 'zcl_sendCmd', 'zcl_parseInDiscAttrsCmd', 'zcl_discAttrsRsp',
+           'zcl_discAttrsExtendedRsp', 'zcl_discAttrsHandler', 'zcl_discAttrsExtendedHandler']
+    raw = raw.replace('\r', '')
     src=STUB+'\n'+macros+'\n'+'\n'.join(sdk.function(raw,n) for n in funcs)
     for n in ('sdk_reply_target','sdk_discover'):
         src+='\n'+sdk.function(candidate[sdk.ZCL],n)
+    src += '\n' + sdk.function(raw, 'zcl_sendDfltRsp').replace('zcl_sendDfltRsp', 'legacy_default')
+    src += '\n' + sdk.function(candidate[sdk.ZCL], 'zcl_sendDfltRsp')
+    # Compile each real changed call site and its original counterpart. The
+    # other handler logic stays in the SDK and contributes no address fields.
+    address_tests = []
+    for header in re.finditer(r'(?m)^_CODE_ZCL_ [^\n]*\b(zcl_\w+Handler)\(', raw):
+        name = header[1]
+        legacy = sdk.function(raw, name)
+        if 'TL_SETSTRUCTCONTENT(dstEp, 0);' not in legacy:
+            continue
+        revised = sdk.function(candidate[sdk.ZCL], name)
+        original_address = legacy[legacy.index('TL_SETSTRUCTCONTENT(dstEp, 0);'):]
+        original_address = original_address[:original_address.index('\n\n', original_address.index('APS_TX_OPT_SECURITY_ENABLED;'))]
+        revised_address = re.search(r'sdk_reply_target\(&dstEp, pCmd, [^\n]+;', revised)
+        if not revised_address:
+            continue  # Discovery is covered through its full handler below.
+        address_tests.append(f'''    {{ /* {name} */
+        epInfo_t dstEp, expected;
+        memset(&dstEp, 0x33, sizeof(dstEp));
+        {original_address}
+        memcpy(&expected, &dstEp, sizeof(dstEp));
+        memset(&dstEp, 0x55, sizeof(dstEp));
+        {revised_address[0]}
+        if (memcmp(&dstEp, &expected, sizeof(dstEp))) return 0;
+    }}''')
+    assert len(address_tests) == 5
+    src += '\nint address_calls_match(zclIncoming_t *pCmd) {\n' + '\n'.join(address_tests) + '\n    return 1;\n}\n'
     src+='\n'+sdk.function(report,'reportableChangeValueChk').replace('reportableChangeValueChk','legacy_report')
     src+='\n'+sdk.function(candidate[sdk.REPORT],'sdk_report_load')+'\n'+sdk.function(candidate[sdk.REPORT],'reportableChangeValueChk')
     src+=r"""
@@ -94,12 +129,41 @@ int run_discovery(int optimized,int ext,int exists,int count,int start,int max,i
     memcpy(out+5,epdata,17);memcpy(out+22,wire,outlen);
     return 22+outlen;
 }
+int run_default(int optimized, int secure, int dir, int manufacturer, u8 *out) {
+    allocs=sent=outlen=live=0;fail_at=0;memset(epdata,0,sizeof(epdata));
+    apsdeDataInd_t msg={.indInfo={.cluster_id=0x1234,.profile_id=0x0109,.src_short_addr=0xcdef,
+                                 .dst_ep=11,.src_ep=53,.security_status=secure}};
+    zclIncoming_t cmd={.msg=&msg,.hdr={.manufCode=manufacturer,.seqNum=0x81}};
+    cmd.hdr.frmCtrl.bf.dir=dir;
+    if (!address_calls_match(&cmd)) return -1;
+    u8 status=optimized?zcl_sendDfltRsp(&cmd,4,0x86):legacy_default(&cmd,4,0x86);
+    if (status || sent != 1 || live) return -1;
+    memcpy(out,epdata,17);memcpy(out+17,wire,outlen);
+    return 17+outlen;
+}
 """
     with tempfile.TemporaryDirectory() as tmp:
         p=pathlib.Path(tmp);(p/'probe.c').write_text(src)
         subprocess.run(['cc','-shared','-fPIC','-O2','-fwrapv','-funsigned-char',str(p/'probe.c'),'-o',str(p/'probe.so')],check=True)
         lib=C.CDLL(str(p/'probe.so'))
         lib.run_discovery.argtypes=[C.c_int]*10+[C.c_void_p]
+        lib.run_default.argtypes = [C.c_int]*4 + [C.c_void_p]
+        for security in (0, 1, 2, 3):
+            for direction in (0, 1):
+                for manufacturer in (0, 0x1141):
+                    outputs = []
+                    for optimized in (0, 1):
+                        buffer = C.create_string_buffer(24)
+                        length = lib.run_default(optimized, security, direction, manufacturer, buffer)
+                        assert length == (24 if manufacturer else 22)
+                        outputs.append(buffer.raw[:length])
+                    assert outputs[0] == outputs[1]
+                    assert outputs[1][:10] == bytes([11, 53, 4 | (security >> 1), 2,
+                                                     0xef, 0xcd, 9, 1, 0x34, 0x12])
+                    header = bytes([0x10 | ((not direction) << 3) | (4 if manufacturer else 0)])
+                    if manufacturer:
+                        header += manufacturer.to_bytes(2, 'little')
+                    assert outputs[1][17:] == header + bytes([0x81, 0x0b, 4, 0x86])
         def discovery(optimized, ext, exists, count, start, maximum, secure, direction,
                       allocation_failure=0, request_length=3):
             buffer = C.create_string_buffer(1122)
@@ -123,7 +187,7 @@ int run_discovery(int optimized,int ext,int exists,int count,int start,int max,i
                                     count+=1
         for extended in (0, 1):
             args = (1, extended, 1, 7, 0, 5, 2, 0)
-            for position in (1, 2):
+            for position in (1, 2, 3):
                 assert discovery(*args, allocation_failure=position)[:5] == bytes([0x89, 0, 0, 0, 0])
             for length in range(3):
                 assert discovery(*args, request_length=length)[:5] == bytes([0x80, 0, 0, 0, 0])

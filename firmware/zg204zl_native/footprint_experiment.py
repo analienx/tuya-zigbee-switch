@@ -241,17 +241,56 @@ def host_tests(root, recovery):
             self.ack(i)
         self.assertEqual(self.fw.host_count(), 12)
 
+    def test_overflow_after_cycle_cannot_send_old_off_to_new_bindings(self):
+        self.config()
+        self.fw.host_bind(0, 100, 1, 2, 0)
+        self.event('nc_motion'); self.ack(0)
+        self.event('nc_absence'); self.ack(1)
+        for i in range(1, 7): self.fw.host_bind(i, 100+i, 1, 2, 0)
+        self.advance(6000)
+        self.event('nc_motion'); self.event('nc_absence')
+        self.assertEqual(self.fw.host_count(), 2)
+
+    def test_link_recovery_needs_fresh_motion_for_unsent_group_on(self):
+        self.config()
+        self.fw.host_bind(0, 100, 0, 2, 1)
+        self.fw.host_joined(0)
+        self.event('nc_motion')
+        self.advance(60001)
+        self.fw.host_joined(1)
+        self.fw.nc_service()
+        self.assertEqual(self.fw.host_count(), 0)
+        self.event('nc_motion')
+        self.assertEqual(self.frame(0)[2:4], bytes([4, 152]))
+        self.ack(0); self.advance(2000); self.ack(1)
+        self.advance(60001)
+        self.event('nc_motion')
+        self.assertEqual(self.fw.host_count(), 2)
+
+    def test_unknown_group_completion_never_rearms_on(self):
+        self.config()
+        self.fw.host_bind(0, 100, 0, 2, 1)
+        self.event('nc_motion')
+        self.advance(60001)
+        self.event('nc_motion')
+        self.assertEqual(self.fw.host_count(), 1)
+        self.ack(0, 0xa7)
+        self.event('nc_motion')
+        self.assertEqual(self.fw.host_count(), 1)
+
     def test_overflow_does_not_block_existing_off""")
     p.write_text(s)
 
 def overflow_admission(root):
     header = root / "nc.h"
     control = root / "nc_ctrl.c"
+    transport = root / "nc_tx.c"
     ht = once(header.read_text(), "NC_CONFIG_UNCERTAIN };",
               "NC_CONFIG_UNCERTAIN, NC_BINDING_OVERFLOW };")
     ct = once(control.read_text(),
               "    if (nc.phase == NC_ACTIVE) { nc_tx_kick(); return; }",
-              """    nc_tx_scan();
+              """    if (nc.phase == NC_RELEASING && nc_due(now, nc.grace)) nc.phase = NC_IDLE;
+    nc_tx_scan();
     if (nc.dst_overflow) {
         /* Discard this motion, including a possible fade resume. An older
          * admitted cycle still owns its OFF and in-flight completions. */
@@ -261,8 +300,34 @@ def overflow_admission(root):
         return;
     }
     if (nc.phase == NC_ACTIVE) { nc_tx_kick(); return; }""")
-    header.write_text(ht)
     control.write_text(ct)
+
+    tt = once(transport.read_text(), "if (nc.wanted) r->flags = NC_PENDING;",
+              "if (nc.wanted && nc.on) r->flags = NC_PENDING;")
+    # Keep OFF restricted to destination slots included in an admitted cycle.
+    # Reuse the old repeat-in-flight flag, which had no producer.
+    ht = once(ht, "#define NC_FLY_REPEAT 32", "#define NC_ON_CYCLE 32\n#define NC_ON_SUBMITTED 128")
+    tt = once(tt, "if (flying(r)) r->flags &= NC_FLY_LEVEL | NC_FLY_REPEAT;",
+              "if (flying(r)) r->flags &= NC_FLY_LEVEL;")
+    tt = once(tt, "if (unresolved_only && !(r->flags & NC_OFF_UNKNOWN)) {",
+              "if (!on && !(r->flags & (unresolved_only ? NC_OFF_UNKNOWN : NC_ON_CYCLE | NC_OFF_UNKNOWN))) {")
+    tt = once(tt, "(NC_OFF_UNKNOWN | NC_FLY_LEVEL | NC_FLY_REPEAT | NC_REJECTED)) | NC_PENDING;",
+              "(NC_OFF_UNKNOWN | NC_FLY_LEVEL | NC_ON_CYCLE | NC_REJECTED)) | NC_PENDING;\n"
+              "        if (on) r->flags |= NC_ON_CYCLE;")
+    tt = once(tt, "if (nc.dst[i].state == TX_FAILED && !nc.dst[i].addr.group) {", """{
+        nc_dst_t *r = &nc.dst[i];
+        if (r->state != TX_FAILED) continue;
+        /* Fresh motion may renew an unsent group ON after link recovery.
+         * A submitted group command may already have reached its members. */
+        if (r->addr.group && ((r->flags & NC_ON_SUBMITTED) ||
+                            !(r->flags & NC_PENDING) || !nc_port_joined())) continue;""")
+    tt = once(tt, "else { r->aps = aps; r->state = TX_FLY; r->due = now + 30000u; in_flight++; }",
+              """else {
+            if (nc.on) r->flags |= NC_ON_CYCLE | NC_ON_SUBMITTED;
+            r->aps = aps; r->state = TX_FLY; r->due = now + 30000u; in_flight++;
+        }""")
+    header.write_text(ht)
+    transport.write_text(tt)
 
 
 def apply(root, profile):

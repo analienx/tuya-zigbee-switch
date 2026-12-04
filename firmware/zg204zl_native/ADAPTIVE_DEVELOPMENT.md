@@ -134,6 +134,31 @@ and turns off only when all leases expire or clear. Manual override and
 controller reboot semantics need target integration. Do not bind multiple
 independent OFF senders to the same target and claim occupancy aggregation.
 
+## v0158 networking and recovery candidate
+
+Build `3001-0158` uses OTA file version `0x01583001`. The native workflow keeps
+its image manifest, hash and size as development evidence. Wired acceptance
+must use the exact hosted binary after its identity and hash are pinned.
+
+- The sensor scans all 12 binding rows and coalesces them into at most six
+  unique destinations. Overflow blocks a new lighting cycle and marks
+  `binding_capacity_exceeded` in `native_diagnostics`. A fresh motion event
+  can start the cycle after capacity is restored. Earlier OFF operations keep
+  their existing destination and APS completion state.
+- After parent loss, a retry waiting for an SDK timer slot keeps its original
+  deadline. Once a slot is free, recovery waits only for the remaining time. A
+  motion event eligible under the existing five-minute limit can bring that
+  deadline forward while the pool is full.
+- A group ON that expired before submission can be rearmed by fresh motion
+  after the link recovers. Rejoin alone leaves expired commands dormant.
+  An ON already submitted to the stack still follows the group's normal
+  first-hop and repeat rules.
+- The optimized SDK builds both forms of attribute discovery and shares reply
+  addressing. Signed 24-bit values use two's-complement ordering, and signed
+  32-bit reporting uses the full mathematical difference across both extremes.
+  Hosted regressions exercise the SDK through ZCL framing and the APS send
+  boundary. Physical delivery and battery draw require sensor measurements.
+
 ## Release gates
 
 - GitHub-hosted tests of actual native C and real converter protocol on the

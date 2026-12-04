@@ -218,9 +218,14 @@ jobs:
           import json
           import os
           from pathlib import Path
-          size = json.loads(Path('evidence/size.json').read_text())
+          path = Path('evidence/size.json')
+          size = json.loads(path.read_text())
           # v0158 adds one bool to the rejoin scheduler. Allow a full aligned word.
-          budget = size['new_ram_budgeted_bytes'] + (4 if os.environ['VARIANT'] == 'v0158' else 0)
+          if os.environ['VARIANT'] == 'v0158':
+              size['rejoin_ram_allowance_bytes'] = 4
+              size['new_ram_budgeted_bytes'] += size['rejoin_ram_allowance_bytes']
+              path.write_text(json.dumps(size, indent=2) + '\n')
+          budget = size['new_ram_budgeted_bytes']
           print(f'New RAM including rejoin allowance: {budget} bytes')
           if budget > 512:
               raise SystemExit('Native RAM state exceeds the 512-byte budget')
