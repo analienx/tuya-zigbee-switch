@@ -48,6 +48,30 @@ tooling already uses. The migration flow additionally reads:
 device. Without `--release-authority` it stops after the first candidate,
 because the next OTA cannot start while that lease is held.
 
+## Automatic stock conversion recovery
+
+A completed stock Tuya PM conversion can leave the firmware build cached as
+the stock value even when the new firmware is responding. This hides
+build-gated controls (for example LED brightness). Both supported stock
+routes now read the exact live Basic manufacturer/model/build, request a
+targeted interview, and require fresh inventory, the final live ZDO role,
+and the controls applicable to the installed build. Transient failures get
+up to three additional attempts after 30, 120 and 300 seconds; each attempt
+has separate private evidence. An identity mismatch is not repaired by
+inventing metadata. No relay switching, reset or device removal is used by
+metadata repair.
+
+For a stock Router conversion, only if every Basic probe returns a
+target-specific timeout does the existing bounded network-wide rejoin
+workflow run automatically. It requires the exact successful transfer,
+sealed image and exclusive recovery authority; it never opens joining
+while peer transfers are active. A responsive device with stale metadata
+does not need re-pairing. Stock Client role changes retain their existing
+rejoin workflow and can repair stale metadata after a verified closed
+window even when the window did not establish the build. Foreign joins or
+unconfirmed closing still stop the campaign. Failed verification retains
+the campaign lease; no new firmware transfer is started by this repair.
+
 ## Mixed Router and Client queue
 
 ```bash
