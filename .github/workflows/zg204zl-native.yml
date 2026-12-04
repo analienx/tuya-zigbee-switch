@@ -301,6 +301,11 @@ jobs:
           output = json.dumps(result, indent=2)
           print(output)
           Path('scheduler-ram.json').write_text(output + '\n')
+          baseline, release = result['v0157'], result['v0158']
+          with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a') as summary:
+              summary.write(f"Native state **{release['new_ram_budgeted_bytes']}/512 B**, including the port allowance.\n\n")
+              summary.write(f"Application scheduler `.bss` **{baseline[field]} → {release[field]} B** "
+                            f"({result['rejoin_application_bss_delta_bytes']:+d} B) from linked input sections.\n")
           PY
       - uses: actions/upload-artifact@v4
         with:
