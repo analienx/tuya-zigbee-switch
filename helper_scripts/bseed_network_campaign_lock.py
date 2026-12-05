@@ -154,6 +154,8 @@ def _validate_three_slot_admission(base, slots, record, *, peers,
     owners = ([(legacy, base)] if legacy is not None else []) + [
         (slot, dual_slot_path(base, slot['ieee'])) for slot in slots
     ]
+    if any(owner.get('parallel_ota_policy') == INDEPENDENT_POLICY for owner, _ in owners):
+        raise RuntimeError('Explicit OTA cannot join an independent fleet campaign')
     # A legacy (single-slot) or two-slot owner keeps the original rule: at
     # most three transfers in total beside it.
     limits = [owner.get('parallel_ota_max') or 1 for owner, _ in owners]
@@ -265,7 +267,7 @@ def configure_independent_profile(profile, site):
     if type(delay) is not int:
         raise ValueError('Independent OTA pacing must be an integer')
     profile.update(parallel_ota_policy=INDEPENDENT_POLICY, parallel_ota_max=slots,
-                   source_rejoin_strategy='none', allow_join_all_fallback=False,
+                   concurrent_ota_ieees=[], source_rejoin_strategy='none', allow_join_all_fallback=False,
                    response_delay_ms=max(delay, MULTI_SLOT_MIN_DELAY_MS[slots]))
     require_profile_authority(profile)
     return True
@@ -314,7 +316,7 @@ def require_profile_authority(profile):
         raise ValueError('Network lock authority must be independent of workdir')
     base = authority_path(root, network_id)
     independent = independent_policy(profile)
-    slots = profile.get('parallel_ota_max', DEFAULT_FLEET_SLOTS if independent else 1)
+    slots = profile.get('parallel_ota_max', 1)
     if independent and (slots not in MULTI_SLOTS or
                         profile.get('preflash_role') != profile.get('postflash_role') or
                         profile.get('parallel_role_transition') or
