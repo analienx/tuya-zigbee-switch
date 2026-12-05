@@ -54,15 +54,15 @@ class PirOnly(unittest.TestCase):
             self.assertEqual(reads,[(0,32),(0x20000,32),(0x40000,32),(lux.IDENTITY_ADDRESS,8)])
             self.assertFalse((root/'before.bin').exists())
 
-    def test_pin_must_match_native_board_and_independent_builds(self):
+    def test_pin_must_match_native_board_and_hosted_verification(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'pin.json'
             manifest=dict(board='ZG-204Z',model='ZG-204Z-z',manufacturer_code='0x1141',
                           image_type='0x0240',file_version='0x01593001',illuminance=False,
                           benchOnly=True,deployment='HARDWARE_UNQUALIFIED',sourceCommit='a'*40,
                           native=dict(file=pir.IMAGE,bytes=120000,sha256='b'*64))
-            def write(repeat=True):
-                path.write_text(json.dumps({'repeatBuildMatch':repeat,'manifest':manifest}))
+            def write(verified=True):
+                path.write_text(json.dumps({'hostedBuildVerified':verified,'manifest':manifest}))
             write()
             self.assertEqual(pir.read_pin(path)['v0159'].sha256,'b'*64)
             write(False)
