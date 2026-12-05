@@ -172,5 +172,24 @@ class PirOnly(unittest.TestCase):
             auto.choose_board(h,receipt,{**inventory,'554433221138c1a4':{'board':'ZG-204ZL','name':'Other'}})
 
 
+    def test_auto_stock_revision_and_size_do_not_determine_board(self):
+        target='a4c1381122334455'
+        receipt={'identityCandidates':[target]}
+        for version in (0x10013001,0x20013001,0x30023001):
+            for size in (0x20024,0x20084,0x200e4,0x20000,120000):
+                for board in ('ZG-204Z','ZG-204ZL'):
+                    h=header(0x1286,0x0203,version,size)
+                    entry={'board':board,'name':'Sensor'}
+                    self.assertEqual(auto.choose_board(h,receipt,{target:entry}),(board,entry))
+                    with self.assertRaises(ValueError):
+                        auto.choose_board(h,receipt,{})
+        for kind,version,size in ((0x0203,0x10013002,0x20024),
+                                  (0x0203,0xffff3001,0x20024),
+                                  (0x0203,0x10013001,0x20101),
+                                  (0x0204,0x10013001,0x20024)):
+            with self.assertRaises(ValueError):
+                auto.validate_source(header(0x1286,kind,version,size))
+
+
 if __name__=='__main__':
     unittest.main()
