@@ -496,3 +496,82 @@ def test_skip_backup_resume_rejects_other_sensor_then_verifies_without_rewrite(a
     result = launcher.swire.read_json(next(launcher.RUNS.glob('*/summary.json')))
     assert result['phase'] == 'VERIFIED' and not result['preservationVerified']
 
+
+
+@pytest.mark.parametrize('bench', ['v0159'], indirect=True)
+@pytest.mark.parametrize('kind,source_version,corrupt', [
+    (0x0232,0x01483001,False),
+    (0x0240,0x01573001,False),
+    (0x0240,0x01593001,False),
+    (0x0232,0x01593001,True),
+])
+def test_dynamic_run_selects_inside_guard_and_never_rewrites_current(
+        bench, monkeypatch, kind, source_version, corrupt):
+    import flash_zg204 as auto
+    events, _, _, raw = bench
+    board = 'ZG-204ZL' if kind == 0x0232 else 'ZG-204Z'
+    image = bytearray(raw)
+    image[2:6] = auto.FILE_VERSION.to_bytes(4, 'little')
+    image[6:12] = b'\x5d\x02KNLT'
+    image[18:20] = (0x1141).to_bytes(2, 'little')
+    image[20:22] = kind.to_bytes(2, 'little')
+    image[24:28] = len(image).to_bytes(4, 'little')
+    image = bytes(image)
+    launcher.IMAGE.write_bytes(image)
+    profile = launcher.Firmware(board+'.bin', launcher.digest(image), len(image), launcher.IMAGE)
+    header = bytearray(image[:32])
+    header[2:6] = source_version.to_bytes(4, 'little')
+    metadata = {'identitySha256': 'c'*64, 'flashCapacity': 0x100000,
+                'identityAddress': 0xff000, 'targetIeee': None,
+                'identityCandidates': ['a4c1381122334455']}
+    def identity_probe(*args):
+        events.append('identity')
+        return dict(metadata)
+    def preflight(port, reader, folder, report, seconds, *, header_validator, identity_probe):
+        header_validator(bytes(header))
+        (folder/'header-00000.bin').write_bytes(header)
+        receipt = {'haltChecks': [{'divider':52,'cpuControls':[5,5]}]}
+        receipt.update(identity_probe(port,reader,folder/'identity.bin',receipt,report))
+        launcher.swire.atomic_json(folder/'preflight.json',receipt)
+        return receipt
+    def select(source, receipt):
+        assert receipt['identitySha256'] == metadata['identitySha256']
+        selected, _ = auto.choose_board(source,receipt,{})
+        assert selected == board
+        events.append('select')
+        return selected,'v0159',profile,profile.cache
+    def write(reader,snapshot,port,folder,report,*,divider):
+        assert divider == 52 and snapshot.read_bytes() == image
+        state = launcher.swire.read_json(folder/'summary.json')
+        assert state['device'] == board and state['writeAttempted']
+        events.append('write')
+    def readback(port,output,reader,receipt,report,*,size):
+        assert size == launcher.ERASE_END
+        events.append('readback')
+        result = bytearray(image.ljust(size,b'\xff'))
+        if corrupt:
+            result[64] ^= 1
+        output.write_bytes(result)
+    monkeypatch.setattr(launcher,'preflight_without_backup',preflight)
+    monkeypatch.setattr(launcher,'writer',write)
+    monkeypatch.setattr(launcher,'readback',readback)
+    kwargs = dict(skip_backup=True,target_device='ZG-204 automatic',
+                  header_validator=auto.validate_source,identity_probe=identity_probe,
+                  select_firmware=select,verify_if_current=True)
+    if corrupt:
+        with pytest.raises(RuntimeError,match='differs'):
+            launcher.run('COM3',20,**kwargs)
+    else:
+        launcher.run('COM3',20,**kwargs)
+    state = launcher.swire.read_json(next(launcher.RUNS.glob('*/summary.json')))
+    current = source_version == auto.FILE_VERSION
+    assert state['device'] == board
+    assert state['writeAttempted'] == (not current)
+    assert 'write' in events if not current else 'write' not in events
+    assert events[:2] == ['identity','select']
+    assert state['phase'] == ('FAILED' if corrupt else 'VERIFIED')
+    assert state['backupReadCount'] == 0
+    if not corrupt:
+        assert state['identityPreserved']
+        assert events[-2:] == ['readback','identity']
+        assert bool(state.get('alreadyCurrent')) == current

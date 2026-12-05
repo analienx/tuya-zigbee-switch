@@ -19,6 +19,17 @@ This is a **public GitHub repository**. All repository execution — build, test
 
 A local checkout may be inspected or edited to prepare changes, but local results are non-authoritative and must not be used as validation evidence. Local host access is reserved only for a separately authorized hardware/live-device action that cannot run on GitHub-hosted infrastructure; that exception never authorizes local repository verification. If local/WSL execution residue is discovered, stop the local Executor, remove only executor-owned temporary artifacts, preserve repository work, and reproduce any claimed result on GitHub-hosted CI before acceptance.
 
+## Development candidate build policy
+
+One successful exact-SHA GitHub-hosted firmware build with the applicable
+functional tests, board identity, image integrity, size and RAM checks is
+sufficient to package a hardware-unqualified development/bench candidate.
+Do not require a second independent compilation merely to create a bench
+kit. Independent reproducibility is optional for development candidates;
+explicit sealed production release and existing paired-board matrix gates
+remain distinct. A single build does not waive physical readback, device
+identity, or live boot and functional acceptance.
+
 ## Required BSEED shared PM firmware gate
 
 Before releasing any BSEED TS011F-BS-PM source change, run `make bseed/pm-matrix` on a GitHub-hosted Actions runner in a clean Linux checkout with the Telink toolchain. This builds and validates the Router and mains Client from the exact same commit, not merely host tests. Read `docs/bseed_pm_variant_matrix.md` and `skills/bseed-zigbee-ota/references/build-and-verify.md`. Keep role-specific OTA identities and live hardware gates separate; a green offline matrix never authorizes flashing.

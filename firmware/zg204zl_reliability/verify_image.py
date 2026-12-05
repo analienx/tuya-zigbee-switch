@@ -24,7 +24,8 @@ def sha256(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
-def verify(binary: Path, ota: Path, variant: str) -> dict:
+def verify(binary: Path, ota: Path, variant: str, *, image_type: int = IMAGE_TYPE,
+           board: str = "ZG-204ZL-3.0", model: str = "ZG204ZL") -> dict:
     spec = VARIANTS[variant]
     firmware = binary.read_bytes()
     package = ota.read_bytes()
@@ -36,7 +37,7 @@ def verify(binary: Path, ota: Path, variant: str) -> dict:
     native_mfg = int.from_bytes(firmware[18:20], "little")
     native_type = int.from_bytes(firmware[20:22], "little")
     claimed_length = int.from_bytes(firmware[0x18:0x1c], "little")
-    if (native_version, native_mfg, native_type) != (spec.file_version, MFG, IMAGE_TYPE):
+    if (native_version, native_mfg, native_type) != (spec.file_version, MFG, image_type):
         raise ValueError("wrong native fileVersion/manufacturer/imageType")
     if claimed_length != len(firmware):
         raise ValueError(f"wrong native length: {claimed_length} vs {len(firmware)}")
@@ -48,10 +49,10 @@ def verify(binary: Path, ota: Path, variant: str) -> dict:
     if len(package) != len(firmware) + 62:
         raise ValueError("OTA must contain exactly 56-byte header + 6-byte subelement + firmware")
     header = struct.unpack_from("<I5HIH32sI", package)
-    magic, header_ver, header_len, field_control, mfg, image_type, version, stack_ver, title, total_len = header
+    magic, header_ver, header_len, field_control, mfg, package_type, version, stack_ver, title, total_len = header
     if (magic, header_ver, header_len, field_control) != (0x0BEEF11E, 0x0100, 56, 0):
         raise ValueError("wrong OTA magic/size/format")
-    if (mfg, image_type, version) != (MFG, IMAGE_TYPE, spec.file_version):
+    if (mfg, package_type, version) != (MFG, image_type, spec.file_version):
         raise ValueError("wrong OTA image identity")
     if total_len != len(package) or package[56:62] != struct.pack("<HI", 0, len(firmware)):
         raise ValueError("wrong OTA image/sublength")
@@ -59,14 +60,14 @@ def verify(binary: Path, ota: Path, variant: str) -> dict:
         raise ValueError("OTA payload differs from native image")
     return {
         "status": "HOSTED_BUILD_IMAGE_VERIFIED_NOT_HARDWARE_APPROVED",
-        "board": "ZG-204ZL-3.0",
+        "board": board,
         "chip": "TLSR8258F512ET32",
-        "release": f"ZG204ZL {variant} +{spec.tx_dbm:.2f} dBm VANT",
+        "release": f"{model} {variant} +{spec.tx_dbm:.2f} dBm VANT",
         "variant": variant,
         "tx_supply_mode": "VANT",
         "tx_power_dbm_nominal": spec.tx_dbm,
         "manufacturer_code": f"0x{MFG:04x}",
-        "image_type": f"0x{IMAGE_TYPE:04x}",
+        "image_type": f"0x{image_type:04x}",
         "file_version": f"0x{spec.file_version:08x}",
         "native": {"file": binary.name, "bytes": len(firmware), "sha256": sha256(firmware)},
         "ota": {"file": ota.name, "bytes": len(package), "sha256": sha256(package)},

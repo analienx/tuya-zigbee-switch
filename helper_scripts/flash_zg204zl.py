@@ -238,7 +238,8 @@ def readback(port, output, reader, backup_receipt, report, *, address=0, size=FL
                              halt=False, reads=1, runner=runner, out=report)
 
 
-def preflight_without_backup(port, reader, folder, report, retry_seconds):
+def preflight_without_backup(port, reader, folder, report, retry_seconds, *, header_validator=None,
+                             identity_probe=None):
     preferred_divider = None
 
     def capture(port, reader, out):
@@ -260,17 +261,26 @@ def preflight_without_backup(port, reader, folder, report, retry_seconds):
         if address == 0:
             if len(data) != 32:
                 raise RuntimeError('Application header read is incomplete.')
-            require_application_header(data)
+            (header_validator or require_application_header)(data)
         else:
             require_inactive_header(data, address)
     identity = folder / 'identity.bin'
-    readback(port, identity, reader, receipt, report, address=IDENTITY_ADDRESS, size=8)
-    data = identity.read_bytes()
-    if len(data) != 8 or data in (b'\xff' * 8, b'\0' * 8):
-        raise RuntimeError('Sensor identity read is invalid. Inspect before writing.')
-    receipt['identitySha256'] = digest(data)
+    if identity_probe is not None:
+        receipt.update(identity_probe(port, reader, identity, receipt, report))
+    else:
+        readback(port, identity, reader, receipt, report, address=IDENTITY_ADDRESS, size=8)
+        data = identity.read_bytes()
+        if len(data) != 8 or data in (b'\xff' * 8, b'\0' * 8):
+            raise RuntimeError('Sensor identity read is invalid. Inspect before writing.')
+        receipt['identitySha256'] = digest(data)
     swire.atomic_json(folder / 'preflight.json', receipt)
     return receipt
+
+
+def check_recorded_identity(probe, port, reader, output, receipt, report):
+    actual = probe(port, reader, output, receipt, report)
+    if not actual or any(receipt.get(key) != value for key, value in actual.items()):
+        raise RuntimeError('Attached sensor identity or flash geometry changed.')
 
 
 def write_saved(port):
@@ -352,18 +362,20 @@ def write_saved(port):
             report('Backup, receipt and logs: ' + str(folder))
 
 
-def verify_only(port):
+def verify_only(port, *, target_device='ZG-204ZL', profiles=None, identity_probe=None):
     """Resume comparison of the existing write; never call the writer or HALT."""
     state_path = swire.STATE_ROOT / 'zg204zl' / (swire.port_key(port) + '.json')
     with swire.PortGuard(port):
         state = swire.read_json(state_path)
-        if state.get('port') != port or state.get('device') != 'ZG-204ZL' or not state.get('writeAttempted'):
+        allowed_devices = (target_device,) if isinstance(target_device, str) else tuple(target_device)
+        if state.get('port') != port or state.get('device') not in allowed_devices or not state.get('writeAttempted'):
             raise RuntimeError('No matching sensor write is recorded for this port.')
         folder = swire.private_output(state['folder'])
         authority = swire.authority_path(port)
         if authority.exists() and swire.read_json(authority)['phase'] not in swire.HALT_READ_PHASES:
             raise RuntimeError('An existing recovery owns this port.')
-        firmware = next((f for f in firmware_profiles().values() if f.sha256 == state.get('imageSha256')), None)
+        firmware = next((f for f in (profiles if profiles is not None else firmware_profiles()).values()
+                         if f.sha256 == state.get('imageSha256')), None)
         if firmware is None:
             raise RuntimeError('Recorded image is not a supported firmware pin. Verification stopped.')
         image = (folder / firmware.filename).read_bytes()
@@ -401,9 +413,12 @@ def verify_only(port):
             # With no backup, recheck the recorded sensor identity before a resumed verification.
             if app_only:
                 identity = output.with_name(output.stem + '-identity.bin')
-                readback(port, identity, reader, receipt, report, address=IDENTITY_ADDRESS, size=8)
-                if digest(identity.read_bytes()) != receipt['identitySha256']:
-                    raise RuntimeError('Attached sensor differs from the recorded identity.')
+                if identity_probe is not None:
+                    check_recorded_identity(identity_probe, port, reader, identity, receipt, report)
+                else:
+                    readback(port, identity, reader, receipt, report, address=IDENTITY_ADDRESS, size=8)
+                    if digest(identity.read_bytes()) != receipt['identitySha256']:
+                        raise RuntimeError('Attached sensor differs from the recorded identity.')
             readback(port, output, reader, receipt, report, size=ERASE_END if app_only else FLASH_BYTES)
             after = output.read_bytes()
             if app_only:
@@ -426,13 +441,21 @@ def verify_only(port):
             report('Evidence: ' + str(folder))
 
 
-def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False, auto_refresh=False):
+def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False, auto_refresh=False,
+        target_device='ZG-204ZL', profiles=None, header_validator=None, app_only_versions=None,
+        identity_probe=None, verify_if_current=False, select_firmware=None):
     from serial.tools import list_ports
-    if skip_backup and version not in APP_ONLY_VERSIONS:
-        raise RuntimeError('--skip-backup requires --version v0156 or v0157.')
-    firmware = firmware_profiles()[version]
-    print(f'ZG-204ZL | {firmware.filename} | {port}', flush=True)
-    image = load_firmware(firmware, image_path)
+    if select_firmware is not None and (not skip_backup or identity_probe is None
+                                         or header_validator is None or auto_refresh):
+        raise ValueError('Automatic selection requires application-only identity and layout checks')
+    if select_firmware is None and skip_backup and version not in (APP_ONLY_VERSIONS if app_only_versions is None else app_only_versions):
+        raise RuntimeError('--skip-backup is not qualified for this board and firmware version.')
+    if select_firmware is None and target_device != 'ZG-204ZL' and (not skip_backup or header_validator is None
+                                       or profiles is None or auto_refresh or identity_probe is None):
+        raise ValueError('Separate target requires explicit application-only profile and header validation')
+    firmware = None if select_firmware is not None else (profiles if profiles is not None else firmware_profiles())[version]
+    image = None if firmware is None else load_firmware(firmware, image_path)
+    print(f'{target_device} | {firmware.filename if firmware else "automatic image selection"} | {port}', flush=True)
     deadline = time.monotonic() + seconds
     print('Use the same qualified sensor wiring and supply as before. Keep contacts fixed throughout.', flush=True)
     print(f'Waiting up to {seconds} seconds for the USB adapter...', flush=True)
@@ -447,8 +470,9 @@ def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False, a
         with (folder / 'progress.log').open('a', encoding='utf-8') as stream:
             stream.write(datetime.datetime.now().isoformat(timespec='seconds') + ' ' + message + '\n')
     state_path = swire.STATE_ROOT / 'zg204zl' / (swire.port_key(port) + '.json')
-    state = {'device': 'ZG-204ZL', 'port': port, 'folder': str(folder), 'imageSha256': firmware.sha256,
-             'imageVersion': version,
+    state = {'device': target_device, 'port': port, 'folder': str(folder),
+             'imageSha256': firmware.sha256 if firmware else None,
+             'imageVersion': version if firmware else None,
              'phase': 'PREPARING', 'writeAttempted': False, 'bootVerified': False,
              'verificationScope': 'application' if skip_backup else 'full-flash',
              'backupReadCount': int(not skip_backup), 'verificationReadCount': 1, 'preservationVerified': False}
@@ -467,14 +491,21 @@ def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False, a
         save('PREPARING')
         try:
             reader = Path(swire.ensure_reader(out=report)['reader'])
-            snapshot = folder / firmware.filename
-            snapshot.write_bytes(image)
+            snapshot = None
+            if firmware is not None:
+                snapshot = folder / firmware.filename
+                snapshot.write_bytes(image)
             retry_seconds = max(0, int(deadline - time.monotonic()))
             writer_options = {}
             if skip_backup:
-                report('[1/4] Checking board layout and identity (104 bytes total). Full backup skipped.')
+                report('[1/4] Checking board layout and identity. Full backup skipped.')
                 save('LAYOUT_CHECK')
-                receipt = preflight_without_backup(port, reader, folder, report, retry_seconds)
+                if header_validator is None and identity_probe is None:
+                    receipt = preflight_without_backup(port, reader, folder, report, retry_seconds)
+                else:
+                    receipt = preflight_without_backup(port, reader, folder, report, retry_seconds,
+                                                        header_validator=header_validator,
+                                                        identity_probe=identity_probe)
                 state['preflightSha256'] = digest((folder / 'preflight.json').read_bytes())
                 writer_options['divider'] = receipt['haltChecks'][-1]['divider']
             else:
@@ -491,8 +522,32 @@ def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False, a
                 if version != 'v0140':
                     require_candidate_layout(before)
                 receipt = swire.read_json(folder / 'before.bin.json')
+            if select_firmware is not None:
+                target_device, version, firmware, image_path = select_firmware(
+                    (folder / 'header-00000.bin').read_bytes(), receipt)
+                image = load_firmware(firmware, image_path)
+                snapshot = folder / firmware.filename
+                snapshot.write_bytes(image)
+                state.update(device=target_device, imageVersion=version, imageSha256=firmware.sha256)
+                save('IMAGE_SELECTED')
+                report(f'Automatically selected {target_device} | {firmware.filename}')
             if digest(snapshot.read_bytes()) != firmware.sha256:
                 raise RuntimeError('Prepared image changed; write cancelled.')
+            if verify_if_current:
+                if not skip_backup or identity_probe is None:
+                    raise RuntimeError('Current-image verification requires application-only identity evidence')
+                installed = (folder / 'header-00000.bin').read_bytes()
+                if (installed[2:6], installed[18:22]) == (image[2:6], image[18:22]):
+                    report('Target version and board already installed; verifying existing application without writing.')
+                    readback(port, folder / 'after.bin', reader, receipt, report, size=ERASE_END)
+                    after = (folder / 'after.bin').read_bytes()
+                    verify_application(after, image)
+                    check_recorded_identity(identity_probe, port, reader, folder / 'identity-after.bin', receipt, report)
+                    state.update(afterSha256=digest(after), identityPreserved=True, alreadyCurrent=True)
+                    save('VERIFIED')
+                    report('SUCCESS: already current; firmware and factory identity verified. No flash write.')
+                    report('Power-cycle sensor to boot; verify Zigbee operation.')
+                    return folder
             report('[2/4] Writing firmware at 0x00000; erases only 0x00000..0x1FFFF.')
             state['writeAttempted'] = True
             save('WRITING')
@@ -506,6 +561,9 @@ def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False, a
             if skip_backup:
                 report('[4/4] Comparing application and erased tail.')
                 verify_application(after, image)
+                if identity_probe is not None:
+                    check_recorded_identity(identity_probe, port, reader, folder / 'identity-after.bin', receipt, report)
+                    state['identityPreserved'] = True
             else:
                 report('[4/4] Comparing firmware, erased tail and ALL preserved bytes.')
                 verify(before, after, image)
