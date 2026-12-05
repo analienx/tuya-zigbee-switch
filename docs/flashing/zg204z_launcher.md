@@ -25,15 +25,23 @@ or rename/relabel it.
 Extract the verified kit and use Python 3.12 with pyserial:
 
 ```powershell
-py -3.12 .\flash_zg204z.py COM3 --confirm-pir-only-board
+py -3.12 .\flash_zg204z.py COM3 --confirm-pir-only-board --ieee <device-IEEE-from-Zigbee2MQTT>
 ```
 
-This defaults to **no full backup**, performs the 104-byte header/identity
-preflight, rejects active alternate images at 0x20000 and 0x40000, writes
-only application sectors at 0..0x1ffff, and reads back that 128 KiB once.
+This defaults to **no full backup**. It checks the three application/alternate
+headers, reads the JEDEC identifier twice, and selects the MAC address based
+on the detected flash capacity (512 KiB: 0x76000; 1 MiB: 0xFF000). The factory
+IEEE is read twice and matched to the explicitly supplied Zigbee IEEE using
+the documented Telink six-byte MAC plus two-byte suffix order or standard
+little-endian EUI-64. Blank, ambiguous, unstable or mismatched identities stop
+before programming. The pinned SDK independently selects the MAC/calibration
+region by flash capacity at boot (`proj/drivers/drv_hw.c`, `internalFlashSizeCheck`).
+The launcher rejects active alternate images at 0x20000 and 0x40000, writes
+only application sectors at 0..0x1ffff, reads back that 128 KiB once, and
+rechecks the original factory identity and flash geometry after the write.
 The exact stock application's 132-byte overflow is retained above the erase
-boundary. Do not erase all flash. Without a backup, preservation outside
-the application and original firmware rollback are not verified.
+boundary. Do not erase all flash. The factory identity is checked before and after the write; without a full
+backup, other preserved regions and original firmware rollback are not verified.
 
 If a write is uncertain or readback failed, keep the same board powered
 and attached. Use `py -3.12 .\flash_zg204z.py COM3 --verify-only`.
