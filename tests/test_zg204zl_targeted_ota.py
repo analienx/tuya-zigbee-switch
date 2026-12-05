@@ -6,7 +6,9 @@ import sys
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'helper_scripts'))
-from zg204zl_targeted_ota import build_version, matching_offer, ota_result, read_profile
+from zg204zl_targeted_ota import (
+    build_version, ensure_no_prior_target_lock, matching_offer, ota_result, read_profile,
+)
 
 
 def test_checks_bind_the_installed_version_and_exact_candidate_url():
@@ -51,4 +53,19 @@ def test_sealed_profile_rejects_mismatched_native_payload(tmp_path):
     write_json('manifest.json', manifest)
     with pytest.raises(ValueError, match='OTA and native digests'):
         read_profile(site, profile)
+
+
+def test_prior_lock_search_includes_hidden_and_ignored_campaigns(tmp_path):
+    profile = {'device': 'TestMotion', 'ieee': '0x0000000000000001',
+               'workdir': str(tmp_path / 'new')}
+    earlier = tmp_path / '.previous'
+    earlier.mkdir()
+    (tmp_path / '.ignore').write_text('.previous\n', encoding='utf8')
+    (earlier / 'ACTIVE_LOCK.json').write_text(
+        json.dumps({**profile, 'phase': 'ota_transfer_ok_postflash_unverified'}),
+        encoding='utf8',
+    )
+    site = {'campaign_root': str(earlier), 'lock_search_roots': [str(tmp_path)]}
+    with pytest.raises(RuntimeError, match='previous campaign still holds'):
+        ensure_no_prior_target_lock(site, profile)
 

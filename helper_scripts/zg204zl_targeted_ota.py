@@ -3,7 +3,10 @@
 import argparse
 import hashlib
 import json
+import os
 import re
+import shutil
+import subprocess
 import time
 import uuid
 from pathlib import Path
@@ -147,14 +150,37 @@ def read_profile(site_path, profile_path):
     return site, profile, data, source, destination
 
 
+def campaign_locks(roots):
+    paths = {outside_repo(root, 'lock search root') for root in roots}
+    paths = sorted(path for path in paths if path.is_dir() and not (set(path.parents) & paths))
+    rg = shutil.which('rg')
+    if rg and paths:
+        result = subprocess.run(
+            [rg, '--files', '--hidden', '--no-ignore', '-g', 'ACTIVE_LOCK.json', '--', *paths],
+            capture_output=True, encoding='utf8', timeout=60, check=False,
+        )
+        if result.returncode not in (0, 1):
+            raise RuntimeError('Could not inspect every prior OTA lock directory')
+        yield from map(Path, result.stdout.splitlines())
+        return
+
+    def failed(error):
+        raise error
+
+    for path in paths:
+        for directory, _, filenames in os.walk(path, onerror=failed):
+            if 'ACTIVE_LOCK.json' in filenames:
+                yield Path(directory) / 'ACTIVE_LOCK.json'
+
+
 def ensure_no_prior_target_lock(site, profile):
-    for root in [site['campaign_root'], *site.get('lock_search_roots', []), profile['workdir']]:
-        for lock in outside_repo(root, 'lock search root').rglob('ACTIVE_LOCK.json'):
-            record = json.loads(lock.read_text(encoding='utf8'))
-            if (record.get('ieee') == profile['ieee'] or record.get('device') == profile['device']):
-                if record.get('phase') not in ('postflash_accepted', 'preflight_abort',
-                                                'source_unchanged_reconciled'):
-                    raise RuntimeError('A previous campaign still holds this target')
+    roots = [site['campaign_root'], *site.get('lock_search_roots', []), profile['workdir']]
+    for lock in campaign_locks(roots):
+        record = json.loads(lock.read_text(encoding='utf8'))
+        if record.get('ieee') == profile['ieee'] or record.get('device') == profile['device']:
+            if record.get('phase') not in ('postflash_accepted', 'preflight_abort',
+                                            'source_unchanged_reconciled'):
+                raise RuntimeError('A previous campaign still holds this target')
 
 
 def run(site_path, profile_path, confirm_ieee):
@@ -237,7 +263,8 @@ def run(site_path, profile_path, confirm_ieee):
                 verify_live_identity(basic, address, expected_build=profile['postflash_build'])
             except (TimeoutError, RuntimeError):
                 continue
-            record('postflash_accepted', live_basic=basic, verified_build=profile['postflash_build'])
+            record('postflash_accepted', live_basic=basic, verified_build=profile['postflash_build'],
+                   acceptance_scope='live_boot', hardware_qualification=False)
             release_accepted(authority, token)
             print(f'Live firmware verified: {device} {profile["postflash_build"]}', flush=True)
             return
