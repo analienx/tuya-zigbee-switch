@@ -234,7 +234,10 @@ def build_profile(site, live, route, candidate, *, image, sha256, native_image=N
         for key in ('pm_router_matrix_evidence', 'pm_settings_baseline'):
             if device.get(key) or site.get(key):
                 p[key] = device.get(key) or site.get(key)
-    if device.get('parallel_ota_max', 1) != 1:
+    from bseed_network_campaign_lock import configure_independent_profile
+    if configure_independent_profile(p, site):
+        pass
+    elif device.get('parallel_ota_max', 1) != 1:
         from bseed_network_campaign_lock import MULTI_SLOT_MIN_DELAY_MS
         slots = device['parallel_ota_max']
         p.update(parallel_ota_max=slots,
@@ -568,6 +571,16 @@ def cmd_run(site, args, *, work=None):
         raise SystemExit('Campaign phase %r is not startable; see status' % lock.get('phase'))
     if lock.get('phase') in FAILED_PHASES:
         reconcile(work, profile, state)  # releases this campaign's own lease first
+    from bseed_network_campaign_lock import independent_policy
+    if independent_policy(profile):
+        from bseed_ota_autopilot import Autopilot
+        from bseed_ota_resume_supervisor import exclusive_supervisor
+        pilot = Autopilot(profile_path, profile['ieee'], max_attempts=args.max_resumes+1,
+                          max_stagnant=0, site=site,
+                          peer_wait_budget_seconds=args.lease_wait_seconds)
+        result = exclusive_supervisor(lambda _path: pilot.run())(profile_path)
+        print('MIGRATION', json.dumps(result, default=str), flush=True)
+        return 0 if result['state'] == 'installed' else 2
     while True:
         wait_for_lease(site, args.lease_wait_seconds)
         log = work / ('%s_%s.log' % (mode, dt.datetime.now().strftime('%Y%m%dT%H%M%S')))
@@ -635,7 +648,49 @@ def cmd_status(site, args):
     return 0
 
 
+def cmd_independent_batch(site, args, targets):
+    """Start independent workers without a successful-peer prerequisite."""
+    from bseed_network_campaign_lock import independent_policy, MULTI_SLOTS
+    slots = site.get('parallel_ota_max', 3)
+    if type(slots) is not int or slots not in MULTI_SLOTS:
+        raise Refused('Independent batch requires a 3..5-slot site capacity')
+    if not targets or len({name.casefold() for name, _ in targets}) != len(targets):
+        raise Refused('Independent batch requires distinct target names')
+    def worker(target):
+        device, role = target
+        one = argparse.Namespace(**dict(vars(args), device=device, to=role))
+        try:
+            _, work, profile, finished = planned_target(site, one)
+            if not independent_policy(profile):
+                raise Refused('Plan does not use independent admission; explicitly replan before running')
+            if not finished:
+                cmd_publish(site, one, work=work)
+                rc = cmd_run(site, one, work=work)
+                if rc:
+                    return {'device': device, 'status': 'failed', 'exit': rc}
+            if args.release_authority:
+                cmd_release(site, argparse.Namespace(**dict(vars(one), authority=args.release_authority)), work=work)
+            return {'device': device, 'status': 'candidate', 'exit': 0}
+        except (Exception, SystemExit) as exc:
+            return {'device': device, 'status': 'failed', 'exit': 2, 'reason': str(exc)}
+    from concurrent.futures import as_completed
+    results = []
+    with ThreadPoolExecutor(max_workers=min(slots, len(targets))) as pool:
+        futures = [pool.submit(worker, target) for target in targets]
+        for future in as_completed(futures):
+            result = future.result()
+            results.append(result)
+            print('INDEPENDENT_OTA_RESULT', json.dumps(result), flush=True)
+    return 0 if all(result['exit'] == 0 for result in results) else 2
+
+
 def cmd_queue(site, args):
+    from bseed_network_campaign_lock import independent_policy
+    if independent_policy(site):
+        targets = (parse_targets(args.target) if getattr(args, 'target', None)
+                   else [(device, args.to) for device in args.device])
+        if targets and all(role == 'same' for _, role in targets):
+            return cmd_independent_batch(site, args, targets)
     if getattr(args, 'target', None):
         return cmd_mixed_queue(site, args)
     for device in args.device:

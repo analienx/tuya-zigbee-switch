@@ -258,7 +258,7 @@ def test_run_many_launches_one_autopilot_per_socket_and_reports_each(tmp_path, m
                           alive=lambda pid: next(alive, False), sleep=sleeps.append)
     assert [c[c.index('--confirm-ieee') + 1] for c in launched] == [m['ieee'] for m in members]
     assert all(c[3] == 'run' and c[-2:] == ['--max-attempts', '9'] for c in launched)
-    assert sleeps[:2] == [20, 20]  # staggered admissions
+    assert sleeps == [30]  # immediate launches; only the observer polls
     assert [r['state'] for r in results] == ['progress_stalled', 'installed', 'installed']
     assert results[2]['attempts'] == 3 and results[0]['best_progress'] == 40.0
     with pytest.raises(ValueError, match='same order'):
