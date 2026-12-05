@@ -38,7 +38,7 @@ def serve(monkeypatch, text):
 
 def test_family_converter_accepts_future_builds_and_keeps_a_private_copy(tmp_path, monkeypatch):
     calls = serve(monkeypatch, FAMILY)
-    for build in ('1.2.5-bseedcli26', '1.2.5-bseedr23', '1.2.5-bseedcli99'):
+    for build in ('1.2.5-bseedcli26', '1.2.5-bseedr23', '1.2.5-bseedcli27'):
         record = real_gate(profile(tmp_path, build))
         assert record['accepted'] is True and record['build'] == build
     assert calls[0] == ('ha.invalid', 'root', gate.DEFAULT_CONVERTER_PATH)
@@ -100,3 +100,18 @@ def test_postflash_uses_the_gate_copy_unless_profile_pins_one(tmp_path):
     assert gate.converter_copy(base) == str(work / gate.COPY_NAME)
     assert gate.converter_copy(dict(base, deployed_converter='/pinned.js')) == '/pinned.js'
     assert gate.converter_copy(dict(base, require_pm=False)) is None
+
+
+
+@pytest.mark.parametrize('build', ['1.2.5-bseedr25', '1.2.5-bseedcli28',
+                                  '1.1.3-bseedr22', '1.1.3-bseedc20', '1.2.5-bseedcli99'])
+def test_scheduling_build_requires_feature_compatible_converter(tmp_path, monkeypatch, build):
+    pm = build.startswith('1.2.5')
+    p = profile(tmp_path, build, require_pm=pm)
+    assert gate.required(p, 'flash')
+    serve(monkeypatch, FAMILY)
+    with pytest.raises(ValueError, match='lacks required scheduling capability'):
+        real_gate(p)
+    actual = (ROOT / 'zigbee2mqtt/converters/switch_custom.js').read_text(encoding='utf8')
+    serve(monkeypatch, actual)
+    assert real_gate(p)['accepted'] is True

@@ -29,6 +29,22 @@ The six index entries consist of **three accepted custom Router images and their
 
 ## Weekly relay schedule candidates
 
+**2026-12-02 field verification:** the sealed PM Router r25 and mains Client cli28
+both returned the schedule and clock attributes over Zigbee2MQTT after installation
+of the matching CI converter. The Router returned a saved daily ON entry and a
+valid clock holdover; the Client returned an empty list and `waiting_for_sync`.
+Both retained their ON relay state. This is device-level read-back evidence, not
+proof that a scheduled transition executed or full hardware acceptance.
+
+**Converter prerequisite:** use the scheduling-capable CI converter, not merely
+one that recognises the PM build family. Follow [converter deployment](z2m_converter_updates.md)
+before starting these campaigns. In Zigbee2MQTT open the socket's **Exposes**
+tab, find **Relay schedule** (configuration) and **Relay schedule clock**
+(diagnostic), then read back the current values. Home Assistant MQTT discovery
+does not necessarily create entities for a nested list or diagnostic text;
+use Zigbee2MQTT or a validated HA MQTT editor. A clock waiting for sync is
+not ready for timed relay actions. Do not overwrite an existing schedule to test visibility.
+
 Each outlet can store up to eight ON or OFF entries. After a successful clock sync, the outlet can run them locally for up to 18 hours. Times use the Zigbee2MQTT host's timezone. A reset uses the outlet's configured power-on behavior and requires another sync before scheduled actions resume.
 
 After an OTA upgrade, re-interview the socket so Zigbee2MQTT discovers the Time client on endpoint 2. Read the Relay schedule clock diagnostic to see whether it is waiting for sync, how many seconds of holdover remain, or whether the clock has expired. Router and mains Client network recovery checkpoints wait while a valid upcoming schedule would otherwise be lost. Power loss and watchdog resets can still clear the clock. Read the schedule back after any raw Zigbee write to verify that the socket accepted and saved it.

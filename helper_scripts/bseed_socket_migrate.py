@@ -195,6 +195,9 @@ def build_profile(site, live, route, candidate, *, image, sha256, native_image=N
                  pm_expected_idle=False)
     else:
         p.update(require_pm=False, non_pm=True, preflash_relay_physical_mode='follow_state')
+        from bseed_converter_gate import requires_schedule
+        if requires_schedule(candidate['build']):
+            p.update(pm_ssh_host=site.get('pm_ssh_host'), pm_ssh_key=site.get('pm_ssh_key'))
     if route['kind'] == 'stock_pm_to_client':
         p.update(stock_client_conversion=True, pm_preflash_load_proof='meter',
                   relay_get_key='state', postflash_manufacturer=CUSTOM_PM[0],

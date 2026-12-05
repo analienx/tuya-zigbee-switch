@@ -14,6 +14,7 @@ firmware's PM scale contract changes (which must leave that family).
 """
 import hashlib
 import json
+import re
 from pathlib import Path
 
 from bseed_z2m_state_refresh import converter_accepts_build
@@ -44,8 +45,34 @@ def fetch_deployed_converter(host, username, key, path):
         ssh.close()
 
 
+SCHEDULE_MARKERS = (
+    'const bseedRelaySchedule = () =>',
+    'const property = "relay_schedule";',
+    'const clockProperty = "relay_schedule_clock";',
+    'bseedRelaySchedule(),',
+    'supportsOutputCluster?.("genTime")',
+)
+
+
+def requires_schedule(build):
+    # First sealed scheduling builds, including later revisions in those
+    # firmware families. Never infer capability from PM scale recognition.
+    for pattern, first in (
+        (r"1\.2\.5-bseedr(\d+)", 25),
+        (r"1\.2\.5-bseedcli(\d+)", 28),
+        (r"1\.1\.3-bseedr(\d+)", 22),
+        (r"1\.1\.3-bseedc(\d+)", 20),
+    ):
+        match = re.fullmatch(pattern, build or "")
+        if match:
+            return int(match.group(1)) >= first
+    return False
+
+
 def required(profile, mode):
-    return profile.get('require_pm') is True and mode in GATED_MODES
+    return mode in GATED_MODES and (
+        profile.get('require_pm') is True or requires_schedule(profile.get('postflash_build'))
+    )
 
 
 def require_deployed_converter(profile):
@@ -59,13 +86,22 @@ def require_deployed_converter(profile):
                                         profile['pm_ssh_key'], path)
     except Exception as error:  # noqa: BLE001 - any read failure must stop the campaign
         raise ValueError('Cannot read the deployed Zigbee2MQTT converter: %r' % (error,)) from error
-    accepted = converter_accepts_build(text, build)
+    pm_ok = profile.get('require_pm') is not True or converter_accepts_build(text, build)
+    missing = [marker for marker in SCHEDULE_MARKERS if marker not in text] if requires_schedule(build) else []
+    # The generated converter has both PM and non-PM socket definitions.
+    if requires_schedule(build) and text.count('bseedRelaySchedule(),') < 2:
+        missing.append('schedule extension on both TS011F definitions')
+    accepted = pm_ok and not missing
     work = Path(profile['workdir'])
     work.mkdir(parents=True, exist_ok=True)
     (work / COPY_NAME).write_text(text, encoding='utf8')
     record = {'path': path, 'sha256': hashlib.sha256(text.encode('utf8')).hexdigest(),
-              'build': build, 'accepted': accepted}
+              'build': build, 'accepted': accepted, 'pm_scale_accepted': pm_ok,
+              'schedule_required': requires_schedule(build), 'missing_capabilities': missing}
     (work / RECORD_NAME).write_text(json.dumps(record, indent=2) + '\n', encoding='utf8')
+    if missing:
+        raise ValueError('Deployed Zigbee2MQTT converter lacks required scheduling capability for %s: %s. '
+                         'Deploy the CI-built converter with no active OTA leases first.' % (build, missing))
     if not accepted:
         raise ValueError('Deployed Zigbee2MQTT converter does not recognise %s: deploy the CI-built '
                          'converter (z2m-converter-canary artifact) and restart Zigbee2MQTT first' % build)
