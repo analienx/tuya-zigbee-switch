@@ -99,3 +99,36 @@ def test_identity_mismatch_stops_before_next_query():
     with pytest.raises(RuntimeError, match='identity differs'):
         qualify(b, c, [], probe)
     assert len(b.requests) == 1
+
+
+def test_offer_response_can_precede_version_status():
+    c = Clock()
+    b = Bridge(c, [])
+    url = 'http://ha.invalid/exact-attempt/firmware.ota'
+    b.updates = {'PIR': {'state':'available','installed_version':1,
+                         'latest_version':2,'latest_source':'old-url'}}
+    def next_message(_deadline):
+        b.updates['PIR'] = {'state':'available','installed_version':1,
+                            'latest_version':2,'latest_source':url}
+        c.now += 1
+        return ('device/PIR', {'update':b.updates['PIR']}, False)
+    b.next_message = next_message
+    assert retry.await_offer_state(b,'PIR',url,1,2,clock=c)
+    assert c.now == 1
+
+
+def test_wrong_candidate_offer_does_not_authorize_transfer():
+    c = Clock()
+    b = Bridge(c, [])
+    b.updates = {'PIR': {'state':'available','installed_version':1,
+                         'latest_version':2,'latest_source':'old-url'}}
+    assert not retry.await_offer_state(b,'PIR','new-url',1,2,clock=c)
+
+
+def test_contradictory_live_source_is_not_retryable():
+    c = Clock()
+    b = Bridge(c, [])
+    b.updates = {'PIR': {'state':'available','installed_version':3,
+                         'latest_version':2,'latest_source':'exact-url'}}
+    with pytest.raises(ValueError,match='contradicts'):
+        retry.await_offer_state(b,'PIR','exact-url',1,2,clock=c)
