@@ -120,6 +120,8 @@ def _validate_dual_peers(target_ieee, peers):
 
 MULTI_SLOTS = (3, 4, 5)
 MAX_SLOTS = max(MULTI_SLOTS)
+INDEPENDENT_POLICY = 'independent'
+DEFAULT_FLEET_SLOTS = 3
 # Four or five transfers share one coordinator: pace each one more slowly so
 # the total response rate stays at or below three 1800 ms transfers.
 MULTI_SLOT_MIN_DELAY_MS = {3: 1800, 4: 2400, 5: 2400}
@@ -208,6 +210,71 @@ def _validate_three_slot_admission(base, slots, record, *, peers,
     return True
 
 
+# A lease can preserve per-device acceptance evidence without consuming an
+# airtime slot after the transport has conclusively stopped. Unknown/failed
+# phases continue to reserve capacity; never infer idle from stale progress.
+TRANSPORT_STOPPED_PHASES = frozenset((
+    'ota_transfer_ok_postflash_unverified', 'postflash_candidate',
+    ACCEPTED_PHASE, RECONCILED_PHASE, SOFTWARE_VERIFIED_PHASE,
+    SOURCE_UNCHANGED_PHASE, ABANDONED_PHASE, DEFERRED_RECOVERY_PHASE,
+    FAILED_POSTFLASH_PHASE, 'preflight_abort',
+))
+
+
+def independent_policy(profile):
+    policy = profile.get('parallel_ota_policy', 'explicit')
+    if policy not in ('explicit', INDEPENDENT_POLICY):
+        raise ValueError('Unknown parallel_ota_policy')
+    return policy == INDEPENDENT_POLICY
+
+
+def _independent_owners(base, network_id):
+    """Validate authority records, never infer a lease from a device state.
+
+    Old explicit/singleton campaigns may use network-wide recovery. Do not
+    silently change their concurrency contract mid-transfer.
+    """
+    if read_lock(base) is not None:
+        raise RuntimeError('Legacy exclusive OTA owner; reconcile it before fleet admission')
+    owners = _active_slots(base)
+    for owner in owners:
+        if (owner.get('network_id') != network_id or
+                owner.get('parallel_ota_policy') != INDEPENDENT_POLICY or
+                owner.get('parallel_ota_max') not in MULTI_SLOTS or
+                not owner.get('token') or not owner.get('image_sha256') or
+                not owner.get('work_lock_path')):
+            raise RuntimeError('Existing OTA owner uses a different admission policy')
+    return owners
+
+
+def independent_peer_ieees(profile):
+    """Read-only snapshot for the live OTA guard; acquisition rechecks atomically.
+
+    A stalled peer is still owned and still occupies an airtime slot. This
+    deliberately does not require the peer to publish a recent percentage.
+    """
+    if not independent_policy(profile):
+        raise ValueError('Independent OTA policy is required')
+    own = require_profile_authority(profile)
+    base, _ = _lease_group(own)
+    target = profile['ieee'].lower()
+    return {owner['ieee'] for owner in _independent_owners(base, profile['network_id'])
+            if owner['ieee'] != target and owner.get('phase') not in TRANSPORT_STOPPED_PHASES}
+
+
+def _validate_independent_admission(base, record):
+    owners = _independent_owners(base, record['network_id'])
+    if any(owner['ieee'] == record['ieee'] for owner in owners):
+        raise RuntimeError('Target IEEE already owns a fleet OTA lease')
+    active = [owner for owner in owners if owner.get('phase') not in TRANSPORT_STOPPED_PHASES]
+    capacity = min([record['parallel_ota_max']] +
+                   [owner['parallel_ota_max'] for owner in active])
+    if len(active) >= capacity:
+        raise RuntimeError('%d OTA coordinator slots are occupied' % len(active))
+    record.update(admission_peer_tokens={owner['ieee']: owner['token'] for owner in active},
+                  active_slots_at_admission=len(active)+1)
+
+
 def require_profile_authority(profile):
     if profile.get('network_lock_shared') is not True:
         raise ValueError(
@@ -222,7 +289,13 @@ def require_profile_authority(profile):
     if root == work or root.is_relative_to(work):
         raise ValueError('Network lock authority must be independent of workdir')
     base = authority_path(root, network_id)
-    slots = profile.get('parallel_ota_max', 1)
+    independent = independent_policy(profile)
+    slots = profile.get('parallel_ota_max', DEFAULT_FLEET_SLOTS if independent else 1)
+    if independent and (slots not in MULTI_SLOTS or
+                        profile.get('preflash_role') != profile.get('postflash_role') or
+                        profile.get('parallel_role_transition') or
+                        profile.get('stock_router_conversion')):
+        raise ValueError('Independent OTA policy requires a 3..5-slot same-role campaign without shared role recovery')
     if type(slots) is not int or slots not in (1, 2, *MULTI_SLOTS):
         raise ValueError('parallel_ota_max must be an integer from 1 to %d' % MAX_SLOTS)
     mixed = profile.get('parallel_role_transition', False)
@@ -393,7 +466,8 @@ def ownership_diagnosis(record):
 def acquire(path, *, network_id, token, device, ieee, image_sha256,
             parallel_allowed_ieees=None, legacy_peer_work_lock=None,
             active_peer_work_lock=None, completed_peer_work_lock=None,
-            parallel_ota_max=None, peer_work_locks=None, work_lock_path=None):
+            parallel_ota_max=None, peer_work_locks=None, work_lock_path=None,
+            parallel_ota_policy='explicit'):
     """Acquire a single or opt-in two-slot lease atomically per coordinator.
 
     In two-slot mode both participants must explicitly allowlist each other.
@@ -405,6 +479,9 @@ def acquire(path, *, network_id, token, device, ieee, image_sha256,
     base, slot_ieee = _lease_group(path)
     dual = slot_ieee is not None
     triple = dual and parallel_ota_max in MULTI_SLOTS
+    independent = independent_policy({'parallel_ota_policy': parallel_ota_policy})
+    if independent and not triple:
+        raise ValueError('Independent OTA requires a 3..5-slot per-IEEE lease')
     if parallel_ota_max not in (None, 1, 2, *MULTI_SLOTS):
         raise ValueError('Invalid parallel_ota_max at lease acquisition')
     if not dual and parallel_ota_max in MULTI_SLOTS:
@@ -436,11 +513,15 @@ def acquire(path, *, network_id, token, device, ieee, image_sha256,
             if not work_lock_path or Path(work_lock_path).name != 'ACTIVE_LOCK.json':
                 raise ValueError('Three-slot owner must pin its work lock')
             record['work_lock_path'] = str(Path(work_lock_path).resolve())
+    if independent:
+        record['parallel_ota_policy'] = INDEPENDENT_POLICY
     with _coordinator_mutex(base):
         if recovery_path(base).exists():
             raise RuntimeError('Coordinator role recovery is in progress')
         slots = _active_slots(base)
-        if triple:
+        if independent:
+            _validate_independent_admission(base, record)
+        elif triple:
             _validate_three_slot_admission(
                 base, slots, record, peers=peers,
                 legacy_peer_work_lock=legacy_peer_work_lock,
