@@ -537,8 +537,8 @@ def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False, a
                 if not skip_backup or identity_probe is None:
                     raise RuntimeError('Current-image verification requires application-only identity evidence')
                 installed = (folder / 'header-00000.bin').read_bytes()
-                if installed == image[:32]:
-                    report('Target header already installed; verifying existing application without writing.')
+                if (installed[2:6], installed[18:22]) == (image[2:6], image[18:22]):
+                    report('Target version and board already installed; verifying existing application without writing.')
                     readback(port, folder / 'after.bin', reader, receipt, report, size=ERASE_END)
                     after = (folder / 'after.bin').read_bytes()
                     verify_application(after, image)
