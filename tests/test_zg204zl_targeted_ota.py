@@ -69,3 +69,52 @@ def test_prior_lock_search_includes_hidden_and_ignored_campaigns(tmp_path):
     with pytest.raises(RuntimeError, match='previous campaign still holds'):
         ensure_no_prior_target_lock(site, profile)
 
+
+
+def test_independent_pir_workers_start_without_peer_success(tmp_path):
+    import threading
+    from zg204zl_targeted_ota import run_many
+    site = tmp_path / 'site.json'
+    site.write_text(json.dumps({'parallel_ota_policy': 'independent', 'parallel_ota_max': 3}))
+    profiles = [tmp_path / f'profile-{i}.json' for i in range(3)]
+    ieees = [f'0x000000000000000{i+1}' for i in range(3)]
+    barrier = threading.Barrier(3)
+    def runner(_site, path, ieee):
+        barrier.wait(timeout=10)
+        if path == profiles[0]:
+            raise RuntimeError('sensor asleep')
+    result = run_many(site, profiles, ieees, runner=runner)
+    assert {r['ieee']: r['status'] for r in result} == {
+        ieees[0]: 'failed', ieees[1]: 'verified', ieees[2]: 'verified'}
+    with pytest.raises(ValueError, match='distinct profiles'):
+        run_many(site, profiles, [ieees[0]] * 3, runner=runner)
+
+
+def test_pir_network_observation_allows_owned_other_family_transfer(tmp_path):
+    import bseed_network_campaign_lock as locks
+    from zg204zl_targeted_ota import OtaBridge
+    profile = dict(device='Motion', ieee='0x0000000000000001',
+                   workdir=str(tmp_path / 'motion'), network_id='pan',
+                   network_lock_dir=str(tmp_path / 'locks'), network_lock_shared=True,
+                   preflash_role='EndDevice', postflash_role='EndDevice',
+                   block_bytes=48, response_delay_ms=1800)
+    locks.configure_independent_profile(profile, {'parallel_ota_policy': 'independent'})
+    peer = dict(profile, device='Socket', ieee='0x0000000000000002',
+                workdir=str(tmp_path / 'socket'), preflash_role='Router', postflash_role='Router')
+    path = locks.require_profile_authority(peer)
+    locks.acquire(path, network_id='pan', token='socket-tx', device='Socket',
+                  ieee=peer['ieee'], image_sha256='a'*64, parallel_ota_max=3,
+                  parallel_ota_policy='independent',
+                  work_lock_path=Path(peer['workdir'])/'ACTIVE_LOCK.json')
+    locks.update(path, 'socket-tx', 'ota_running')
+    bridge = OtaBridge.__new__(OtaBridge)
+    bridge.info = {'coordinator': {'ieee_address':'pan'}, 'permit_join':False}
+    bridge.inventory = [{'friendly_name':'Socket','ieee_address':peer['ieee']}]
+    bridge.updates = {'Socket': {'state':'updating'}}
+    def quiet(_deadline):
+        raise TimeoutError()
+    bridge.next_message = quiet
+    bridge.observe_network('pan', profile)
+    bridge.updates['Unknown'] = {'state':'updating'}
+    with pytest.raises(RuntimeError, match='unowned'):
+        bridge.observe_network('pan', profile)
