@@ -31,6 +31,7 @@ const configProperties = ['native_lighting', 'native_lighting_schedule', 'native
     'brightness_mode', 'responsiveness_mode'];
 const modes = ['fixed', 'previous_target_owned'];
 const profiles = ['legacy', 'battery_saver', 'balanced', 'responsive'];
+const pirOnly = (device) => device?.modelID === 'ZG-204Z-z';
 const adaptive = (device) => ['3001-0157', '3001-0158', '3001-0159'].includes(device?.softwareBuildID);
 const hasParentLink = (device) => device?.softwareBuildID === '3001-0159';
 const candidateOptions = {...options, timeout: 8000};
@@ -214,6 +215,8 @@ function writeConfig(entity, device, patch) {
         };
         const old = verified(await readWithRetry());
         const current = {...decode(old.configuration), ...(isCandidate ? candidateFields(old.configuration) : {})};
+        if (pirOnly(device) && (patch.lux_enabled === true || (current.lux_enabled && patch.lux_enabled !== false)))
+            throw new Error('ZG-204Z has no illuminance sensor; disable lux filtering');
         const candidate = encode({...current, ...patch}, current, isCandidate);
         const wanted = wire(candidate);
         if (isCandidate && bytes(old.configuration).equals(wanted))
@@ -263,6 +266,8 @@ const native = {
     convertSet: async (entity, key, value, meta) => {
         if (!configProperties.includes(key)) throw new Error('Native diagnostics are read-only');
         const patch = configPatch(key, value, meta.message);
+        if (pirOnly(meta.device) && patch.lux_enabled === true)
+            throw new Error('ZG-204Z has no illuminance sensor');
         if (!adaptive(meta.device) && ('brightness_mode' in patch || 'responsiveness_mode' in patch))
             throw new Error('This firmware does not support candidate settings');
         setup(meta, entity);
@@ -310,36 +315,39 @@ const remote = {
     },
 };
 
-export default {
+function makeDefinition(pir = false) {
+return {
     // These exact builds share the native-control wire format. Other builds
     // continue to use the built-in device definition.
-    fingerprint: [
+    fingerprint: pir ? [{modelID: 'ZG-204Z-z', manufacturerName: 'HOBEIAN', softwareBuildID: '3001-0159'}] : [
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0149'},
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0156'},
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0157'},
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0158'},
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0159'},
     ],
-    model: 'ZG-204ZL-z', vendor: 'Custom devices (DiY)',
-    description: 'Luminance motion sensor with native conditional binding and fades',
+    model: pir ? 'ZG-204Z-z' : 'ZG-204ZL-z', vendor: 'Custom devices (DiY)',
+    description: pir ? 'PIR-only motion sensor with native time rules and fades' : 'Luminance motion sensor with native conditional binding and fades',
     ota: true,
     extend: [
-        m.deviceAddCustomCluster('nativeControl', cluster), m.battery(), m.occupancy(), m.illuminance(),
+        m.deviceAddCustomCluster('nativeControl', cluster), m.battery(), m.occupancy(), ...(pir ? [] : [m.illuminance()]),
         m.enumLookup({name: 'power_on_behavior', cluster: 'genOnOff', attribute: 'startUpOnOff',
             lookup: {off: 0, on: 1, toggle: 2, previous: 255}, description: 'Power-on behavior'}),
         m.numeric({name: 'pir_timeout', cluster: 'msOccupancySensing', attribute: 'pirOToUDelay',
             unit: 's', valueMin: 0, valueMax: 65535, access: 'ALL', description: 'PIR timeout in seconds'}),
-        m.numeric({name: 'illuminance_threshold', cluster: 0x0401, attribute: {ID: 0x5003, type: Zcl.DataType.UINT24},
+        ...(pir ? [] : [m.numeric({name: 'illuminance_threshold', cluster: 0x0401, attribute: {ID: 0x5003, type: Zcl.DataType.UINT24},
             unit: 'lx', valueMin: 0, valueMax: 1000000, access: 'ALL',
-            description: 'Native illuminance threshold; lux condition can be disabled independently'}),
+            description: 'Native illuminance threshold; lux condition can be disabled independently'})]),
     ],
     exposes: (device) => [
         e.binary('remote_on_off', ea.ALL, 'ON', 'OFF').withDescription('Enable the sensor\'s bound light control'),
         e.numeric('native_brightness_percent', ea.ALL).withUnit('%').withValueMin(0.4).withValueMax(100).withValueStep(0.1)
             .withDescription('Target brightness for native motion lighting. Changes are sent separately from Apply.'),
-        e.composite('native_lighting_schedule', 'native_lighting_schedule', ea.ALL)
+        (pir ? e.composite('native_lighting_schedule', 'native_lighting_schedule', ea.ALL)
+            .withFeature(e.binary('time_enabled', ea.SET, true, false)) :
+            e.composite('native_lighting_schedule', 'native_lighting_schedule', ea.ALL)
             .withFeature(e.binary('time_enabled', ea.SET, true, false))
-            .withFeature(e.binary('lux_enabled', ea.SET, true, false))
+            .withFeature(e.binary('lux_enabled', ea.SET, true, false)))
             .withFeature(e.text('start', ea.SET).withDescription('Inclusive local start, HH:MM'))
             .withFeature(e.text('end', ea.SET).withDescription('Exclusive local end, HH:MM; may cross midnight'))
             .withFeature(e.numeric('fade_in', ea.SET).withUnit('s').withValueMin(0).withValueMax(maxFadeSeconds).withValueStep(0.1))
@@ -373,3 +381,9 @@ export default {
     ],
     toZigbee: [native, remote],
 };
+}
+
+// Export the original named definition as default for existing host consumers;
+// the dedicated PIR-only converter can use the same protocol factory.
+export const pirOnlyDefinition = makeDefinition(true);
+export default makeDefinition();
