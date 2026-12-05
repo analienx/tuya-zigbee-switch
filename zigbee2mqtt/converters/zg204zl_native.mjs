@@ -153,6 +153,15 @@ function luxDiagnostics(raw) {
     return {version: b[0], status: statuses[b[1]], supply_adc: b.readUInt16LE(2), light_adc: b.readUInt16LE(4),
         sample_age_seconds: age === 0xffff ? null : age};
 }
+function illuminanceExtend() {
+    const extend = m.illuminance();
+    const [measurement] = extend.fromZigbee;
+    const convert = measurement.convert;
+    measurement.convert = (model, msg, ...args) =>
+        hasLuxRules(msg.device) && msg.data.measuredValue === 0xffff ?
+            {illuminance: null} : convert(model, msg, ...args);
+    return extend;
+}
 function diagnostics(raw) {
     const b = bytes(raw);
     if (b[0] !== 1) throw new Error('Unsupported lighting diagnostics record');
@@ -359,7 +368,7 @@ return {
     description: pir ? 'PIR-only motion sensor with native time rules and fades' : 'Luminance motion sensor with native conditional binding and fades',
     ota: true,
     extend: [
-        m.deviceAddCustomCluster('nativeControl', cluster), m.battery(), m.occupancy(), ...(pir ? [] : [m.illuminance()]),
+        m.deviceAddCustomCluster('nativeControl', cluster), m.battery(), m.occupancy(), ...(pir ? [] : [illuminanceExtend()]),
         m.enumLookup({name: 'power_on_behavior', cluster: 'genOnOff', attribute: 'startUpOnOff',
             lookup: {off: 0, on: 1, toggle: 2, previous: 255}, description: 'Power-on behavior'}),
         m.numeric({name: 'pir_timeout', cluster: 'msOccupancySensing', attribute: 'pirOToUDelay',

@@ -10,6 +10,7 @@ from next_group_overlay import group_onoff_source
 
 
 ADMISSION = """    int m;
+    if (nc.cfg_uncertain && !nc.cfg_present) return NC_CONFIG_UNCERTAIN;
     if (!nc_port_master()) return NC_MASTER_OFF;
     if (nc.cfg.flags & NC_TIME) {
         m = nc_local_minute();
@@ -26,6 +27,7 @@ ADMISSION = """    int m;
 NEXT_ADMISSION = """    int m;
     uint8_t reason = NC_ADMIT;
     uint8_t flags = nc.cfg.flags;
+    if (nc.cfg_uncertain && !nc.cfg_present) return NC_CONFIG_UNCERTAIN;
     if (!nc_port_master()) return NC_MASTER_OFF;
     if (flags & NC_TIME) {
         m = nc_local_minute();

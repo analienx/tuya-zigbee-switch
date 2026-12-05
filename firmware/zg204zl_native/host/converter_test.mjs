@@ -170,6 +170,9 @@ assert.throws(() => configReport.convert(null, {device: parentDevice, data: {con
 const invalidRule = Buffer.from(current);
 invalidRule[1] |= 32;
 assert.throws(() => configReport.convert(null, {device: luxRulesDevice, data: {configuration: invalidRule}}), /Unsupported/);
+const luxMeasurement = definition.extend.flatMap((extension) => extension.fromZigbee ?? [])
+    .find((converter) => converter.cluster === 'msIlluminanceMeasurement');
+assert.deepEqual(luxMeasurement.convert(null, {device: luxRulesDevice, data: {measuredValue: 0xffff}}), {illuminance: null});
 const remote = definition.toZigbee.find(c => c.key.includes('remote_on_off'));
 const remoteCalls = [];
 let onOff = 1;
