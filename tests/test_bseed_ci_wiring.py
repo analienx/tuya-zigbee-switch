@@ -76,7 +76,7 @@ def test_candidate_checkouts_pin_exact_head_not_merge_commit():
                 uses = step.get("uses", "")
                 if "actions/checkout@" in uses:
                     if step.get("with", {}).get("repository"):
-                        assert name == "zg204zl-native.yml", (name, step)
+                        assert name in ("zg204zl-native.yml", "zg204z-native.yml"), (name, step)
                         assert step["with"]["repository"] == "pvvx/ZigbeeTLc", (name, step)
                         assert step["with"]["ref"] == "c249d8a7caddb5012d06aba580d4a53d1957f9c1", (name, step)
                         assert step["with"]["persist-credentials"] is False, (name, step)
@@ -121,7 +121,7 @@ def test_native_evidence_artifacts_carry_candidate_head():
             for step in job.get("steps", []):
                 if "actions/upload-artifact@" in step.get("uses", ""):
                     if step.get("with", {}).get("repository"):
-                        assert name == "zg204zl-native.yml", (name, step)
+                        assert name in ("zg204zl-native.yml", "zg204z-native.yml"), (name, step)
                         assert step["with"]["repository"] == "pvvx/ZigbeeTLc", (name, step)
                         assert step["with"]["ref"] == "c249d8a7caddb5012d06aba580d4a53d1957f9c1", (name, step)
                         assert step["with"]["persist-credentials"] is False, (name, step)
