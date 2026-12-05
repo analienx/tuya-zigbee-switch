@@ -725,7 +725,7 @@ def main():
         coordinator = (state['info'].get('coordinator') or {}).get('ieee_address')
         if not coordinator or source_profile['network_id'] != coordinator:
             raise ValueError('Network lock identity must match the live coordinator IEEE')
-        acquire_network_lock(
+        admission = acquire_network_lock(
             network_lock_path,
             network_id=source_profile['network_id'],
             token=token,
@@ -744,6 +744,9 @@ def main():
             completed_peer_work_lock=source_profile.get('completed_peer_work_lock'),
         )
         network_lock_owned = True
+        if independent_policy(source_profile):
+            from bseed_network_campaign_lock import fleet_response_delay_ms
+            response_delay_ms = fleet_response_delay_ms(response_delay_ms or 0, admission["active_slots_at_admission"])
 
         if source_profile.get('require_pm') is True:
             from bseed_pm_telemetry_guard import begin

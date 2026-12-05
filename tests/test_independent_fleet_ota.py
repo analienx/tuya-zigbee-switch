@@ -75,7 +75,7 @@ def test_independent_site_policy_preserves_role_and_recovery_boundaries(tmp_path
     p.pop('parallel_ota_max')
     p['response_delay_ms'] = 1200
     assert locks.configure_independent_profile(p, {'parallel_ota_policy':'independent'})
-    assert p['parallel_ota_max'] == 3 and p['response_delay_ms'] == 1800
+    assert p['parallel_ota_max'] == 0 and p['response_delay_ms'] == 1800
     assert p['concurrent_ota_ieees'] == []
     p['postflash_role'] = 'Router'
     with pytest.raises(ValueError, match='same-role'):
