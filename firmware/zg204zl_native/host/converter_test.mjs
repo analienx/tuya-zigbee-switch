@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {Zcl} from 'zigbee-herdsman';
 import {addExternalDefinition, findByDevice, removeExternalDefinitions} from 'zigbee-herdsman-converters';
-import definition from '../../../zigbee2mqtt/converters/zg204zl_native.mjs';
+import definitions, {zg204zlDefinition as definition, pirOnlyDefinition} from '../../../zigbee2mqtt/converters/zg204zl_native.mjs';
 
 const vectors = JSON.parse(fs.readFileSync(new URL('../vectors.json', import.meta.url)));
 const setter = definition.toZigbee.find(c => c.key.includes('native_lighting'));
@@ -179,7 +179,7 @@ const converterName = 'zg204zl_native.mjs';
 const sensor = {type: 'EndDevice', modelID: 'ZG-204ZL-z'};
 const properties = (definition, dev = {isDummyDevice: true}) => Array.isArray(definition.exposes)
     ? definition.exposes : definition.exposes(dev, {});
-addExternalDefinition({...definition, externalConverterName: converterName});
+for (const item of definitions) addExternalDefinition({...item, externalConverterName: converterName});
 try {
     for (const softwareBuildID of ['3001-0149', '3001-0156']) {
         const selected = await findByDevice({...sensor, softwareBuildID});
@@ -214,6 +214,19 @@ try {
         diagnostics[7] = 0;
         assert.equal(decode().binding_capacity_exceeded, false);
     }
+    const noLux = {type:'EndDevice', modelID:'ZG-204Z-z', manufacturerName:'HOBEIAN', softwareBuildID:'3001-0159'};
+    const selectedPIR = await findByDevice(noLux);
+    assert.equal(selectedPIR?.externalConverterName, converterName);
+    const pirExposes = properties(selectedPIR, noLux);
+    assert.ok(!pirExposes.some(x => ['illuminance','illuminance_threshold'].includes(x.property)));
+    const schedule = pirExposes.find(x => x.property === 'native_lighting_schedule');
+    assert.deepEqual(schedule.features.map(x => x.property), ['time_enabled','start','end','fade_in','fade_out']);
+    for (const property of ['occupancy','remote_on_off','pir_timeout','parent_link','native_config_status'])
+        assert.ok(pirExposes.some(x => x.property === property), property);
+    const pirSetter = pirOnlyDefinition.toZigbee.find(c => c.key.includes('native_lighting'));
+    await assert.rejects(() => pirSetter.convertSet({},'native_lighting_schedule',{lux_enabled:true},{device:noLux}), /no illuminance sensor/);
+    const stockPIR = await findByDevice({...noLux, modelID:'ZG-204Z', softwareBuildID:'0102012026'});
+    assert.notEqual(stockPIR?.externalConverterName,converterName);
     for (const softwareBuildID of ['3001-0148', '3001-0160', undefined]) {
         const fallback = await findByDevice({...sensor, softwareBuildID});
         assert.ok(fallback);
