@@ -32,7 +32,7 @@ def basic_request(ieee, network_address, timeout_ms=18000):
     }}
 
 
-def verify_live_identity(response, network_address):
+def verify_live_identity(response, network_address, *, expected_build=BUILD):
     body = response.get('data')
     if response.get('status') != 'ok' or not isinstance(body, dict):
         raise RuntimeError('Basic read failed. Briefly tap the sensor button, then retry the refresh.')
@@ -62,8 +62,8 @@ def verify_live_identity(response, network_address):
             offset = end
     except (TypeError, ValueError) as error:
         raise RuntimeError('Malformed or incomplete Basic reply.') from error
-    if attrs != BASIC_IDENTITY:
-        raise RuntimeError(f'Live Basic identity differs from {MODEL} {BUILD}.')
+    if attrs != {**BASIC_IDENTITY, 0x4000: expected_build}:
+        raise RuntimeError(f'Live Basic identity differs from {MODEL} {expected_build}.')
 
 
 def select_target(inventory, ieee):
