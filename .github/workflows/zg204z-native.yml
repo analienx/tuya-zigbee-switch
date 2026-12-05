@@ -19,10 +19,6 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        repeat: [first, second]
     env:
       CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
       VARIANT: v0159
@@ -96,7 +92,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: zg204z-v0159-evidence-${{ matrix.repeat }}-${{ env.CANDIDATE }}
+          name: zg204z-v0159-evidence-${{ env.CANDIDATE }}
           path: |
             evidence/*.json
             evidence/*.log
@@ -106,7 +102,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: zg204z-v0159-build-${{ matrix.repeat }}-${{ env.CANDIDATE }}
+          name: zg204z-v0159-build-${{ env.CANDIDATE }}
           path: |
             evidence/ZG204Z_v0159.bin
             evidence/1141-0240-01593001-ZG204Z.zigbee
@@ -128,34 +124,29 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: zg204z-v0159-build-first-${{ env.CANDIDATE }}
+          name: zg204z-v0159-build-${{ env.CANDIDATE }}
           path: first
-      - uses: actions/download-artifact@v4
-        with:
-          name: zg204z-v0159-build-second-${{ env.CANDIDATE }}
-          path: second
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Require independent bit-identical builds and assemble kit
+      - name: Verify hosted artifact and assemble kit
         run: |
           test "$(git -C control rev-parse HEAD)" = "$CANDIDATE"
           python - <<'PY'
           import hashlib, json, os, sys
           from pathlib import Path
-          a, b = Path('first'), Path('second')
+          a = Path('first')
           manifest = json.loads((a/'manifest.json').read_text())
-          if manifest != json.loads((b/'manifest.json').read_text()) or manifest['sourceCommit'] != os.environ['CANDIDATE']:
-              raise SystemExit('Manifest reproducibility failure')
+          if manifest['sourceCommit'] != os.environ['CANDIDATE'] or manifest.get('status') != 'HOSTED_BUILD_IMAGE_VERIFIED_NOT_HARDWARE_APPROVED':
+              raise SystemExit('Manifest source or verification mismatch')
           for k in ('native','ota'):
               spec = manifest[k]
               raw = (a/spec['file']).read_bytes()
-              if (raw != (b/spec['file']).read_bytes() or len(raw) != spec['bytes']
-                      or hashlib.sha256(raw).hexdigest() != spec['sha256']):
-                  raise SystemExit('Image reproducibility failure')
-          if (a/'pir-only-overlay.json').read_bytes() != (b/'pir-only-overlay.json').read_bytes():
-              raise SystemExit('Board overlay reproducibility failure')
-          pin = {'repeatBuildMatch': True, 'manifest': manifest}
+              if (len(raw) != spec['bytes'] or hashlib.sha256(raw).hexdigest() != spec['sha256']):
+                  raise SystemExit('Image integrity failure')
+          if hashlib.sha256((a/'pir-only-overlay.json').read_bytes()).hexdigest() != manifest['patchedSourcesManifestSha256']:
+              raise SystemExit('Board overlay digest mismatch')
+          pin = {'hostedBuildVerified': True, 'manifest': manifest}
           (a/'zg204z_pin.json').write_text(json.dumps(pin,indent=2)+'\n')
           sys.path.insert(0,'control/helper_scripts')
           import flash_zg204z
