@@ -20,7 +20,7 @@ from bseed_network_campaign_lock import (
 )
 from bseed_ota_campaign import network_lock_path
 from bseed_targeted_z2m_ota import update_payload, verify_image, unexpected_active_updates, write_live_status
-from zg204zl_ota_retry import qualify
+from zg204zl_ota_retry import qualify, await_offer_state
 from zg204zl_z2m_refresh import (
     Bridge, MODEL, basic_request, select_target, verify_live_identity,
 )
@@ -273,8 +273,8 @@ def run(site_path, profile_path, confirm_ieee):
                         token=token, probe=probe, save=save_attempt,
                         attempts=profile.get('check_attempts', 12),
                         budget_seconds=profile.get('check_budget_seconds', 1800))
-        installed = bridge.updates.get(device, {}).get('installed_version')
-        if not matching_offer(check, ieee, url, installed, source):
+        if (not matching_offer(check, ieee, url, source, source) or
+                not await_offer_state(bridge, device, url, source, destination)):
             raise RuntimeError('The device did not confirm the expected source version and OTA offer')
         write_once(work / 'LAST_CHECK.json', (json.dumps(check, indent=2) + '\n').encode())
         bridge.observe_network(site['network_id'], profile)
