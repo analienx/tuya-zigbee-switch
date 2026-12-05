@@ -1,4 +1,4 @@
-"""Run one same-image-type ZG-204ZL OTA using a private site and target profile."""
+"""Run independent same-image-type ZG-204ZL OTAs using private profiles."""
 
 import argparse
 import hashlib
@@ -14,9 +14,14 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from bseed_canary import HaPublisher, outside_repo, write_once
-from bseed_network_campaign_lock import acquire, now_iso, release_accepted, update
+from bseed_network_campaign_lock import (
+    acquire, now_iso, release_accepted, update, read_lock,
+    configure_independent_profile, independent_policy, independent_peer_ieees,
+)
 from bseed_ota_campaign import network_lock_path
-from bseed_targeted_z2m_ota import update_payload, verify_image
+from bseed_targeted_z2m_ota import update_payload, verify_image, unexpected_active_updates, write_live_status
+from zg204zl_ota_retry import qualify, discover_offer_source, source_build, transient_nonresponse
+from zg204zl_ota_recovery import reconcile, atomic
 from zg204zl_z2m_refresh import (
     Bridge, MODEL, basic_request, select_target, verify_live_identity,
 )
@@ -35,6 +40,8 @@ class OtaBridge(Bridge):
         self.updates = {}
         self.sensor_state = {}
         self.progress = -1
+        self.receipt = None
+        self.work = None
 
     def _connect(self, client, user_data, flags, reason, properties):
         if reason.is_failure:
@@ -66,13 +73,17 @@ class OtaBridge(Bridge):
                 self.updates[name] = ota
             if name == self.target:
                 self.sensor_state.update(body)
+                if (not retained and self.receipt and self.receipt.get('phase') == 'ota_running'
+                        and isinstance(ota, dict) and ota.get('state') == 'updating'):
+                    write_live_status(self.work, device=self.target, ieee=self.receipt['ieee'],
+                                      token=self.receipt['token'], phase='ota_running', update=ota)
                 progress = None if retained or not isinstance(ota, dict) else ota.get('progress')
                 if isinstance(progress, (int, float)) and int(progress) // 10 > self.progress:
                     self.progress = int(progress) // 10
                     print(f'OTA progress {progress:.1f}%', flush=True)
         return topic, body, retained
 
-    def observe_network(self, network_id):
+    def observe_network(self, network_id, profile):
         deadline = time.monotonic() + 8
         while self.info is None:
             self.next_message(deadline)
@@ -85,10 +96,15 @@ class OtaBridge(Bridge):
         if ((self.info.get('coordinator') or {}).get('ieee_address') != network_id
                 or self.info.get('permit_join') is not False):
             raise RuntimeError('Coordinator identity or closed joining could not be verified')
-        states = list(self.updates.values())
-        states += [d.get('update') or {} for d in self.inventory]
-        if any(state.get('state') in ACTIVE for state in states):
-            raise RuntimeError('An OTA is active or scheduled on this coordinator')
+        active = {name for name, state in self.updates.items() if state.get('state') in ACTIVE}
+        active |= {d.get('friendly_name') or d.get('ieee_address') for d in self.inventory
+                   if (d.get('update') or {}).get('state') in ACTIVE}
+        allowed = independent_peer_ieees(profile) if independent_policy(profile) else []
+        if unexpected_active_updates(active, self.inventory, allowed, profile['ieee']):
+            raise RuntimeError('An unowned, duplicate or scheduled OTA conflicts with this campaign')
+        if any(state.get('state') in ('scheduled', 'scheduled_downgrade')
+               for state in [*self.updates.values(), *(d.get('update') or {} for d in self.inventory)]):
+            raise RuntimeError('Unmanaged scheduled OTA conflicts with this campaign')
 
     def request_ota(self, path, payload, token, timeout):
         sent = self.client.publish(f'{self.base}/bridge/request/{path}',
@@ -117,11 +133,15 @@ def ota_result(reply, ieee, source, destination):
             and (data.get('to') or {}).get('file_version') == destination)
 
 
-def matching_offer(reply, ieee, url, installed, source):
+def matching_candidate_offer(reply, ieee, url):
     offer = reply.get('data') or {}
     return (reply.get('status') == 'ok' and offer.get('id') == ieee
             and offer.get('update_available') is True and offer.get('source') == url
-            and installed == source)
+            and offer.get('downgrade') is not True)
+
+
+def matching_offer(reply, ieee, url, installed, source):
+    return matching_candidate_offer(reply, ieee, url) and installed == source
 
 
 def read_profile(site_path, profile_path):
@@ -130,9 +150,10 @@ def read_profile(site_path, profile_path):
     manifest = json.loads(outside_repo(profile['manifest'], 'manifest').read_text(encoding='utf8'))
     if (manifest.get('board'), manifest.get('chip')) != ('ZG-204ZL-3.0', 'TLSR8258F512ET32'):
         raise ValueError('Expected the hosted manifest for the ZG-204ZL-3.0 target board')
-    source, destination = map(build_version, (profile['preflash_build'], profile['postflash_build']))
+    destination = build_version(profile['postflash_build'])
+    source = None  # resolved from the target-specific live offer, not historical metadata
     ota_type = int(manifest['manufacturer_code'], 0), int(manifest['image_type'], 0)
-    if (source >= destination or ota_type != SUPPORTED_OTA
+    if (ota_type != SUPPORTED_OTA
             or int(manifest['file_version'], 0) != destination or
             manifest['ota']['sha256'] != profile['sha256']):
         raise ValueError('Expected a sealed forward OTA of the same sensor image type')
@@ -147,6 +168,9 @@ def read_profile(site_path, profile_path):
         raise ValueError('Local image does not match the hosted OTA and native digests')
     profile.update(network_id=site['network_id'], network_lock_dir=site['network_lock_dir'],
                    network_lock_shared=True, image=str(image), index_output=str(work / 'index.json'))
+    profile.update(preflash_role='EndDevice', postflash_role='EndDevice',
+                   block_bytes=48, response_delay_ms=1800)
+    configure_independent_profile(profile, site)
     return site, profile, data, source, destination
 
 
@@ -168,19 +192,28 @@ def campaign_locks(roots):
         raise error
 
     for path in paths:
-        for directory, _, filenames in os.walk(path, onerror=failed):
+        for directory, dirs, filenames in os.walk(path, onerror=failed, followlinks=False):
+            isjunction = getattr(os.path, 'isjunction', lambda _p: False)
+            dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(directory, d))
+                       and not isjunction(os.path.join(directory, d))]
             if 'ACTIVE_LOCK.json' in filenames:
                 yield Path(directory) / 'ACTIVE_LOCK.json'
 
 
 def ensure_no_prior_target_lock(site, profile):
     roots = [site['campaign_root'], *site.get('lock_search_roots', []), profile['workdir']]
+    if profile.get('supervisor_root'):
+        roots.append(profile['supervisor_root'])
     for lock in campaign_locks(roots):
         record = json.loads(lock.read_text(encoding='utf8'))
         if record.get('ieee') == profile['ieee'] or record.get('device') == profile['device']:
             if record.get('phase') not in ('postflash_accepted', 'preflight_abort',
                                             'source_unchanged_reconciled'):
                 raise RuntimeError('A previous campaign still holds this target')
+
+
+class RetryableQualification(RuntimeError):
+    """The read-only query ended without a usable result; no transfer was sent."""
 
 
 def run(site_path, profile_path, confirm_ieee):
@@ -214,11 +247,11 @@ def run(site_path, profile_path, confirm_ieee):
 
     with OtaBridge(site_path, device) as bridge, HaPublisher(site, publish) as publisher:
         bridge.start()
-        bridge.observe_network(site['network_id'])
+        bridge.work, bridge.receipt = work, receipt
+        bridge.observe_network(site['network_id'], profile)
         target = select_target(bridge.inventory, ieee)
-        if ((target.get('friendly_name'), target.get('model_id'), target.get('software_build_id'),
-             target.get('interview_state')) !=
-                (device, MODEL, profile['preflash_build'], 'SUCCESSFUL') or
+        if ((target.get('friendly_name'), target.get('model_id'),
+             target.get('interview_state')) != (device, MODEL, 'SUCCESSFUL') or
                 'genOta' not in target.get('endpoints', {}).get('1', {}).get('clusters', {}).get('output', [])):
             raise ValueError('Live source device identity or OTA endpoint differs from the profile')
 
@@ -232,19 +265,54 @@ def run(site_path, profile_path, confirm_ieee):
         work.mkdir(parents=True, exist_ok=True)
         write_once(Path(profile['index_output']), (json.dumps([entry], indent=2) + '\n').encode())
         publisher.upload_index()
-        check = bridge.request_ota(CHECK, {'id': ieee, 'url': root + '/index.json'}, token + '-check', 95)
-        installed = bridge.updates.get(device, {}).get('installed_version')
-        if not matching_offer(check, ieee, url, installed, source):
-            raise RuntimeError('The device did not confirm the expected source version and OTA offer')
+        def probe():
+            address = select_target(bridge.inventory, ieee)['network_address']
+            try:
+                reply = bridge.request('action', basic_request(ieee, address, 6000), 9)
+            except TimeoutError:
+                return False
+            if reply.get('status') != 'ok':
+                return False
+            # This optional probe is only a wake hint, not source identity evidence.
+            return True
+
+        def save_attempt(attempt, reply):
+            write_once(work / ('CHECK_ATTEMPT_' + str(attempt) + '.json'),
+                       (json.dumps(reply, indent=2) + '\n').encode())
+
+        check = qualify(bridge, target=device, ieee=ieee, index_url=root + '/index.json',
+                        token=token, probe=probe, save=save_attempt,
+                        attempts=profile.get('check_attempts', 12),
+                        budget_seconds=profile.get('check_budget_seconds', 1800))
+        if transient_nonresponse(check):
+            raise RetryableQualification('Device did not respond within the qualification budget')
+        if not matching_candidate_offer(check, ieee, url):
+            raise RuntimeError('The device did not confirm the exact expected OTA offer')
+        source = discover_offer_source(bridge, device, url, destination)
+        if source is None:
+            raise RetryableQualification('Exact offer arrived but matching OTA state was not published')
+        profile['preflash_build'] = source_build(source, destination)
+        original = json.loads(Path(profile_path).read_text(encoding='utf8'))
+        original['preflash_build'] = profile['preflash_build']
+        atomic(Path(profile_path), original)
+        atomic(work / 'SOURCE_EVIDENCE.json', {'build':profile['preflash_build'],
+               'file_version':source,'offer':check,'update':bridge.updates[device]})
+        print('Live source selected '+profile['preflash_build'], flush=True)
         write_once(work / 'LAST_CHECK.json', (json.dumps(check, indent=2) + '\n').encode())
-        bridge.observe_network(site['network_id'])
+        bridge.observe_network(site['network_id'], profile)
         acquire(authority, network_id=site['network_id'], token=token, device=device,
-                ieee=ieee, image_sha256=profile['sha256'])
+                ieee=ieee, image_sha256=profile['sha256'],
+                parallel_ota_max=profile.get('parallel_ota_max', 1),
+                parallel_ota_policy=profile.get('parallel_ota_policy', 'explicit'),
+                work_lock_path=lock)
         record('ota_running')
         print(f'Started one OTA for {device}', flush=True)
         try:
-            reply = bridge.request_ota(FLASH, update_payload(ieee, root + '/index.json', token, 48),
-                                       token, 1800)
+            parallel = independent_policy(profile)
+            payload = update_payload(ieee, root + '/index.json', token, profile['block_bytes'],
+                                     response_delay_ms=profile['response_delay_ms'] if parallel else None,
+                                     request_timeout_ms=1800000 if parallel else 600000)
+            reply = bridge.request_ota(FLASH, payload, token, 14400 if parallel else 1800)
         except (TimeoutError, RuntimeError) as error:
             record('update_timeout_or_unconfirmed', error=str(error))
             # Zigbee2MQTT may still own the transfer after the observer times out.
@@ -252,6 +320,7 @@ def run(site_path, profile_path, confirm_ieee):
             raise
         if not ota_result(reply, ieee, source, destination):
             record('update_error', response=reply)
+            publisher.created = False  # keep exact candidate available until reconciliation
             raise RuntimeError('OTA did not return the exact expected completed transfer')
         record('ota_transfer_ok_postflash_unverified', response=reply)
         print('Transfer complete. Checking the running firmware.', flush=True)
@@ -271,15 +340,145 @@ def run(site_path, profile_path, confirm_ieee):
         raise TimeoutError('Transfer completed but live firmware verification is still pending')
 
 
+def supervise(site_path, profile_path, confirm_ieee, *, max_attempts=8,
+              recovery_seconds=3600, sleep=time.sleep, clock=time.monotonic):
+    """Retry independently after a stopped attempt, never replay a live OTA.
+
+    A campaign owner protects this supervisor's durable attempt journal.
+    Per-attempt leases remain authoritative across all devices and hosts.
+    """
+    if type(max_attempts) is not int or not 1 <= max_attempts <= 20:
+        raise ValueError('Transfer attempt budget must be 1..20')
+    if not 60 <= recovery_seconds <= 14400:
+        raise ValueError('Recovery budget must be 60..14400 seconds')
+    site, profile, _, _, _ = read_profile(site_path, profile_path)
+    if profile['ieee'] != confirm_ieee:
+        raise ValueError('Exact target IEEE confirmation required')
+    root = Path(profile['workdir'])
+    root.mkdir(parents=True, exist_ok=True)
+    guard = root / 'PIR_RETRY_OWNER.json'
+    journal = root / 'PIR_RETRY_JOURNAL.json'
+    token = uuid.uuid4().hex
+    # Never auto-remove an orphaned supervisor owner after a crash.
+    with guard.open('x', encoding='utf8') as file:
+        json.dump({'token':token, 'pid':os.getpid(), 'ieee':confirm_ieee}, file)
+    def persist(**fields):
+        state.update(fields, updated_at=now_iso())
+        atomic(journal, state)
+    def recover(cfg, receipt):
+        authority = network_lock_path(cfg, required=True)
+        if receipt.get('phase') in ('postflash_accepted', 'source_unchanged_reconciled'):
+            if read_lock(authority) is not None:
+                raise RuntimeError('Terminal receipt still has an unresolved lease')
+            if (receipt.get('ieee'), receipt.get('device'), receipt.get('sha256')) != (
+                    cfg['ieee'], cfg['device'], cfg['sha256']):
+                raise ValueError('Terminal receipt identity differs')
+            return 'installed' if receipt['phase'] == 'postflash_accepted' else 'source'
+        end = clock() + recovery_seconds
+        while clock() < end:
+            persist(state='reconciling', phase=receipt.get('phase'))
+            try:
+                with OtaBridge(site_path, cfg['device']) as bridge:
+                    bridge.start()
+                    result = reconcile(bridge, cfg, receipt, authority)
+            except TimeoutError:
+                result = 'pending'
+            if result != 'pending':
+                return result
+            sleep(min(60, max(0, end-clock())))
+        raise RuntimeError('Transfer remains unconfirmed; original lease preserved')
+    try:
+        state = (json.loads(journal.read_text(encoding='utf8')) if journal.exists() else
+                 {'ieee':confirm_ieee,'sha256':profile['sha256'],'attempts':0})
+        if (state.get('ieee'), state.get('sha256')) != (confirm_ieee,profile['sha256']):
+            raise ValueError('Retry journal identity differs')
+        # A previous invocation may have completed or stopped on a live lease.
+        prior = Path(state['profile']) if state.get('profile') else Path(profile_path)
+        _, previous, _, _, _ = read_profile(site_path, prior)
+        if (previous['ieee'], previous['device'], previous['sha256']) != (
+                profile['ieee'], profile['device'], profile['sha256']):
+            raise ValueError('Previous attempt identity differs')
+        lock = Path(previous['workdir']) / 'ACTIVE_LOCK.json'
+        if lock.exists():
+            if recover(previous, json.loads(lock.read_text(encoding='utf8'))) == 'installed':
+                persist(state='installed')
+                return
+        elif read_lock(network_lock_path(previous, required=True)) is not None:
+            raise RuntimeError('Prior lease exists without exact work receipt')
+        if state.get('state') == 'blocked':
+            raise RuntimeError('Previous permanent failure requires explicit investigation')
+        raw = json.loads(Path(profile_path).read_text(encoding='utf8'))
+        for number in range(int(state.get('attempts',0))+1, max_attempts+1):
+            attempt = root / ('attempt-%02d-%s' % (number, uuid.uuid4().hex[:8]))
+            attempt.mkdir()
+            attempt_profile = attempt / 'profile.json'
+            atomic(attempt_profile, dict(raw, workdir=str(attempt), supervisor_root=str(root)))
+            persist(state='attempting', attempts=number, profile=str(attempt_profile))
+            try:
+                run(site_path, attempt_profile, confirm_ieee)
+                persist(state='installed')
+                return
+            except (RuntimeError, ValueError, TimeoutError) as error:
+                _, cfg, _, _, _ = read_profile(site_path, attempt_profile)
+                lock = attempt / 'ACTIVE_LOCK.json'
+                if lock.exists():
+                    if recover(cfg,json.loads(lock.read_text(encoding='utf8'))) == 'installed':
+                        persist(state='installed')
+                        return
+                elif read_lock(network_lock_path(cfg, required=True)) is not None:
+                    persist(state='blocked', reason='lease_without_receipt')
+                    raise
+                elif not isinstance(error, RetryableQualification):
+                    persist(state='blocked', reason=str(error))
+                    raise
+                persist(state='retry_wait', reason=str(error))
+            if number < max_attempts:
+                sleep(min(240,30 * 2**(number-1)))
+        persist(state='retry_budget_exhausted')
+        raise RuntimeError('OTA retry budget exhausted; no acceptance implied')
+    finally:
+        if json.loads(guard.read_text(encoding='utf8')).get('token') == token:
+            guard.unlink()
+
+
+def run_many(site_path, profiles, confirmations, *, runner=supervise):
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    site = json.loads(outside_repo(site_path, 'site').read_text(encoding='utf8'))
+    slots = site.get('parallel_ota_max', 3)
+    if (not independent_policy(site) or type(slots) is not int or slots not in (3, 4, 5)
+            or not 1 <= len(profiles) <= slots or len(profiles) != len(confirmations)
+            or len(set(confirmations)) != len(confirmations)
+            or not all(re.fullmatch(r'0x[0-9a-f]{16}', i) for i in confirmations)
+            or len({Path(p).resolve() for p in profiles}) != len(profiles)):
+        raise ValueError('Independent OTA batch needs distinct profiles and exact IEEE confirmations within site capacity')
+    results = []
+    with ThreadPoolExecutor(max_workers=len(profiles)) as pool:
+        futures = {pool.submit(runner, site_path, path, ieee): ieee
+                   for path, ieee in zip(profiles, confirmations)}
+        for future in as_completed(futures):
+            ieee = futures[future]
+            try:
+                future.result()
+                results.append({'ieee': ieee, 'status': 'verified'})
+            except Exception as error:
+                results.append({'ieee': ieee, 'status': 'failed', 'reason': str(error)})
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--site', required=True)
-    parser.add_argument('--profile', required=True)
-    parser.add_argument('--confirm-ieee', required=True)
+    parser.add_argument('--profile', action='append', required=True)
+    parser.add_argument('--confirm-ieee', action='append', required=True)
     args = parser.parse_args()
-    run(args.site, args.profile, args.confirm_ieee)
+    if len(args.profile) == len(args.confirm_ieee) == 1:
+        supervise(args.site, args.profile[0], args.confirm_ieee[0])
+        return 0
+    results = run_many(args.site, args.profile, args.confirm_ieee)
+    print(json.dumps(results, indent=2), flush=True)
+    return 0 if all(r['status'] == 'verified' for r in results) else 2
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())
 
