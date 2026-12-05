@@ -247,7 +247,9 @@ jobs:
         if: success() && matrix.variant == 'v0159' && !matrix.artifact-suffix
         with:
           name: zg204zl-v0159-native-build-input-${{ env.CANDIDATE }}
-          path: evidence/ZG204ZL_v0159.bin
+          path: |
+            evidence/ZG204ZL_v0159.bin
+            evidence/1141-0232-01593001-ZG204ZL.zigbee
           retention-days: 1
           if-no-files-found: error
       - name: Match the wired launcher pin and assemble the canary kit
@@ -358,6 +360,10 @@ jobs:
           if (len(binary), hashlib.sha256(binary).hexdigest()) != (
                   manifest['native']['bytes'], manifest['native']['sha256']):
               raise SystemExit('Native bench output differs from the reproducible manifests')
+          ota = (Path('v0159') / manifest['ota']['file']).read_bytes()
+          if (len(ota), hashlib.sha256(ota).hexdigest()) != (
+                  manifest['ota']['bytes'], manifest['ota']['sha256']) or ota[62:] != binary:
+              raise SystemExit('v0159 OTA container differs from the reproducible manifests or native payload')
           run = '/'.join((os.environ['GITHUB_SERVER_URL'], os.environ['GITHUB_REPOSITORY'],
                           'actions/runs', os.environ['GITHUB_RUN_ID']))
           release_note = (
@@ -420,4 +426,12 @@ jobs:
         with:
           name: zg204zl-v0159-wired-bench-${{ env.CANDIDATE }}
           path: v0159-wired-bench/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zg204zl-v0159-ota-canary-${{ env.CANDIDATE }}
+          path: |
+            v0159/1141-0232-01593001-ZG204ZL.zigbee
+            v0159/manifest.json
+          retention-days: 7
           if-no-files-found: error
