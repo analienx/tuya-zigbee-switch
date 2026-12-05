@@ -1,8 +1,4 @@
-"""Staged next-candidate group On/Off delta; never apply to a sealed image.
-
-Apply after the v0159 parent overlay, in a NEW versioned build only.
-The build integration, lux qualification and OR-rule ABI are intentionally pending.
-"""
+"""Add previous-target group On/Off after the sealed v0159 parent overlay."""
 from native_release_overlay import once
 
 

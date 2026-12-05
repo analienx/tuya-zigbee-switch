@@ -456,6 +456,7 @@ jobs:
             v0159/1141-0232-01593001-ZG204ZL.zigbee
             v0159/manifest.json
           retention-days: 7
+          if-no-files-found: error
       - name: Seal the hardware-unqualified v0160 kit
         run: |
           python - <<'PY'
@@ -504,4 +505,3 @@ jobs:
             control/zigbee2mqtt/converters/zg204zl_native.mjs
           if-no-files-found: error
           retention-days: 7
-          if-no-files-found: error

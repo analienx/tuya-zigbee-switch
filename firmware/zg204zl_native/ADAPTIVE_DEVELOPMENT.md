@@ -232,8 +232,8 @@ Zigbee2MQTT can read `parent_link` on endpoint 1. Attribute 3 of manufacturer
 cluster `0xfc70` returns the 16-byte version 1 record without reporting. Poll
 and first-hop lighting failure counts saturate and use windows beginning at
 the first failure. The firmware adds no scans, polling or battery samples
-for diagnostics. Active migration is reserved for v0160, subject to Phase 1
-hardware observations and a joined-rejoin probe.
+for diagnostics. Active migration remains a separate future change, subject
+to Phase 1 hardware observations and a joined-rejoin probe.
 
 The hosted workflow packages the native bench binary and release note after two
 builds agree on the native and OTA hashes and patched-source hashes. The note
@@ -242,6 +242,43 @@ far and near parents of both router types, verify
 recovery and parent identity, and measure lighting latency and CR2450 current
 including a partly discharged cell. Confirm SWire boot, deadline retention
 across suspend and deep retention, RF and OTA on this image.
+
+## v0160 group control and illuminance rules
+
+The ZG-204ZL-3.0 development identity is `3001-0160`, OTA manufacturer
+`0x1141`, image type `0x0232`, file version `0x01603001`. The stage applies
+after the v0159 parent overlay. The PIR-only board keeps its v0159 firmware.
+
+- `previous_target_owned` sends explicit On and Off to bound On/Off groups
+  and unicasts. Lamps apply their own stored brightness and transitions.
+  A successful group first hop cannot verify receipt at each lamp.
+- `condition_mode: all` retains legacy AND behavior. `any` allows one
+  enabled condition to qualify independently. The time window includes
+  its start and excludes its end. Darkness in `any` mode requires
+  `lux_qualified: true`, a configured threshold and a usable acquisition.
+  A satisfied time condition skips the motion-triggered ADC read. An invalid
+  or below-range result cannot trigger lighting through the darkness branch.
+- Configure `lux_qualified` only after a controlled light stimulus on that
+  device. The build preserves the stored calibration. Supply or coefficient
+  zero and ambiguous ADC rail readings are reported as unknown
+  (`measuredValue = 0xFFFF`, level status unknown). A completed below-range
+  reading retains the standard zero value and is excluded from admission.
+- Read-only manufacturer attribute 4 exposes an eight-byte lux diagnostic
+  record. It contains schema, last attempt status, 16-bit supply and light
+  ADC values, and 16-bit age in seconds. ADC values follow the existing
+  driver scaling. Age `0xFFFF` means unobserved or saturated. A read returns
+  the last acquisition rather than scheduling an extra sample.
+- The 12-byte configuration record still accepts v1 and v2 as legacy
+  records. Version 3 adds flags for OR and qualified lux. An installation
+  that writes v3 must have a recoverable configuration baseline before a
+  firmware downgrade. Older firmware cannot parse the v3 record.
+
+The stored calibration and passive readings do not establish optical accuracy
+or the cause of the observed zeros. Hardware qualification requires controlled
+dark, ambient and bright samples against a reference, plus actual group lamp
+response, remembered brightness, absence OFF, and reboot and battery checks.
+The development kit is produced by a single hosted TC32 candidate build
+after the software and size gates. It does not authorize hardware deployment.
 
 ## Release gates
 
