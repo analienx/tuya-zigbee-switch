@@ -52,10 +52,11 @@ if __name__ == '__main__':
     diagnostics['v0157'] = (0x01573001, 'disable_broken_tc32_jump_tables')
     diagnostics['v0158'] = (0x01583001, 'disable_broken_tc32_jump_tables')
     diagnostics['v0159'] = (0x01593001, 'disable_broken_tc32_jump_tables')
+    diagnostics['v0160'] = (0x01603001, 'disable_broken_tc32_jump_tables')
     p.add_argument('--variant', choices=['v0149', *diagnostics], default='v0149')
     args = p.parse_args()
     version, mode = diagnostics.get(args.variant, (0x01493001, None))
-    tx = ('RF_POWER_INDEX_P3p01dBm', 3.01) if args.variant in ('v0157', 'v0158', 'v0159') else ('RF_POWER_INDEX_P2p61dBm', 2.61)
+    tx = ('RF_POWER_INDEX_P3p01dBm', 3.01) if args.variant in ('v0157', 'v0158', 'v0159', 'v0160') else ('RF_POWER_INDEX_P2p61dBm', 2.61)
     baseline.VARIANTS[args.variant] = baseline.Variant(version, *tx)
     result = verify_image.verify(args.directory / f'ZG204ZL_{args.variant}.bin',
                                  args.directory / f'1141-0232-{version:08X}-ZG204ZL.zigbee', args.variant)
@@ -73,17 +74,18 @@ if __name__ == '__main__':
         raise SystemExit(f'{args.variant} differs from the sealed native or OTA image')
     result.update(sourceCommit=args.source_commit, upstreamCommit=baseline.UPSTREAM_COMMIT,
                   feature='native conditional binding', deployment='HARDWARE_UNQUALIFIED')
-    if args.variant in ('v0158', 'v0159'):
-        overlay = 'parent-overlay.json' if args.variant == 'v0159' else 'release-overlay.json'
+    overlays = {'v0158': 'release-overlay.json', 'v0159': 'parent-overlay.json',
+                'v0160': 'next-overlay.json'}
+    if args.variant in overlays:
         result['patchedSourcesManifestSha256'] = verify_image.sha256(
-            (args.directory / overlay).read_bytes())
+            (args.directory / overlays[args.variant]).read_bytes())
     if mode:
         result['benchOnly'] = True
         result['diagnostic'] = mode
     if mode == 'disable_broken_tc32_jump_tables':
         listing = (args.directory / 'ZG204ZL.lst').read_text()
         result['checkedSwitchFunctions'] = verify_switch_dispatch(listing)
-        if args.variant == 'v0159':
+        if args.variant in ('v0159', 'v0160'):
             verify_parent_receive_hook(listing)
     (args.directory / 'manifest.json').write_text(json.dumps(result, indent=2) + '\n')
     print(json.dumps(result, indent=2))

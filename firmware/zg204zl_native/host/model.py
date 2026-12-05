@@ -2,6 +2,16 @@
 from dataclasses import dataclass
 
 
+def schedule_admits(*, time_enabled, lux_enabled, join_any, qualified, minute, dark, start, end):
+    gates = []
+    if time_enabled:
+        inside = minute is not None and (minute - start) % 1440 < (end - start) % 1440
+        gates.append(inside)
+    if lux_enabled:
+        gates.append(dark and (qualified or not join_any))
+    return (any(gates) if join_any else all(gates)) if gates else True
+
+
 @dataclass
 class Controller:
     phase: int = 0

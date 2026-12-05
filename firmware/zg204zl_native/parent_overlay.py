@@ -47,6 +47,14 @@ def scheduler_sources(source):
                 '    parent.manual = true;\n    g_sensorAppCtx.linkDown = 1;\n    rj_step = 0;')
 
 
+def parent_tx_source(tx):
+    tx = once(tx, 'void nc_confirm(const nc_addr_t *addr,',
+              'void zg_parent_tx_failure(uint8_t status);\n\nvoid nc_confirm(const nc_addr_t *addr,')
+    return once(tx, '        if (status) { unsuccessful(r, status); return; }',
+                '        if (status) {\n            zg_parent_tx_failure(status);\n'
+                '            unsuccessful(r, status);\n            return;\n        }')
+
+
 def source_updates(source):
     def read(name):
         return (source / 'src' / name).read_text()
@@ -94,11 +102,7 @@ void zg_parent_diagnostics(bool battery_ok);''')
                 '    {3, ZCL_DATA_TYPE_OCTET_STR, ACCESS_CONTROL_READ, zg_parent_link},')
     # The native C files are built as one compilation unit, with the TLSR
     # port included last. Note first-hop failures after native APS correlation.
-    tx = once(read('nc_tx.c'), 'void nc_confirm(const nc_addr_t *addr,',
-              'void zg_parent_tx_failure(uint8_t status);\n\nvoid nc_confirm(const nc_addr_t *addr,')
-    tx = once(tx, '        if (status) { unsuccessful(r, status); return; }',
-              '        if (status) {\n            zg_parent_tx_failure(status);\n'
-              '            unsuccessful(r, status);\n            return;\n        }')
+    tx = parent_tx_source(read('nc_tx.c'))
     updates = {
         'zb_appCb.c': app,
         'app_main.c': main,

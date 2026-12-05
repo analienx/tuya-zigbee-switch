@@ -20,8 +20,8 @@ const entity = {
     command: async (name, command, payload, options) => {
         assert.equal(name, 'nativeControl'); assert.equal(command, 'setConfig');
         assert.equal(options.manufacturerCode, 0x1141); assert.equal(options.disableDefaultResponse, false);
-        assert.equal(options.sendPolicy, payload.version === 2 ? 'immediate' : undefined);
-        assert.equal(options.disableRecovery, payload.version === 2 ? true : undefined);
+        assert.equal(options.sendPolicy, payload.version >= 2 ? 'immediate' : undefined);
+        assert.equal(options.disableRecovery, payload.version >= 2 ? true : undefined);
         const frame = Zcl.Frame.create(1, 0, false, options.manufacturerCode, 0, command,
             registered, payload, {}).toBuffer();
         frames.push(frame);
@@ -149,6 +149,27 @@ rejectCommand = true;
 await assert.rejects(setter.convertSet(entity, 'responsiveness_mode', 'responsive', {device:candidateDevice}), /readback differs/);
 assert.equal(frames.length, before + 3, 'a ZCL rejection must not be replayed, even with an unchanged counter');
 await assert.rejects(setter.convertSet(entity,'brightness_mode','fixed',{device}), /does not support/);
+const luxRulesDevice = {...device, modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0160'};
+current = base; frames = []; rejectCommand = false;
+const anyRule = await setter.convertSet(entity, 'condition_mode', 'any', {device: luxRulesDevice,
+    message: {native_lighting_schedule: {time_enabled: true, lux_enabled: true, start: '16:00', end: '23:55'}}});
+assert.equal(frames[0][5], 3);
+assert.equal(frames[0][6], 11);
+assert.equal(anyRule.state.condition_mode, 'any');
+assert.equal(anyRule.state.lux_qualified, false);
+assert.equal((await setter.convertSet(entity, 'lux_qualified', true, {device: luxRulesDevice})).state.lux_qualified, true);
+assert.equal(frames[1][6], 27);
+await assert.rejects(setter.convertSet(entity, 'condition_mode', 'any', {device: parentDevice}), /configurable lux rules/);
+await assert.rejects(setter.convertSet(entity, 'lux_qualified', 'true', {device: luxRulesDevice}), /lux qualification/);
+const luxRecord = Buffer.from([1, 2, 0x78, 0x56, 0x34, 0x12, 0xff, 0xff]);
+assert.deepEqual(JSON.parse(configReport.convert(null, {
+    device: luxRulesDevice, data: {luxDiagnostics: luxRecord},
+}).lux_diagnostics), {version: 1, status: 'below_range', supply_adc: 0x5678, light_adc: 0x1234, sample_age_seconds: null});
+assert.deepEqual(configReport.convert(null, {device: parentDevice, data: {luxDiagnostics: luxRecord}}), {});
+assert.throws(() => configReport.convert(null, {device: parentDevice, data: {configuration: current}}), /Unsupported/);
+const invalidRule = Buffer.from(current);
+invalidRule[1] |= 32;
+assert.throws(() => configReport.convert(null, {device: luxRulesDevice, data: {configuration: invalidRule}}), /Unsupported/);
 const remote = definition.toZigbee.find(c => c.key.includes('remote_on_off'));
 const remoteCalls = [];
 let onOff = 1;
@@ -198,14 +219,16 @@ try {
             assert.ok(supported.some(expose => expose.property === property), property);
         }
     }
-    for (const softwareBuildID of ['3001-0157', '3001-0158', '3001-0159']) {
+    for (const softwareBuildID of ['3001-0157', '3001-0158', '3001-0159', '3001-0160']) {
         const candidateSensor = {...sensor, softwareBuildID};
         const selected = await findByDevice(candidateSensor);
         assert.equal(selected?.externalConverterName, converterName);
         for (const key of ['brightness_mode','responsiveness_mode','native_config_status'])
             assert.ok(properties(selected, candidateSensor).some(expose => expose.property === key), key);
         assert.equal(properties(selected, candidateSensor).some(expose => expose.property === 'parent_link'),
-            softwareBuildID === '3001-0159');
+            ['3001-0159', '3001-0160'].includes(softwareBuildID));
+        for (const key of ['condition_mode', 'lux_qualified', 'lux_diagnostics'])
+            assert.equal(properties(selected, candidateSensor).some(expose => expose.property === key), softwareBuildID === '3001-0160');
         const diagnosticsConverter = selected.fromZigbee.find(c => c.cluster === 'nativeControl');
         const diagnostics = Buffer.from([1, 9 << 2, 0, 0, 0, 0xff, 0xff, 0x10, 0, 0, 6, 0]);
         const decode = () => JSON.parse(diagnosticsConverter.convert(null, {data: {diagnostics}}).native_diagnostics);
@@ -227,7 +250,7 @@ try {
     await assert.rejects(() => pirSetter.convertSet({},'native_lighting_schedule',{lux_enabled:true},{device:noLux}), /no illuminance sensor/);
     const stockPIR = await findByDevice({...noLux, modelID:'ZG-204Z', softwareBuildID:'0102012026'});
     assert.notEqual(stockPIR?.externalConverterName,converterName);
-    for (const softwareBuildID of ['3001-0148', '3001-0160', undefined]) {
+    for (const softwareBuildID of ['3001-0148', '3001-0161', undefined]) {
         const fallback = await findByDevice({...sensor, softwareBuildID});
         assert.ok(fallback);
         assert.notEqual(fallback.externalConverterName, converterName);

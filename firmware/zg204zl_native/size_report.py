@@ -45,6 +45,11 @@ def report(image, map_path):
               "usable_flash_bytes": 0x20000 - 256 - length,
               "objects": dict(sorted(totals.items(), key=lambda item: -item[1]))}
     result.update(scheduler_bss(text))
+    lux = dict(re.findall(
+        r'^\s*\.(?:data|bss)\.(zg_lux_(?:diag|sample_ms))\s+0x[0-9a-fA-F]+\s+0x([0-9a-fA-F]+)\s+\S*\bsensor_lx\.o$',
+        text, re.MULTILINE))
+    if lux:
+        result['lux_state_symbols_bytes'] = {name: int(size, 16) for name, size in lux.items()}
     state = re.search(r"\.bss\.nc\s+0x[0-9a-fA-F]+\s+0x([0-9a-fA-F]+)\s", text)
     if not state:
         # GCC 4.5 uses COMMON for tentative definitions even with data-sections.
