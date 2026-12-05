@@ -15,12 +15,13 @@ from urllib.parse import urlsplit
 
 from bseed_canary import HaPublisher, outside_repo, write_once
 from bseed_network_campaign_lock import (
-    acquire, now_iso, release_accepted, update,
+    acquire, now_iso, release_accepted, update, read_lock,
     configure_independent_profile, independent_policy, independent_peer_ieees,
 )
 from bseed_ota_campaign import network_lock_path
 from bseed_targeted_z2m_ota import update_payload, verify_image, unexpected_active_updates, write_live_status
-from zg204zl_ota_retry import qualify, await_offer_state
+from zg204zl_ota_retry import qualify, await_offer_state, transient_nonresponse
+from zg204zl_ota_recovery import reconcile, atomic
 from zg204zl_z2m_refresh import (
     Bridge, MODEL, basic_request, select_target, verify_live_identity,
 )
@@ -196,12 +197,18 @@ def campaign_locks(roots):
 
 def ensure_no_prior_target_lock(site, profile):
     roots = [site['campaign_root'], *site.get('lock_search_roots', []), profile['workdir']]
+    if profile.get('supervisor_root'):
+        roots.append(profile['supervisor_root'])
     for lock in campaign_locks(roots):
         record = json.loads(lock.read_text(encoding='utf8'))
         if record.get('ieee') == profile['ieee'] or record.get('device') == profile['device']:
             if record.get('phase') not in ('postflash_accepted', 'preflight_abort',
                                             'source_unchanged_reconciled'):
                 raise RuntimeError('A previous campaign still holds this target')
+
+
+class RetryableQualification(RuntimeError):
+    """The read-only query ended without a usable result; no transfer was sent."""
 
 
 def run(site_path, profile_path, confirm_ieee):
@@ -273,9 +280,12 @@ def run(site_path, profile_path, confirm_ieee):
                         token=token, probe=probe, save=save_attempt,
                         attempts=profile.get('check_attempts', 12),
                         budget_seconds=profile.get('check_budget_seconds', 1800))
-        if (not matching_offer(check, ieee, url, source, source) or
-                not await_offer_state(bridge, device, url, source, destination)):
-            raise RuntimeError('The device did not confirm the expected source version and OTA offer')
+        if transient_nonresponse(check):
+            raise RetryableQualification('Device did not respond within the qualification budget')
+        if not matching_offer(check, ieee, url, source, source):
+            raise RuntimeError('The device did not confirm the exact expected OTA offer')
+        if not await_offer_state(bridge, device, url, source, destination):
+            raise RetryableQualification('Exact offer arrived but matching OTA state was not published')
         write_once(work / 'LAST_CHECK.json', (json.dumps(check, indent=2) + '\n').encode())
         bridge.observe_network(site['network_id'], profile)
         acquire(authority, network_id=site['network_id'], token=token, device=device,
@@ -318,7 +328,108 @@ def run(site_path, profile_path, confirm_ieee):
         raise TimeoutError('Transfer completed but live firmware verification is still pending')
 
 
-def run_many(site_path, profiles, confirmations, *, runner=run):
+def supervise(site_path, profile_path, confirm_ieee, *, max_attempts=8,
+              recovery_seconds=3600, sleep=time.sleep, clock=time.monotonic):
+    """Retry independently after a stopped attempt, never replay a live OTA.
+
+    A campaign owner protects this supervisor's durable attempt journal.
+    Per-attempt leases remain authoritative across all devices and hosts.
+    """
+    if type(max_attempts) is not int or not 1 <= max_attempts <= 20:
+        raise ValueError('Transfer attempt budget must be 1..20')
+    if not 60 <= recovery_seconds <= 14400:
+        raise ValueError('Recovery budget must be 60..14400 seconds')
+    site, profile, _, _, _ = read_profile(site_path, profile_path)
+    if profile['ieee'] != confirm_ieee:
+        raise ValueError('Exact target IEEE confirmation required')
+    root = Path(profile['workdir'])
+    root.mkdir(parents=True, exist_ok=True)
+    guard = root / 'PIR_RETRY_OWNER.json'
+    journal = root / 'PIR_RETRY_JOURNAL.json'
+    token = uuid.uuid4().hex
+    # Never auto-remove an orphaned supervisor owner after a crash.
+    with guard.open('x', encoding='utf8') as file:
+        json.dump({'token':token, 'pid':os.getpid(), 'ieee':confirm_ieee}, file)
+    def persist(**fields):
+        state.update(fields, updated_at=now_iso())
+        atomic(journal, state)
+    def recover(cfg, receipt):
+        authority = network_lock_path(cfg, required=True)
+        if receipt.get('phase') in ('postflash_accepted', 'source_unchanged_reconciled'):
+            if read_lock(authority) is not None:
+                raise RuntimeError('Terminal receipt still has an unresolved lease')
+            if (receipt.get('ieee'), receipt.get('device'), receipt.get('sha256')) != (
+                    cfg['ieee'], cfg['device'], cfg['sha256']):
+                raise ValueError('Terminal receipt identity differs')
+            return 'installed' if receipt['phase'] == 'postflash_accepted' else 'source'
+        end = clock() + recovery_seconds
+        while clock() < end:
+            persist(state='reconciling', phase=receipt.get('phase'))
+            try:
+                with OtaBridge(site_path, cfg['device']) as bridge:
+                    bridge.start()
+                    result = reconcile(bridge, cfg, receipt, authority)
+            except TimeoutError:
+                result = 'pending'
+            if result != 'pending':
+                return result
+            sleep(min(60, max(0, end-clock())))
+        raise RuntimeError('Transfer remains unconfirmed; original lease preserved')
+    try:
+        state = (json.loads(journal.read_text(encoding='utf8')) if journal.exists() else
+                 {'ieee':confirm_ieee,'sha256':profile['sha256'],'attempts':0})
+        if (state.get('ieee'), state.get('sha256')) != (confirm_ieee,profile['sha256']):
+            raise ValueError('Retry journal identity differs')
+        # A previous invocation may have completed or stopped on a live lease.
+        prior = Path(state['profile']) if state.get('profile') else Path(profile_path)
+        _, previous, _, _, _ = read_profile(site_path, prior)
+        if (previous['ieee'], previous['device'], previous['sha256']) != (
+                profile['ieee'], profile['device'], profile['sha256']):
+            raise ValueError('Previous attempt identity differs')
+        lock = Path(previous['workdir']) / 'ACTIVE_LOCK.json'
+        if lock.exists():
+            if recover(previous, json.loads(lock.read_text(encoding='utf8'))) == 'installed':
+                persist(state='installed')
+                return
+        elif read_lock(network_lock_path(previous, required=True)) is not None:
+            raise RuntimeError('Prior lease exists without exact work receipt')
+        if state.get('state') == 'blocked':
+            raise RuntimeError('Previous permanent failure requires explicit investigation')
+        raw = json.loads(Path(profile_path).read_text(encoding='utf8'))
+        for number in range(int(state.get('attempts',0))+1, max_attempts+1):
+            attempt = root / ('attempt-%02d-%s' % (number, uuid.uuid4().hex[:8]))
+            attempt.mkdir()
+            attempt_profile = attempt / 'profile.json'
+            atomic(attempt_profile, dict(raw, workdir=str(attempt), supervisor_root=str(root)))
+            persist(state='attempting', attempts=number, profile=str(attempt_profile))
+            try:
+                run(site_path, attempt_profile, confirm_ieee)
+                persist(state='installed')
+                return
+            except (RuntimeError, ValueError, TimeoutError) as error:
+                _, cfg, _, _, _ = read_profile(site_path, attempt_profile)
+                lock = attempt / 'ACTIVE_LOCK.json'
+                if lock.exists():
+                    if recover(cfg,json.loads(lock.read_text(encoding='utf8'))) == 'installed':
+                        persist(state='installed')
+                        return
+                elif read_lock(network_lock_path(cfg, required=True)) is not None:
+                    persist(state='blocked', reason='lease_without_receipt')
+                    raise
+                elif not isinstance(error, RetryableQualification):
+                    persist(state='blocked', reason=str(error))
+                    raise
+                persist(state='retry_wait', reason=str(error))
+            if number < max_attempts:
+                sleep(min(240,30 * 2**(number-1)))
+        persist(state='retry_budget_exhausted')
+        raise RuntimeError('OTA retry budget exhausted; no acceptance implied')
+    finally:
+        if json.loads(guard.read_text(encoding='utf8')).get('token') == token:
+            guard.unlink()
+
+
+def run_many(site_path, profiles, confirmations, *, runner=supervise):
     from concurrent.futures import ThreadPoolExecutor, as_completed
     site = json.loads(outside_repo(site_path, 'site').read_text(encoding='utf8'))
     slots = site.get('parallel_ota_max', 3)
@@ -349,7 +460,7 @@ def main():
     parser.add_argument('--confirm-ieee', action='append', required=True)
     args = parser.parse_args()
     if len(args.profile) == len(args.confirm_ieee) == 1:
-        run(args.site, args.profile[0], args.confirm_ieee[0])
+        supervise(args.site, args.profile[0], args.confirm_ieee[0])
         return 0
     results = run_many(args.site, args.profile, args.confirm_ieee)
     print(json.dumps(results, indent=2), flush=True)
