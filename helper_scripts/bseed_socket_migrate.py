@@ -648,7 +648,49 @@ def cmd_status(site, args):
     return 0
 
 
+def cmd_independent_batch(site, args, targets):
+    """Start independent workers without a successful-peer prerequisite."""
+    from bseed_network_campaign_lock import independent_policy, MULTI_SLOTS
+    slots = site.get('parallel_ota_max', 3)
+    if type(slots) is not int or slots not in MULTI_SLOTS:
+        raise Refused('Independent batch requires a 3..5-slot site capacity')
+    if not targets or len({name.casefold() for name, _ in targets}) != len(targets):
+        raise Refused('Independent batch requires distinct target names')
+    def worker(target):
+        device, role = target
+        one = argparse.Namespace(**dict(vars(args), device=device, to=role))
+        try:
+            _, work, profile, finished = planned_target(site, one)
+            if not independent_policy(profile):
+                raise Refused('Plan does not use independent admission; explicitly replan before running')
+            if not finished:
+                cmd_publish(site, one, work=work)
+                rc = cmd_run(site, one, work=work)
+                if rc:
+                    return {'device': device, 'status': 'failed', 'exit': rc}
+            if args.release_authority:
+                cmd_release(site, argparse.Namespace(**dict(vars(one), authority=args.release_authority)), work=work)
+            return {'device': device, 'status': 'candidate', 'exit': 0}
+        except (Exception, SystemExit) as exc:
+            return {'device': device, 'status': 'failed', 'exit': 2, 'reason': str(exc)}
+    from concurrent.futures import as_completed
+    results = []
+    with ThreadPoolExecutor(max_workers=min(slots, len(targets))) as pool:
+        futures = [pool.submit(worker, target) for target in targets]
+        for future in as_completed(futures):
+            result = future.result()
+            results.append(result)
+            print('INDEPENDENT_OTA_RESULT', json.dumps(result), flush=True)
+    return 0 if all(result['exit'] == 0 for result in results) else 2
+
+
 def cmd_queue(site, args):
+    from bseed_network_campaign_lock import independent_policy
+    if independent_policy(site):
+        targets = (parse_targets(args.target) if getattr(args, 'target', None)
+                   else [(device, args.to) for device in args.device])
+        if targets and all(role == 'same' for _, role in targets):
+            return cmd_independent_batch(site, args, targets)
     if getattr(args, 'target', None):
         return cmd_mixed_queue(site, args)
     for device in args.device:
