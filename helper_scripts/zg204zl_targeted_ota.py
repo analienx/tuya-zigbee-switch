@@ -20,6 +20,7 @@ from bseed_network_campaign_lock import (
 )
 from bseed_ota_campaign import network_lock_path
 from bseed_targeted_z2m_ota import update_payload, verify_image, unexpected_active_updates, write_live_status
+from zg204zl_ota_retry import qualify
 from zg204zl_z2m_refresh import (
     Bridge, MODEL, basic_request, select_target, verify_live_identity,
 )
@@ -253,15 +254,25 @@ def run(site_path, profile_path, confirm_ieee):
         work.mkdir(parents=True, exist_ok=True)
         write_once(Path(profile['index_output']), (json.dumps([entry], indent=2) + '\n').encode())
         publisher.upload_index()
-        for attempt in range(3):
-            check = bridge.request_ota(CHECK, {'id': ieee, 'url': root + '/index.json'},
-                                       token + '-check-' + str(attempt), 95)
+        def probe():
+            address = select_target(bridge.inventory, ieee)['network_address']
+            try:
+                reply = bridge.request('action', basic_request(ieee, address, 6000), 9)
+            except TimeoutError:
+                return False
+            if reply.get('status') != 'ok':
+                return False
+            verify_live_identity(reply, address, expected_build=profile['preflash_build'])
+            return True
+
+        def save_attempt(attempt, reply):
             write_once(work / ('CHECK_ATTEMPT_' + str(attempt) + '.json'),
-                       (json.dumps(check, indent=2) + '\n').encode())
-            if check.get('status') == 'ok' or 'respond' not in str(check.get('error', '')).lower():
-                break
-            if attempt < 2:
-                time.sleep(2)
+                       (json.dumps(reply, indent=2) + '\n').encode())
+
+        check = qualify(bridge, target=device, ieee=ieee, index_url=root + '/index.json',
+                        token=token, probe=probe, save=save_attempt,
+                        attempts=profile.get('check_attempts', 12),
+                        budget_seconds=profile.get('check_budget_seconds', 1800))
         installed = bridge.updates.get(device, {}).get('installed_version')
         if not matching_offer(check, ieee, url, installed, source):
             raise RuntimeError('The device did not confirm the expected source version and OTA offer')
