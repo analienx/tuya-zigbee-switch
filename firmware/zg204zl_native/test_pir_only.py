@@ -9,6 +9,7 @@ from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'helper_scripts'))
 import flash_zg204z as pir
 import flash_zg204zl as lux
+import flash_zg204 as auto
 
 
 def header(manufacturer, image_type, version, size):
@@ -138,6 +139,37 @@ class PirOnly(unittest.TestCase):
             metadata['identitySha256']='a'*64
             with self.assertRaises(RuntimeError):
                 lux.check_recorded_identity(identity,'COM3',Path('reader'),root/'identity-after.bin',receipt,lambda *_:None)
+
+
+    def test_auto_native_board_and_forward_version(self):
+        for kind, version, board in [(0x0232,0x01483001,'ZG-204ZL'),
+                                      (0x0232,0x01573001,'ZG-204ZL'),
+                                      (0x0240,0x01413001,'ZG-204Z'),
+                                      (0x0240,0x01593001,'ZG-204Z')]:
+            self.assertEqual(auto.choose_board(header(0x1141,kind,version,128900),
+                                               {},{}),(board,None))
+        for kind, version in [(0x0240,0x01603001),(0x0232,0x01593002),(0x5555,0x01593001)]:
+            with self.assertRaises(ValueError):
+                auto.validate_source(header(0x1141,kind,version,128900))
+
+    def test_auto_shared_stock_needs_verified_board_identity(self):
+        h=header(0x1286,0x0203,0x20013001,0x20084)
+        target='a4c1381122334455'
+        inventory={target:{'board':'ZG-204Z','name':'PIR'}}
+        receipt={'identityCandidates':[target,'554433221138c1a4']}
+        self.assertEqual(auto.choose_board(h,receipt,inventory),('ZG-204Z',inventory[target]))
+        with self.assertRaises(ValueError):
+            auto.choose_board(h,receipt,{})
+        with self.assertRaises(ValueError):
+            auto.choose_board(h,receipt,{},stock_board='ZG-204Z')
+        self.assertEqual(auto.choose_board(h,{'targetIeee':target},{},stock_board='ZG-204Z'),
+                         ('ZG-204Z',None))
+        with self.assertRaises(ValueError):
+            auto.choose_board(header(0x1141,0x0232,0x01593001,128900),receipt,inventory)
+        with self.assertRaises(ValueError):
+            auto.choose_board(h,receipt,inventory,stock_board='ZG-204ZL')
+        with self.assertRaises(ValueError):
+            auto.choose_board(h,receipt,{**inventory,'554433221138c1a4':{'board':'ZG-204ZL','name':'Other'}})
 
 
 if __name__=='__main__':
