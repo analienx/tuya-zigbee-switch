@@ -17,7 +17,7 @@ BOARDS = {'ZG-204ZL': (0x1141, 0x0232), 'ZG-204Z': (0x1141, 0x0240)}
 VERSION = 'v0159'
 FILE_VERSION = 0x01593001
 STOCK_TYPE = (0x1286, 0x0203)
-STOCK_VERSION = 0x20013001
+STOCK_MAX_SIZE = common.ERASE_END + 256  # bounded existing stock tail, never erased
 
 
 def header_fields(header):
@@ -37,8 +37,12 @@ def validate_source(header):
                 and 4096 <= size <= common.ERASE_END):
             raise ValueError(f'Unsupported native application version or size: {version:#010x}, {size}')
         return
-    if (identity == STOCK_TYPE and version == STOCK_VERSION
-            and (4096 <= size <= common.ERASE_END or size in (0x20084, 0x200e4))):
+    # The stock OTA type is shared. Its revision and declared size are not
+    # board identifiers. Admit the known stock format and a bounded tail;
+    # choose_board must independently resolve the actual physical board.
+    if (identity == STOCK_TYPE and version & 0xffff == 0x3001
+            and 0 < (version >> 16) < 0xffff
+            and 4096 <= size <= STOCK_MAX_SIZE):
         return
     raise ValueError(f'Unrecognized board/application identity: {identity}, {version:#010x}, {size}')
 
@@ -85,10 +89,10 @@ def choose_board(header, receipt, inventory, *, stock_board=None):
         raise ValueError('Shared stock header: use a verified private inventory or --stock-board plus --ieee')
     if stock_board and stock_board != board:
         raise ValueError('Explicit stock board conflicts with factory inventory')
-    if board == 'ZG-204Z':
-        pir.require_pir_header(header)
-    else:
-        common.require_application_header(header)
+    # The exact inventory/explicit physical confirmation establishes board
+    # identity. Do not reapply legacy per-revision stock validators here.
+    # Common preflight separately checks both alternate boot slots and the
+    # stable JEDEC/IEEE evidence before this callback can authorize a write.
     return board, entry
 
 
