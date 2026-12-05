@@ -17,6 +17,7 @@ from bseed_canary import HaPublisher, outside_repo, write_once
 from bseed_network_campaign_lock import (
     acquire, now_iso, release_accepted, update, read_lock,
     configure_independent_profile, independent_policy, independent_peer_ieees,
+    fleet_slot_limit, fleet_worker_count, fleet_response_delay_ms,
 )
 from bseed_ota_campaign import network_lock_path
 from bseed_targeted_z2m_ota import update_payload, verify_image, unexpected_active_updates, write_live_status
@@ -300,7 +301,7 @@ def run(site_path, profile_path, confirm_ieee):
         print('Live source selected '+profile['preflash_build'], flush=True)
         write_once(work / 'LAST_CHECK.json', (json.dumps(check, indent=2) + '\n').encode())
         bridge.observe_network(site['network_id'], profile)
-        acquire(authority, network_id=site['network_id'], token=token, device=device,
+        admission = acquire(authority, network_id=site['network_id'], token=token, device=device,
                 ieee=ieee, image_sha256=profile['sha256'],
                 parallel_ota_max=profile.get('parallel_ota_max', 1),
                 parallel_ota_policy=profile.get('parallel_ota_policy', 'explicit'),
@@ -309,8 +310,9 @@ def run(site_path, profile_path, confirm_ieee):
         print(f'Started one OTA for {device}', flush=True)
         try:
             parallel = independent_policy(profile)
+            delay = fleet_response_delay_ms(profile['response_delay_ms'], admission['active_slots_at_admission']) if parallel else None
             payload = update_payload(ieee, root + '/index.json', token, profile['block_bytes'],
-                                     response_delay_ms=profile['response_delay_ms'] if parallel else None,
+                                     response_delay_ms=delay,
                                      request_timeout_ms=1800000 if parallel else 600000)
             reply = bridge.request_ota(FLASH, payload, token, 14400 if parallel else 1800)
         except (TimeoutError, RuntimeError) as error:
@@ -444,15 +446,15 @@ def supervise(site_path, profile_path, confirm_ieee, *, max_attempts=8,
 def run_many(site_path, profiles, confirmations, *, runner=supervise):
     from concurrent.futures import ThreadPoolExecutor, as_completed
     site = json.loads(outside_repo(site_path, 'site').read_text(encoding='utf8'))
-    slots = site.get('parallel_ota_max', 3)
-    if (not independent_policy(site) or type(slots) is not int or slots not in (3, 4, 5)
-            or not 1 <= len(profiles) <= slots or len(profiles) != len(confirmations)
+    slots = fleet_slot_limit(site)
+    if (not independent_policy(site)
+            or not profiles or len(profiles) != len(confirmations)
             or len(set(confirmations)) != len(confirmations)
             or not all(re.fullmatch(r'0x[0-9a-f]{16}', i) for i in confirmations)
             or len({Path(p).resolve() for p in profiles}) != len(profiles)):
         raise ValueError('Independent OTA batch needs distinct profiles and exact IEEE confirmations within site capacity')
     results = []
-    with ThreadPoolExecutor(max_workers=len(profiles)) as pool:
+    with ThreadPoolExecutor(max_workers=fleet_worker_count(slots, len(profiles))) as pool:
         futures = {pool.submit(runner, site_path, path, ieee): ieee
                    for path, ieee in zip(profiles, confirmations)}
         for future in as_completed(futures):
