@@ -505,6 +505,8 @@ def build_profile(site, name, artifacts, registry=None, live=None):
     profile['relay_state_policy'] = 'preserve'
     profile['operator_connected_load_risk_accepted'] = True
     profile.setdefault('relay_get_key', 'state_relay')
+    from bseed_network_campaign_lock import configure_independent_profile
+    configure_independent_profile(profile, site)
     from bseed_relay_state_policy import validate as validate_relay_preserve
     try:
         validate_relay_preserve(profile)
