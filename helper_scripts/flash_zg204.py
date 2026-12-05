@@ -6,6 +6,7 @@ confirmation. No full backup, no blind downgrade, no cross-board image.
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -64,6 +65,54 @@ def read_inventory(path):
     return result
 
 
+# Exact fingerprints from zigbee-herdsman-converters src/devices/hobeian.ts,
+# revision 88590898880bc96c62bfa4c663f61c33e11b96a5. Never classify arbitrary TS0601.
+LUX_TUYA_FINGERPRINTS = frozenset((
+    '_TZE200_3towulqd', '_TZE200_1ibpyhdc', '_TZE200_bh3n6gk8',
+    '_TZE200_ttcovulf', '_TZE200_gjldowol', '_TZE200_s6hzw8g2',
+    '_TZE200_jxyhl4eq', '_TZE200_qxyh4r7g', '_TZE200_na5qlzow',
+    '_TZD200_gfng0whq',
+))
+
+
+def live_board(device):
+    model = device.get('model_id')
+    manufacturer = device.get('manufacturer')
+    if model in ('ZG-204ZL', 'ZG-204ZL-z', 'HS204ZL'):
+        return 'ZG-204ZL'
+    if model in ('ZG-204Z', 'ZG-204Z-z'):
+        return 'ZG-204Z'
+    if model == 'TS0601' and manufacturer in LUX_TUYA_FINGERPRINTS:
+        return 'ZG-204ZL'
+    return None
+
+
+def resolve_inventory(bridge_devices, candidates):
+    matches = [d for d in bridge_devices if isinstance(d, dict)
+               and isinstance(d.get('ieee_address'), str)
+               and d['ieee_address'].lower().removeprefix('0x') in candidates]
+    if len(matches) != 1:
+        raise ValueError('Live inventory did not uniquely identify the factory IEEE')
+    device = matches[0]
+    board = live_board(device)
+    if (board is None or device.get('type') != 'EndDevice'
+            or device.get('interview_state') != 'SUCCESSFUL'
+            or not device.get('friendly_name')):
+        raise ValueError('Live device fingerprint or completed interview is not supported')
+    return {pir.normalize_ieee(device['ieee_address']): {
+        'name': device['friendly_name'], 'board': board}}
+
+
+def discover_inventory(config, receipt):
+    from zg204zl_z2m_refresh import Bridge
+    candidates = receipt.get('identityCandidates', [])
+    if receipt.get('targetIeee'):
+        candidates = [receipt['targetIeee']]
+    with Bridge(config) as bridge:
+        bridge.start()
+        return resolve_inventory(bridge.inventory, candidates)
+
+
 def choose_board(header, receipt, inventory, *, stock_board=None):
     validate_source(header)
     identity, version, size = header_fields(header)
@@ -114,6 +163,7 @@ def main():
     parser.add_argument('--seconds', type=int, default=300)
     parser.add_argument('--ieee', help='optional exact expected device; mismatch stops before write')
     parser.add_argument('--inventory', type=Path, help='private mapping from IEEE to board/name')
+    parser.add_argument('--mqtt-config', type=Path, help='private MQTT/site profile for automatic inventory discovery')
     parser.add_argument('--stock-board', choices=BOARDS, help='explicitly verified physical stock board, requires IEEE if no inventory match')
     parser.add_argument('--verify-only', action='store_true', help='reconcile prior attempted write; never program')
     args = parser.parse_args()
@@ -125,6 +175,9 @@ def main():
         profiles = load_profiles(root)
         inventory = read_inventory(args.inventory or (root/'devices.json' if (root/'devices.json').exists() else None))
         target = pir.normalize_ieee(args.ieee) if args.ieee else None
+        mqtt_path = args.mqtt_config or os.environ.get('ZG204_MQTT_CONFIG') or os.environ.get('BSEED_SITE')
+        if not mqtt_path and (root / 'mqtt-site.json').is_file():
+            mqtt_path = root / 'mqtt-site.json'
         def identity_probe(port, reader, output, receipt, report):
             recorded = receipt.get('targetIeee')
             if target is not None and recorded is not None and target != recorded:
@@ -138,6 +191,11 @@ def main():
                                profiles=profiles,identity_probe=identity_probe)
             return 0
         def select(header, receipt):
+            candidates = [receipt['targetIeee']] if receipt.get('targetIeee') else receipt.get('identityCandidates', [])
+            matched = any(key in inventory for key in candidates)
+            if not matched and mqtt_path and not args.stock_board:
+                print('Unknown factory IEEE: resolving exact live Zigbee2MQTT fingerprint...', flush=True)
+                inventory.update(discover_inventory(Path(mqtt_path), receipt))
             board, entry = choose_board(header, receipt, inventory, stock_board=args.stock_board)
             if entry:
                 print(f'Inventory device: {entry["name"]} ({board})', flush=True)
