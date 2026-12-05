@@ -74,5 +74,71 @@ class PirOnly(unittest.TestCase):
                 pir.read_pin(path)
 
 
+    def test_jedec_capacity_drives_factory_address(self):
+        for capacity, raw, address in [(0x80000, bytes.fromhex('c86013'), 0x76000),
+                                       (0x100000, bytes.fromhex('c86014'), 0xff000)]:
+            self.assertEqual(pir.flash_geometry(raw, raw), (capacity, address))
+        for first, second in [(b'\xff'*3,b'\xff'*3), (b'\0'*3,b'\0'*3),
+                              (b'\xc8\x60\x14',b'\xc8\x60\x13'),
+                              (b'\xc8\x60\x15',b'\xc8\x60\x15'),
+                              (b'\xc8\x60',b'\xc8\x60')]:
+            with self.subTest(first=first,second=second), self.assertRaises(ValueError):
+                pir.flash_geometry(first,second)
+
+    def test_exact_factory_encoding_and_reject_wrong_sensor(self):
+        # Synthetic address, not deployment data.
+        target='0xa4c1381122334455'
+        eui=bytes.fromhex(target[2:])
+        split=eui[:6][::-1]+eui[6:][::-1]
+        self.assertEqual(pir.match_factory_ieee(split,target),'telink-mac6-suffix2-le')
+        self.assertEqual(pir.match_factory_ieee(eui[::-1],target),'eui64-le')
+        for raw in (b'\xff'*8,b'\0'*8,split[:-1],bytes([split[0]^1])+split[1:]):
+            with self.subTest(raw=raw),self.assertRaises(ValueError):
+                pir.match_factory_ieee(raw,target)
+
+    def test_jedec_read_has_only_read_opcode_and_restores_spi(self):
+        from unittest.mock import Mock, call
+        m=Mock()
+        m.rd_sws_wr_addr_usbcom.return_value=True
+        m.sws_read_data.return_value=[0xc8,0x60,0x14]
+        s=object()
+        self.assertEqual(pir.read_jedec(m,s),bytes.fromhex('c86014'))
+        self.assertEqual(m.rd_sws_wr_addr_usbcom.call_args_list,[
+            call(s,0xb3,b'\x80'),call(s,0x0d,b'\0'),call(s,0x0c,b'\x9f\0'),
+            call(s,0x0d,b'\x0a'),call(s,0x0d,b'\x01'),call(s,0xb3,b'\0')])
+        m.sws_read_data.return_value=None
+        with self.assertRaises(RuntimeError):
+            pir.read_jedec(m,s)
+        self.assertEqual(m.rd_sws_wr_addr_usbcom.call_args_list[-2:],
+                         [call(s,0x0d,b'\x01'),call(s,0xb3,b'\0')])
+
+    def test_identity_probe_hook_preserves_geometry_and_exact_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            data={0:header(0x1286,0x0203,0x20013001,0x20084),
+                  0x20000:b'\xff'*32,0x40000:b'\xff'*32}
+            reads=[]
+            def readback(port,path,reader,receipt,report,*,address=0,size=0):
+                reads.append((address,size))
+                path.write_bytes(data[address])
+            metadata={'identitySha256':'b'*64,'flashCapacity':0x100000,
+                      'identityAddress':0xff000,'flashJedec':'c86014',
+                      'targetIeee':'a4c1381122334455','identityEncoding':'telink-mac6-suffix2-le'}
+            def identity(port,reader,output,receipt,report):
+                self.assertEqual(receipt['haltChecks'][-1]['cpuControls'],[5,5])
+                return dict(metadata)
+            with patch.object(lux.swire,'await_cpu_halted',return_value={'divider':104,'cpuControls':[5,5]}),\
+                 patch.object(lux,'readback',side_effect=readback):
+                receipt=lux.preflight_without_backup('COM3',Path('reader'),root,lambda *_:None,10,
+                           header_validator=pir.require_pir_header,identity_probe=identity)
+            self.assertEqual(reads,[(0,32),(0x20000,32),(0x40000,32)])
+            self.assertEqual(receipt['identityAddress'],0xff000)
+            self.assertEqual(receipt['targetIeee'],metadata['targetIeee'])
+            lux.check_recorded_identity(identity,'COM3',Path('reader'),root/'identity-after.bin',receipt,lambda *_:None)
+            metadata['identitySha256']='a'*64
+            with self.assertRaises(RuntimeError):
+                lux.check_recorded_identity(identity,'COM3',Path('reader'),root/'identity-after.bin',receipt,lambda *_:None)
+
+
 if __name__=='__main__':
     unittest.main()
