@@ -94,8 +94,11 @@ def read_jedec(reader_module, connection):
             write(0xb3, [0])
 
 
-def probe_identity(port, reader, output, receipt, report, *, expected_ieee=None):
-    target = normalize_ieee(expected_ieee or receipt.get('targetIeee'))
+def probe_identity(port, reader, output, receipt, report, *, expected_ieee=None, allow_unresolved=False):
+    value = expected_ieee or receipt.get('targetIeee')
+    target = normalize_ieee(value) if value is not None else None
+    if target is None and not allow_unresolved:
+        raise ValueError('Exact expected IEEE is required')
     checks = receipt.get('haltChecks', [])
     if not checks or checks[-1].get('cpuControls') != [5, 5]:
         raise RuntimeError('No confirmed stopped CPU')
@@ -127,12 +130,17 @@ def probe_identity(port, reader, output, receipt, report, *, expected_ieee=None)
         check_halt()
         if raw != repeated:
             raise RuntimeError('Factory IEEE read is unstable')
-        encoding = match_factory_ieee(raw, target)
+        if len(raw) != 8 or raw in (b'\xff' * 8, b'\x00' * 8):
+            raise ValueError('Factory IEEE region is blank or incomplete')
+        encoding = match_factory_ieee(raw, target) if target is not None else 'unresolved'
+    candidates = sorted({(raw[:6][::-1] + raw[6:][::-1]).hex(), raw[::-1].hex()})
     output.write_bytes(raw)
-    report(f'Exact factory IEEE verified at 0x{address:05X}, JEDEC {first.hex().upper()}, {capacity//1024} KiB flash.')
+    label = 'Exact factory IEEE verified' if target is not None else 'Stable factory identity bytes read'
+    report(f'{label} at 0x{address:05X}, JEDEC {first.hex().upper()}, {capacity//1024} KiB flash.')
     return {'identitySha256': hashlib.sha256(raw).hexdigest(),
             'identityAddress': address, 'flashCapacity': capacity,
-            'flashJedec': first.hex(), 'identityEncoding': encoding, 'targetIeee': target}
+            'flashJedec': first.hex(), 'identityEncoding': encoding, 'targetIeee': target,
+            'identityCandidates': candidates}
 
 
 def read_pin(path):
