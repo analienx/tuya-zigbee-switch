@@ -383,7 +383,7 @@ return {
 };
 }
 
-// Export the original named definition as default for existing host consumers;
-// the dedicated PIR-only converter can use the same protocol factory.
+// One external converter registers both exact hardware/build fingerprints.
 export const pirOnlyDefinition = makeDefinition(true);
-export default makeDefinition();
+export const zg204zlDefinition = makeDefinition();
+export default [zg204zlDefinition, pirOnlyDefinition];
