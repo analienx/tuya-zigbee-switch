@@ -238,7 +238,7 @@ def readback(port, output, reader, backup_receipt, report, *, address=0, size=FL
                              halt=False, reads=1, runner=runner, out=report)
 
 
-def preflight_without_backup(port, reader, folder, report, retry_seconds):
+def preflight_without_backup(port, reader, folder, report, retry_seconds, *, header_validator=None):
     preferred_divider = None
 
     def capture(port, reader, out):
@@ -260,7 +260,7 @@ def preflight_without_backup(port, reader, folder, report, retry_seconds):
         if address == 0:
             if len(data) != 32:
                 raise RuntimeError('Application header read is incomplete.')
-            require_application_header(data)
+            (header_validator or require_application_header)(data)
         else:
             require_inactive_header(data, address)
     identity = folder / 'identity.bin'
@@ -352,18 +352,19 @@ def write_saved(port):
             report('Backup, receipt and logs: ' + str(folder))
 
 
-def verify_only(port):
+def verify_only(port, *, target_device='ZG-204ZL', profiles=None):
     """Resume comparison of the existing write; never call the writer or HALT."""
     state_path = swire.STATE_ROOT / 'zg204zl' / (swire.port_key(port) + '.json')
     with swire.PortGuard(port):
         state = swire.read_json(state_path)
-        if state.get('port') != port or state.get('device') != 'ZG-204ZL' or not state.get('writeAttempted'):
+        if state.get('port') != port or state.get('device') != target_device or not state.get('writeAttempted'):
             raise RuntimeError('No matching sensor write is recorded for this port.')
         folder = swire.private_output(state['folder'])
         authority = swire.authority_path(port)
         if authority.exists() and swire.read_json(authority)['phase'] not in swire.HALT_READ_PHASES:
             raise RuntimeError('An existing recovery owns this port.')
-        firmware = next((f for f in firmware_profiles().values() if f.sha256 == state.get('imageSha256')), None)
+        firmware = next((f for f in (profiles if profiles is not None else firmware_profiles()).values()
+                         if f.sha256 == state.get('imageSha256')), None)
         if firmware is None:
             raise RuntimeError('Recorded image is not a supported firmware pin. Verification stopped.')
         image = (folder / firmware.filename).read_bytes()
@@ -426,12 +427,16 @@ def verify_only(port):
             report('Evidence: ' + str(folder))
 
 
-def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False, auto_refresh=False):
+def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False, auto_refresh=False,
+        target_device='ZG-204ZL', profiles=None, header_validator=None, app_only_versions=None):
     from serial.tools import list_ports
-    if skip_backup and version not in APP_ONLY_VERSIONS:
-        raise RuntimeError('--skip-backup requires --version v0156 or v0157.')
-    firmware = firmware_profiles()[version]
-    print(f'ZG-204ZL | {firmware.filename} | {port}', flush=True)
+    if skip_backup and version not in (APP_ONLY_VERSIONS if app_only_versions is None else app_only_versions):
+        raise RuntimeError('--skip-backup is not qualified for this board and firmware version.')
+    if target_device != 'ZG-204ZL' and (not skip_backup or header_validator is None
+                                       or profiles is None or auto_refresh):
+        raise ValueError('Separate target requires explicit application-only profile and header validation')
+    firmware = (profiles if profiles is not None else firmware_profiles())[version]
+    print(f'{target_device} | {firmware.filename} | {port}', flush=True)
     image = load_firmware(firmware, image_path)
     deadline = time.monotonic() + seconds
     print('Use the same qualified sensor wiring and supply as before. Keep contacts fixed throughout.', flush=True)
@@ -447,7 +452,7 @@ def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False, a
         with (folder / 'progress.log').open('a', encoding='utf-8') as stream:
             stream.write(datetime.datetime.now().isoformat(timespec='seconds') + ' ' + message + '\n')
     state_path = swire.STATE_ROOT / 'zg204zl' / (swire.port_key(port) + '.json')
-    state = {'device': 'ZG-204ZL', 'port': port, 'folder': str(folder), 'imageSha256': firmware.sha256,
+    state = {'device': target_device, 'port': port, 'folder': str(folder), 'imageSha256': firmware.sha256,
              'imageVersion': version,
              'phase': 'PREPARING', 'writeAttempted': False, 'bootVerified': False,
              'verificationScope': 'application' if skip_backup else 'full-flash',
@@ -474,7 +479,11 @@ def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False, a
             if skip_backup:
                 report('[1/4] Checking board layout and identity (104 bytes total). Full backup skipped.')
                 save('LAYOUT_CHECK')
-                receipt = preflight_without_backup(port, reader, folder, report, retry_seconds)
+                if header_validator is None:
+                    receipt = preflight_without_backup(port, reader, folder, report, retry_seconds)
+                else:
+                    receipt = preflight_without_backup(port, reader, folder, report, retry_seconds,
+                                                        header_validator=header_validator)
                 state['preflightSha256'] = digest((folder / 'preflight.json').read_bytes())
                 writer_options['divider'] = receipt['haltChecks'][-1]['divider']
             else:
