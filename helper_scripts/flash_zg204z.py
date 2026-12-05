@@ -1,6 +1,6 @@
 """Dedicated ZG-204Z PIR-only v0159 wired bench launcher.
 
-Use only the repeat-build-verified kit. No full backup. Check 104 bytes of
+Use only the hosted-build-verified kit. No full backup. Check 104 bytes of
 layout/identity; write only application sectors; read back the 128 KiB once.
 """
 import argparse
@@ -43,8 +43,8 @@ def read_pin(path):
     if tuple(manifest.get(k) for k in ('board','model','manufacturer_code','image_type',
                                         'file_version','illuminance','benchOnly','deployment')) != expected:
         raise ValueError('Wrong PIR-only hosted manifest')
-    if pin.get('repeatBuildMatch') is not True:
-        raise ValueError('Two independent hosted builds have not matched')
+    if pin.get('hostedBuildVerified') is not True:
+        raise ValueError('Hosted build verification evidence is missing')
     if not re.fullmatch(r'[0-9a-f]{40}',manifest.get('sourceCommit','')):
         raise ValueError('Missing source commit')
     native = manifest['native']
