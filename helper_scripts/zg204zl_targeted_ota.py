@@ -133,11 +133,15 @@ def ota_result(reply, ieee, source, destination):
             and (data.get('to') or {}).get('file_version') == destination)
 
 
-def matching_offer(reply, ieee, url, installed, source):
+def matching_candidate_offer(reply, ieee, url):
     offer = reply.get('data') or {}
     return (reply.get('status') == 'ok' and offer.get('id') == ieee
             and offer.get('update_available') is True and offer.get('source') == url
-            and installed == source)
+            and offer.get('downgrade') is not True)
+
+
+def matching_offer(reply, ieee, url, installed, source):
+    return matching_candidate_offer(reply, ieee, url) and installed == source
 
 
 def read_profile(site_path, profile_path):
@@ -282,7 +286,7 @@ def run(site_path, profile_path, confirm_ieee):
                         budget_seconds=profile.get('check_budget_seconds', 1800))
         if transient_nonresponse(check):
             raise RetryableQualification('Device did not respond within the qualification budget')
-        if not matching_offer(check, ieee, url, 1, 1):
+        if not matching_candidate_offer(check, ieee, url):
             raise RuntimeError('The device did not confirm the exact expected OTA offer')
         source = discover_offer_source(bridge, device, url, destination)
         if source is None:
