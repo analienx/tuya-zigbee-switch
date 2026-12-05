@@ -26,7 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.CANDIDATE }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           path: control
           persist-credentials: false
       - uses: actions/checkout@v4
@@ -119,7 +119,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.CANDIDATE }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           path: control
           persist-credentials: false
       - uses: actions/download-artifact@v4
