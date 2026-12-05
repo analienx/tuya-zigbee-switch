@@ -410,10 +410,21 @@ int main(int argc, char **argv) {
         assert(rejected_requests == 1 && !last_prefer && last_floor == 118 && !parent.attempts);
         assert(!parentWatchdog && PRE_PARENT_FIRST_WHEN_REJOIN && NWK_NEIGHBORTBL_ADD_LQITHRESHOLD == 69);
         parent_select();
-        forced_busy = true;
+        stack_busy = true;
         advance(1000);
         assert(!requests && !parent.attempts && !parentWatchdog);
         assert(PRE_PARENT_FIRST_WHEN_REJOIN && NWK_NEIGHBORTBL_ADD_LQITHRESHOLD == 69);
+    } else if (!strcmp(scenario, "parent_owned_scan")) {
+        g_sensorAppCtx.linkDown = true;
+        app_rejoinSchedule(100);
+        advance(100);
+        assert(requests == 1 && full_scans == 1 && last_floor == 118);
+        inflight_until = now_ms + 2300;
+        advance(2000);
+        assert(requests == 1 && parent.attempts == 1 && parentWatchdog);
+        assert(!PRE_PARENT_FIRST_WHEN_REJOIN && NWK_NEIGHBORTBL_ADD_LQITHRESHOLD == 118);
+        zg_parent_restore(); /* Asynchronous terminal callback. */
+        assert(!parentWatchdog && PRE_PARENT_FIRST_WHEN_REJOIN && NWK_NEIGHBORTBL_ADD_LQITHRESHOLD == 69);
     } else if (!strcmp(scenario, "parent_timer_pool")) {
         start();
         no_timers = true;

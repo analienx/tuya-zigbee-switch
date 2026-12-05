@@ -88,6 +88,58 @@ WRITE_HANDLERS = """_CODE_ZCL_ static status_t sdk_write_attributes(zclIncoming_
 """
 
 
+READ_HANDLER = """_CODE_ZCL_ static u16 sdk_read_payload(zclIncoming_t *cmd, zclReadCmd_t *read, u8 *out, u16 capacity)
+{
+    u16 length = 0;
+    for (u8 i = 0; i < read->numAttr; ++i) {
+        u8 status;
+        u16 id = read->attrID[i];
+        zclAttrInfo_t *attr = zcl_attrRead(cmd->msg->indInfo.dst_ep, cmd->msg->indInfo.cluster_id, id, &status);
+        u16 size = attr ? zcl_getAttrSize(attr->type, attr->data) : 0;
+        u32 record = attr ? 4u + size : 3u;
+        if (record > capacity - length) return 0xffff;
+        if (out) {
+            out[0] = LO_UINT16(id);
+            out[1] = HI_UINT16(id);
+            out[2] = status;
+            if (attr) {
+                out[3] = attr->type;
+                memcpy(out + 4, attr->data, size);
+            }
+            out += record;
+        }
+        length += record;
+    }
+    return length;
+}
+
+_CODE_ZCL_ status_t zcl_readHandler(zclIncoming_t *pCmd)
+{
+    g_sysDiags.lastMessageLQI = pCmd->msg->indInfo.lqi;
+    g_sysDiags.lastMessageRSSI = pCmd->msg->indInfo.rssi;
+    zclReadCmd_t *read = zcl_parseInReadCmd(pCmd);
+    if (!read) return ZCL_STA_INSUFFICIENT_SPACE;
+    pCmd->attrCmd = read;
+    if (!pCmd->msg->indInfo.security_status) return ZCL_STA_FAILURE;
+    u16 length = sdk_read_payload(pCmd, read, NULL, 0xfffe);
+    if (length == 0xffff) return ZCL_STA_INSUFFICIENT_SPACE;
+    u8 *out = ev_buf_allocate(length);
+    if (!out) return ZCL_STA_INSUFFICIENT_SPACE;
+    u8 status = ZCL_STA_INSUFFICIENT_SPACE;
+    length = sdk_read_payload(pCmd, read, out, length);
+    if (length != 0xffff) {
+        epInfo_t dst;
+        sdk_reply_target(&dst, pCmd, APS_TX_OPT_ACK_TX);
+        status = zcl_sendCmd(pCmd->msg->indInfo.dst_ep, &dst, pCmd->msg->indInfo.cluster_id,
+                             ZCL_CMD_READ_RSP, FALSE, !pCmd->hdr.frmCtrl.bf.dir, TRUE,
+                             pCmd->hdr.manufCode, pCmd->hdr.seqNum, length, out);
+    }
+    ev_buf_free(out);
+    return status == ZCL_STA_SUCCESS ? ZCL_STA_CMD_HAS_RESP : status;
+}
+"""
+
+
 def sources(zcl, header):
     zcl = compact_discovery(compact_header(zcl))
     header = once(header, '''typedef struct {
@@ -105,6 +157,7 @@ def sources(zcl, header):
         old = function(zcl, name)
         body = old.split('\n{')[0] + f'\n{{\n    return sdk_write_attributes(pCmd, {argument});\n}}'
         zcl = once(zcl, old, (WRITE_HANDLERS + '\n' if argument == 'FALSE' else '') + body)
+    zcl = once(zcl, function(zcl, 'zcl_readHandler'), READ_HANDLER.rstrip())
     return {ZCL: zcl, HEADER: header}
 
 

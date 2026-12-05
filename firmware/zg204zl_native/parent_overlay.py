@@ -18,14 +18,20 @@ def scheduler_sources(source):
                   '#include "parent_runtime.inc"')
     source = once(source, 'static void app_rejoinReset(void) {',
                   'static void app_rejoinReset(void) {\n    zg_parent_restore();')
-    source = once(source, 'static s32 app_rejoinDefer(void) {',
-                  'static s32 app_rejoinDefer(void) {\n    zg_parent_restore();')
+    source = once(source, '    if (app_rejoinBusy())\n        return app_rejoinDefer();',
+                  '''    if (app_rejoinBusy()) {
+        /* A full-mask scan can outlast the first two-second timer. Its
+         * accepted request still owns the SDK settings until completion. */
+        if (!parentWatchdog || !zb_isUnderRejoinMode()) zg_parent_restore();
+        return app_rejoinDefer();
+    }''')
     source = once(source,
                   '    if (zb_rejoinReq(app_rejoinChannelMask(), g_bdbAttrs.scanDuration) != RET_OK)\n'
                   '        return app_rejoinDefer();',
                   '    parent_select();\n'
-                  '    if (zb_rejoinReq(app_rejoinChannelMask(), g_bdbAttrs.scanDuration) != RET_OK)\n'
-                  '        return app_rejoinDefer();\n    parent_accepted();')
+                  '    if (zb_rejoinReq(app_rejoinChannelMask(), g_bdbAttrs.scanDuration) != RET_OK) {\n'
+                  '        zg_parent_restore();\n        return app_rejoinDefer();\n'
+                  '    }\n    parent_accepted();')
     source = once(source, '        pendingRejoinDueMs = rtcMs + first_ms;',
                   '        pendingRejoinDueMs = rtcMs + first_ms;\n'
                   '        pendingRejoinLimitMs = first_ms > 300000u ? 300000u : first_ms;')

@@ -41,12 +41,12 @@ typedef u8 status_t;
 #define ACCESS_CONTROL_EXT_MASK 7
 typedef struct {union {u16 shortAddr;u8 ext[8];} dstAddr;u16 profileId,aliasSrcAddr;
     u8 useAlias,aliasSeqNum,dstAddrMode,dstEp,txOptions,radius;} epInfo_t;
-typedef struct {u16 cluster_id,profile_id,src_short_addr;u8 dst_ep,src_ep,security_status;} ind_t;
+typedef struct {u16 cluster_id,profile_id,src_short_addr;u8 dst_ep,src_ep,security_status,lqi;s8 rssi;} ind_t;
 typedef struct {ind_t indInfo;} apsdeDataInd_t;
 typedef union {u8 byte;struct {u8 type:2,manufSpec:1,dir:1,disDefResp:1,reserved:3;} bf;} zclFrmCtrl_t;
 typedef struct {u16 manufCode;zclFrmCtrl_t frmCtrl;u8 seqNum,cmd;} hdr_t;
 typedef struct {apsdeDataInd_t *msg;hdr_t hdr;u8 *pData;u16 dataLen;void *attrCmd;} zclIncoming_t;
-typedef struct {u16 id;u8 type,access;} zclAttrInfo_t;
+typedef struct {u16 id;u8 type,access;u8 *data;} zclAttrInfo_t;
 typedef struct {const zclAttrInfo_t *attrTable;u8 attrNum;} clusterInfo_t;
 typedef struct {u16 startAttr;u8 maxAttrIDs;} zclDiscoverAttrCmd_t;
 typedef struct {u16 attrID;u8 dataType;} zclDiscoverAttrInfo_t;
@@ -81,7 +81,8 @@ def parent_write_protocol(sdkroot):
     header = (sdkroot / parent_sdk_overlay.HEADER).read_text()
     parent = parent_sdk_overlay.sources(release, header)[sdk.ZCL]
     structs = '\n'.join(re.search(r'typedef struct \{[^}]*\} ' + name + r';', header).group()
-                        for name in ('zclWriteRec_t', 'zclWriteCmd_t', 'zclWriteRspStatus_t', 'zclWriteRspCmd_t'))
+                        for name in ('zclWriteRec_t', 'zclWriteCmd_t', 'zclWriteRspStatus_t', 'zclWriteRspCmd_t',
+                                     'zclReadCmd_t', 'zclReadRspStatus_t', 'zclReadRspCmd_t'))
     legacy_report = '\n'.join(re.search(r'typedef struct \{[^}]*\} ' + name + r';', header).group()
                               for name in ('zclReport_t', 'zclReportCmd_t'))
     src = STUB + structs + legacy_report + r"""
@@ -89,7 +90,21 @@ def parent_write_protocol(sdkroot):
 #define ZCL_CMD_WRITE 2
 #define ZCL_CMD_WRITE_RSP 4
 #define ZCL_CMD_WRITE_NO_RSP 5
+#define ZCL_CMD_READ_RSP 1
+#define ZCL_STA_FAILURE 1
+#define ZCL_STA_UNSUPPORTED_ATTRIBUTE 0x86
+#define ZCL_STA_WRITE_ONLY 0x8f
+#define ZCL_STA_INVALID_FIELD 0x85
+#define ACCESS_CONTROL_READ 1
 typedef zclWriteCmd_t report_record_t;
+static struct { u8 lastMessageLQI; s8 lastMessageRSSI; } g_sysDiags;
+static u8 value[] = {2, 0x51, 0x86};
+static zclAttrInfo_t readable[] = {{1, 0x20, 1, value}, {2, 0x21, 1, value},
+                                  {3, 0x41, 1, value}, {4, 0x20, 0, value}, {5, 0x20, 1, NULL}};
+static zclAttrInfo_t *zcl_findAttribute(u8 ep, u16 cluster, u16 id) {
+    if (ep != 1 || cluster != 0xfc70) abort();
+    return id >= 1 && id <= 5 ? &readable[id - 1] : NULL;
+}
 static u16 zcl_getAttrSize(u8 type, u8 *data) {
     return type == 0x41 ? (u16)(1 + data[0]) : type == 0x21 ? 2 : 1;
 }
@@ -102,11 +117,13 @@ static u8 zcl_attrWrite(u8 endpoint, u16 cluster, zclWriteRec_t *record, bool ap
     return 0;
 }
 """
-    for name in ('zcl_buildHdr', 'zcl_sendCmd', 'zcl_writeRsp', 'zcl_parseInWriteCmd'):
+    for name in ('zcl_buildHdr', 'zcl_sendCmd', 'zcl_writeRsp', 'zcl_parseInWriteCmd',
+                 'zcl_attrRead', 'zcl_parseInReadCmd', 'zcl_readRsp'):
         src += '\n' + sdk.function(original, name)
-    for name in ('sdk_reply_target', 'sdk_write_attributes', 'zcl_writeHandler', 'zcl_writeUndividedHandler'):
+    for name in ('sdk_reply_target', 'sdk_write_attributes', 'zcl_writeHandler', 'zcl_writeUndividedHandler',
+                 'sdk_read_payload', 'zcl_readHandler'):
         src += '\n' + sdk.function(parent, name)
-    for name in ('zcl_writeHandler', 'zcl_writeUndividedHandler', 'zcl_parseInReportCmd'):
+    for name in ('zcl_writeHandler', 'zcl_writeUndividedHandler', 'zcl_parseInReportCmd', 'zcl_readHandler'):
         src += '\n' + sdk.function(original, name).replace(name, 'legacy_' + name, 1)
     revised_report = sdk.function(parent, 'zcl_parseInReportCmd')
     src += '\n' + revised_report.replace('zclReportCmd_t', 'report_record_t')
@@ -141,6 +158,21 @@ unsigned run_write(int candidate, int mode, int failures, int secure, int direct
     memcpy(out+5,epdata,17);memcpy(out+22,wire,outlen);
     return 22+outlen;
 }
+unsigned run_read(int candidate, int count, int secure, int direction, int allocation, u8 *out) {
+    allocs=sent=outlen=live=0;fail_at=allocation;
+    u8 request[] = {1,0,2,0,3,0,4,0,5,0,0xff,0xff,1,0};
+    apsdeDataInd_t msg={.indInfo={.cluster_id=0xfc70,.profile_id=0x104,.src_short_addr=0x1234,
+                                 .dst_ep=1,.src_ep=2,.security_status=secure,.lqi=75,.rssi=-68}};
+    zclIncoming_t cmd={.msg=&msg,.hdr={.manufCode=0x1141,.seqNum=0x81},.pData=request,.dataLen=count*2};
+    cmd.hdr.frmCtrl.bf.dir=direction;
+    u8 status = candidate ? zcl_readHandler(&cmd) : legacy_zcl_readHandler(&cmd);
+    out[0]=status;out[1]=sent;out[2]=g_sysDiags.lastMessageLQI;out[3]=(u8)g_sysDiags.lastMessageRSSI;
+    ev_buf_free(cmd.attrCmd);
+    out[4]=live;
+    if (!sent) return 5;
+    memcpy(out+5,epdata,17);memcpy(out+22,wire,outlen);
+    return 22+outlen;
+}
 """
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
@@ -162,6 +194,24 @@ unsigned run_write(int candidate, int mode, int failures, int secure, int direct
                                 outputs.append(buffer.raw[:size])
                             assert outputs[0] == outputs[1], (mode, failures, secure, direction, allocation)
         print('v0159 write and report parity passed', flush=True)
+        lib.run_read.argtypes = [C.c_int] * 5 + [C.c_void_p]
+        for count in range(8):
+            for secure in (0, 1, 2):
+                for direction in (0, 1):
+                    for allocation in range(5):
+                        args = (count, secure, direction, allocation)
+                        outputs = []
+                        for candidate in (0, 1):
+                            buffer = C.create_string_buffer(100)
+                            length = lib.run_read(candidate, *args, buffer)
+                            outputs.append(buffer.raw[:length])
+                        # The new path owns three allocations; the old path used four.
+                        if allocation != 4:
+                            assert outputs[0] == outputs[1], (args, outputs)
+                        else:
+                            assert outputs[1][1] == int(bool(secure)), (args, outputs)
+                        assert not outputs[0][4] and not outputs[1][4]
+        print('v0159 read parity passed through the APS handoff', flush=True)
 
 def protocol(sdkroot):
     raw=(sdkroot/sdk.ZCL).read_text()
