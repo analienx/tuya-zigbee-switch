@@ -1,0 +1,177 @@
+name: ZG-204Z PIR-only native candidate
+
+on:
+  pull_request:
+    paths:
+      - firmware/zg204zl_native/**
+      - firmware/zg204zl_reliability/**
+      - helper_scripts/flash_zg204.py
+      - helper_scripts/zg204zl_z2m_refresh.py
+      - helper_scripts/flash_zg204z.py
+      - helper_scripts/flash_zg204zl.py
+      - helper_scripts/telink_swire_recovery.py
+      - zigbee2mqtt/converters/zg204zl_native.mjs
+      - .github/workflows/zg204z-native.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+      VARIANT: v0159
+      FILE_VERSION: '01593001'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: control
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: pvvx/ZigbeeTLc
+          ref: c249d8a7caddb5012d06aba580d4a53d1957f9c1
+          path: upstream
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Apply pinned source and install pinned SDK/compiler
+        run: |
+          test "$(git -C control rev-parse HEAD)" = "$CANDIDATE"
+          mkdir -p evidence
+          python control/firmware/zg204zl_native/apply_native.py --source upstream > evidence/native-overlay.json
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends make unzip bzip2 libc6-i386 lib32z1
+          make -C upstream install
+          python control/firmware/zg204zl_native/specialize_ota.py --source upstream > evidence/ota-client.json
+          python control/firmware/zg204zl_native/startup_diagnostic.py --source upstream --profile v0156-safe-switches > evidence/diagnostic-overlay.json
+          python control/firmware/zg204zl_native/adaptive_overlay.py --source upstream > evidence/adaptive-overlay.json
+          python control/firmware/zg204zl_native/adaptive_crc.py --source upstream > evidence/adaptive-crc.json
+          if [ "$VARIANT" = v0158 ] || [ "$VARIANT" = v0159 ]; then
+            python control/firmware/zg204zl_native/release_overlay.py --source upstream > evidence/release-overlay.json
+          fi
+          if [ "$VARIANT" = v0159 ]; then
+            python control/firmware/zg204zl_native/parent_overlay.py --source upstream --base-manifest evidence/release-overlay.json > evidence/parent-overlay.json
+          fi
+          python control/firmware/zg204zl_native/pir_only_overlay.py --source upstream --base-manifest evidence/parent-overlay.json > evidence/pir-only-overlay.json
+      - name: Compile adaptive candidate
+        run: |
+          link_flags="--gc-sections -nostartfiles -Map=build/ZG204Z.map"
+          if [ "$VARIANT" = v0159 ]; then
+            link_flags="$link_flags --wrap=af_aps_data_entry"
+          fi
+          make -C upstream -f makefile \
+            -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/sdk-size.mk" \
+            -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/app-size.mk" \
+            -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/compact-protocol.mk" \
+            -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/storage-size.mk" \
+            -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/native-size.mk" \
+            -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/unity.mk" \
+            -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/safe-switches.mk" \
+            -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/adaptive-size.mk" \
+            ADAPTIVE_SIZE_PROFILE=reference \
+            -j2 PROJECT_NAME=ZG204Z POJECT_DEF="-DBOARD=BOARD_ZG204Z" \
+            VERSION_BIN="_$VARIANT" ZNAME="HOBEIAN:ZG-204Z-z" \
+            LNK_FLAGS="$link_flags" > evidence/build.log 2>&1 || { tail -100 evidence/build.log; exit 1; }
+          cp upstream/bin/*"$VARIANT".bin upstream/bin/*"$FILE_VERSION"* evidence/
+          cp upstream/build/ZG204Z.{elf,map,lst} evidence/
+          python control/firmware/zg204zl_native/size_report.py --image "evidence/ZG204Z_$VARIANT.bin" --map evidence/ZG204Z.map --output evidence/size.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          size = json.loads(Path('evidence/size.json').read_text())
+          print('Top linked objects:', list(size['objects'].items())[:25])
+          PY
+      - name: Verify native and OTA image integrity, linked code and RAM
+        run: |
+          python control/firmware/zg204zl_native/verify_pir_only.py --directory evidence --source-commit "$CANDIDATE"
+          python -m unittest discover -s control/firmware/zg204zl_native -p 'test_pir_only.py' -v
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zg204z-v0159-evidence-${{ env.CANDIDATE }}
+          path: |
+            evidence/*.json
+            evidence/*.log
+            evidence/*.lst
+            evidence/*.map
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: zg204z-v0159-build-${{ env.CANDIDATE }}
+          path: |
+            evidence/ZG204Z_v0159.bin
+            evidence/1141-0240-01593001-ZG204Z.zigbee
+            evidence/manifest.json
+            evidence/size.json
+            evidence/pir-only-overlay.json
+          retention-days: 7
+          if-no-files-found: error
+  wired-bench:
+    needs: build
+    runs-on: ubuntu-24.04
+    env:
+      CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: control
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: zg204z-v0159-build-${{ env.CANDIDATE }}
+          path: first
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: zg204zl-v0159-hardware-unqualified-93f4ea654065a3d6fb5deb0b1fcf6b008a14fce2
+          run-id: 47498273451
+          github-token: ${{ github.token }}
+          path: lux
+      - name: Verify hosted artifact and assemble kit
+        run: |
+          test "$(git -C control rev-parse HEAD)" = "$CANDIDATE"
+          python - <<'PY'
+          import hashlib, json, os, sys
+          from pathlib import Path
+          a = Path('first')
+          manifest = json.loads((a/'manifest.json').read_text())
+          if manifest['sourceCommit'] != os.environ['CANDIDATE'] or manifest.get('status') != 'HOSTED_BUILD_IMAGE_VERIFIED_NOT_HARDWARE_APPROVED':
+              raise SystemExit('Manifest source or verification mismatch')
+          for k in ('native','ota'):
+              spec = manifest[k]
+              raw = (a/spec['file']).read_bytes()
+              if (len(raw) != spec['bytes'] or hashlib.sha256(raw).hexdigest() != spec['sha256']):
+                  raise SystemExit('Image integrity failure')
+          if hashlib.sha256((a/'pir-only-overlay.json').read_bytes()).hexdigest() != manifest['patchedSourcesManifestSha256']:
+              raise SystemExit('Board overlay digest mismatch')
+          pin = {'hostedBuildVerified': True, 'manifest': manifest}
+          (a/'zg204z_pin.json').write_text(json.dumps(pin,indent=2)+'\n')
+          sys.path.insert(0,'control/helper_scripts')
+          import flash_zg204z
+          profiles = flash_zg204z.read_pin(a/'zg204z_pin.json')
+          flash_zg204z.verify_image(a/manifest['native']['file'],profiles['v0159'])
+          PY
+          mkdir kit
+          cp first/{ZG204Z_v0159.bin,manifest.json,zg204z_pin.json} kit/
+          cp first/{size.json,pir-only-overlay.json} kit/
+          cp lux/ZG204ZL_v0159.bin kit/
+          cp control/helper_scripts/{flash_zg204,flash_zg204z,flash_zg204zl,telink_swire_recovery,zg204zl_z2m_refresh}.py kit/
+          PYTHONPATH=kit python -c "import flash_zg204; from pathlib import Path; flash_zg204.load_profiles(Path('kit'))"
+          cp control/docs/flashing/zg204z_launcher.md kit/README.md
+          cp control/docs/flashing/swire/AGENTS.md kit/AGENTS.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zg204-universal-v0159-wired-bench-${{ env.CANDIDATE }}
+          path: kit/
+          if-no-files-found: error
