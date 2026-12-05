@@ -99,3 +99,32 @@ def await_offer_state(bridge, target, url, source, destination, *, seconds=20,
             bridge.next_message(deadline)
         except TimeoutError:
             return False
+
+
+def source_build(version, destination):
+    """Decode a native forward OTA version; never accept an arbitrary image type."""
+    if (type(version) is not int or version & 0xffff != 0x3001
+            or not 0x01403001 <= version < destination):
+        raise ValueError('Live source is not an eligible native forward OTA version')
+    return f'3001-{version >> 16:04x}'
+
+
+def discover_offer_source(bridge, target, url, destination, *, seconds=20,
+                          clock=time.monotonic):
+    """Bind the reported source to this attempt's unique, verified image URL."""
+    deadline = clock() + seconds
+    while True:
+        state = bridge.updates.get(target) or {}
+        if state.get('latest_source') == url and state.get('state') == 'available':
+            version = state.get('installed_version')
+            if state.get('latest_version') == destination and version is not None:
+                source_build(version, destination)
+                return version
+            if state.get('latest_version') not in (None, destination):
+                raise ValueError('Live offer destination differs from verified image')
+        if clock() >= deadline:
+            return None
+        try:
+            bridge.next_message(deadline)
+        except TimeoutError:
+            return None
