@@ -650,10 +650,8 @@ def cmd_status(site, args):
 
 def cmd_independent_batch(site, args, targets):
     """Start independent workers without a successful-peer prerequisite."""
-    from bseed_network_campaign_lock import independent_policy, MULTI_SLOTS
-    slots = site.get('parallel_ota_max', 3)
-    if type(slots) is not int or slots not in MULTI_SLOTS:
-        raise Refused('Independent batch requires a 3..5-slot site capacity')
+    from bseed_network_campaign_lock import independent_policy, fleet_slot_limit, fleet_worker_count
+    slots = fleet_slot_limit(site)
     if not targets or len({name.casefold() for name, _ in targets}) != len(targets):
         raise Refused('Independent batch requires distinct target names')
     def worker(target):
@@ -675,7 +673,7 @@ def cmd_independent_batch(site, args, targets):
             return {'device': device, 'status': 'failed', 'exit': 2, 'reason': str(exc)}
     from concurrent.futures import as_completed
     results = []
-    with ThreadPoolExecutor(max_workers=min(slots, len(targets))) as pool:
+    with ThreadPoolExecutor(max_workers=fleet_worker_count(slots, len(targets))) as pool:
         futures = [pool.submit(worker, target) for target in targets]
         for future in as_completed(futures):
             result = future.result()

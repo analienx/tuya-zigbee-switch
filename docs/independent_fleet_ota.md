@@ -5,13 +5,16 @@ Use a private site profile (never commit household addresses, credentials or fir
 ```json
 {
   "parallel_ota_policy": "independent",
-  "parallel_ota_max": 3
+  "parallel_ota_max": 0
 }
 ```
 
 This policy applies to newly planned same-role campaigns using the shared
-coordinator authority. The capacity is three unless the site explicitly
-selects four or five; per-transfer response pacing is enforced. A device
+coordinator authority. Zero (also the default when omitted under independent policy)
+means no configured concurrency ceiling. A positive integer of at least
+three is an optional operator limit; the lowest positive limit among
+active independent owners applies. The legacy explicit 1–5-slot contracts
+are unchanged. Per-request response pacing is enforced. A device
 does not need to be named in another device's static peer list. Every
 campaign keeps its own IEEE, exact image SHA, work directory, token,
 transaction and verification evidence. No relay-OFF fallback is introduced.
@@ -30,8 +33,8 @@ transaction and verification evidence. No relay-OFF fallback is introduced.
 * Launch multiple same-role devices with the socket migration queue command
   and `--to same` (or exact `--target NAME=same` entries). In independent
   mode each worker plans, publishes, qualifies, transfers, and verifies
-  separately; another target's failure cannot stop it. A site with three
-  slots starts up to three workers simultaneously. Use `--replan` only for
+  separately; another target's failure cannot stop it. A site with a positive limit
+  bounds simultaneous workers; an unlimited site launches every target. Use `--replan` only for
   unflashed plans; saved legacy plans do not silently change authority.
 * The direct autopilot `run-many` starts all eligible workers without a
   mandatory launch stagger. Optional explicit staggering remains available.
@@ -43,3 +46,15 @@ exact firmware identity, and retain its hardware-specific acceptance gates.
 The ZG-204ZL experimental runner lives on its firmware development branch
 and requires its own integration with this policy. No firmware image bytes
 or global Zigbee2MQTT settings are changed by this patch.
+
+
+## Pacing and migration
+
+Unlimited ownership does not imply infinite radio bandwidth. Each newly
+admitted independent transfer uses at least 1800 ms per block, rising by
+600 ms per admitted active target (maximum 10000 ms, the transport API's
+limit). Configured slower pacing is retained. This is admission-time pacing,
+not live radio feedback: existing requests cannot be retuned mid-transfer.
+For heavily loaded meshes set a positive operator limit or explicit stagger.
+No new lease may silently downgrade the safety contract of a running
+explicit/legacy owner. Finish or reconcile those owners before migrating.

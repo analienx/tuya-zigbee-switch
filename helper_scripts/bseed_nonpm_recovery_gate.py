@@ -47,6 +47,7 @@ def is_exact_entrance_r20_operator_risk(profile, roles, transition):
             all(profile.get(key) == value for key, value in ENTRANCE_R20.items()) and
             profile.get('require_pm') is False and
             profile.get('force_test_transition') is False and
+            profile.get('parallel_ota_policy', 'explicit') == 'explicit' and
             not profile.get('parallel_ota_max') and not profile.get('concurrent_ota_ieees'))
 
 
