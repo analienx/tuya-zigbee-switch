@@ -1,5 +1,12 @@
 # Repository agent instructions
 
+For independently authorized same-role fleet OTA, prefer the site-wide
+[independent admission policy](docs/independent_fleet_ota.md). A failed or
+slow target must not serialize unrelated eligible targets when capacity is
+available. Preserve exact-device locks, radio capacity, image verification,
+relay state, and specialized topology/recovery gates. Never delete or rewrite
+an active legacy lease to switch policy.
+
 For Zigbee firmware flashing, OTA, device role changes, stock-to-custom conversions and recovery, **read `skills/bseed-zigbee-ota/SKILL.md` first** and follow its safety and evidence gates. Consult `docs/bseed_targeted_ota_runner.md` and the latest device-specific incident record before using live credentials or modifying hardware. Use local, profile-driven tooling rather than inventing ad hoc one-off scripts.
 
 For wired Telink recovery or optional SWire readback, also load the dedicated
