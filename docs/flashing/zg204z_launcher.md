@@ -18,11 +18,52 @@ The dedicated [hosted workflow](../../.github/workflows/zg204z-native.yml)
 requires one successful build from the exact candidate SHA, with native and
 OTA image integrity, source-overlay, RAM and regression checks. Independent
 reproduction is optional for development candidates. Only its final
-`zg204z-v0159-wired-bench-<SHA>` kit contains the checked image pin. It is
+`zg204-universal-v0159-wired-bench-<SHA>` kit contains the checked image pin. It is
 hardware-unqualified, not a released image. Do not copy the ZG-204ZL binary
 or rename/relabel it.
 
-Extract the verified kit and use Python 3.12 with pyserial:
+## Universal native PIR update
+
+Extract the verified dual-image kit and use Python 3.12 with pyserial:
+
+```powershell
+py -3.12 .\flash_zg204.py COM3
+```
+
+This is the preferred entry point for both ZG-204ZL and ZG-204Z. It checks
+both image pins, stops the CPU, checks the installed application identity
+and flash geometry, and selects the corresponding verified v0159 image
+inside the same port guard. It accepts known forward native source versions,
+refuses newer or unrelated firmware, and never programs an image belonging
+to a different board. If the board and version are already current, it
+compares the existing application instead of programming it; a mismatch
+is an inspection stop rather than an implicit rewrite.
+
+Optional `--ieee` pins the expected physical device. A private
+`devices.json` beside the launcher (or `--inventory PATH`) maps exact IEEE
+strings to objects containing `name` and `board` (ZG-204Z or ZG-204ZL).
+The inventory can resolve the shared stock header when the stable factory
+identity matches exactly one entry, and also detects a conflict between a
+native image type and the known physical board. Never commit household
+inventory. If stock identity is not in the inventory, provide the physically
+confirmed `--stock-board` and exact `--ieee`. The two stock header sizes
+alone are not reliable proof of the presence or absence of lux hardware.
+
+`py -3.12 .\flash_zg204.py COM3 --verify-only` rechecks a recorded
+attempted write without erase/programming. Do not use it to start a new
+update. If the old board is still attached and the installed version is
+already current, the normal command performs a no-write comparison.
+
+The dual kit reuses the already hosted, hash-pinned ZG-204ZL v0159 binary
+rather than requiring another independent compilation of that same image.
+The historical artifact must remain available, or be replaced with a
+verified artifact of the same pinned bytes. Each distinct board image is
+still independently validated against its own identity and checksum.
+
+## Dedicated PIR-only entry point
+
+For explicit board-specific stock conversion, the older dedicated launcher
+also remains available:
 
 ```powershell
 py -3.12 .\flash_zg204z.py COM3 --confirm-pir-only-board --ieee <device-IEEE-from-Zigbee2MQTT>
