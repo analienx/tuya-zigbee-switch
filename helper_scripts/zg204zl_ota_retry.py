@@ -74,3 +74,28 @@ def qualify(bridge, *, target, ieee, index_url, token, save, probe,
     if last is None:
         raise TimeoutError('No OTA qualification request fit within the retry budget')
     return last
+
+
+def await_offer_state(bridge, target, url, source, destination, *, seconds=20,
+                      clock=time.monotonic):
+    """The check response can precede the device's update-state publication.
+
+    The publisher URL is unique to this attempt. Never use another offer's
+    installed-version state or accept a retained status for a different URL.
+    """
+    deadline = clock() + seconds
+    while True:
+        state = bridge.updates.get(target) or {}
+        if state.get('latest_source') == url:
+            if (state.get('installed_version'), state.get('latest_version'),
+                    state.get('state')) == (source, destination, 'available'):
+                return True
+            if (state.get('installed_version') not in (None, source) or
+                    state.get('latest_version') not in (None, destination)):
+                raise ValueError('OTA offer state contradicts pinned version')
+        if clock() >= deadline:
+            return False
+        try:
+            bridge.next_message(deadline)
+        except TimeoutError:
+            return False
