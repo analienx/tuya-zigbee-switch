@@ -86,8 +86,10 @@ def updates(root):
     cb = once(read('zcl_appCb.c'),
               '#if defined(ZCL_ILLUMINANCE_LEVEL_SENSING) && defined(ZCL_OCCUPANCY_SENSING)',
               '#ifdef ZCL_OCCUPANCY_SENSING')
+    recovery = once(read('zb_appCb.c'), '#if BOARD != BOARD_ZG204ZL',
+                    '#if BOARD != BOARD_ZG204ZL && BOARD != BOARD_ZG204Z')
     return {'version_cfg.h': version, 'app_cfg.h': app, 'board_zg204zl.h': board,
-            'nc_port_tlsr.c': port, 'zcl_appCb.c': cb}
+            'nc_port_tlsr.c': port, 'zcl_appCb.c': cb, 'zb_appCb.c': recovery}
 
 
 def apply(source, base_manifest):
