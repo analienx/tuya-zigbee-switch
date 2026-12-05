@@ -431,6 +431,14 @@ int main(int argc, char **argv) {
         advance(100);
         assert(requests == 1 && last_prefer && last_floor == 69 && !parentWatchdog);
         assert(!timerMotionCooldownEvt && !motionRetryReady);
+    } else if (!strcmp(scenario, "parent_watchdog_replaced")) {
+        start();
+        advance(2100); /* The first SDK attempt ends without a terminal callback. */
+        assert(requests == 2 && parentWatchdog && last_floor == 94);
+        unsigned watchdogs = 0;
+        for (unsigned i = 0; i < sizeof(timers) / sizeof(timers[0]); ++i)
+            if (timers[i].active && timers[i].cb == parent_watchdog) ++watchdogs;
+        assert(watchdogs == 1 && parentWatchdog->timeout == 15000);
 #endif
 #else
     } else if (!strcmp(scenario, "first_retry_allocation")) {

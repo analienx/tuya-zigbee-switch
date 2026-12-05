@@ -219,8 +219,10 @@ previous parent's measured cost is unknown, above 2, or rescan mode is active.
 Later requests use 69. A good previous parent and a button-initiated request
 use the SDK defaults. Three parent losses in an hour enable rescan mode, which
 ends after six hours without a loss. The sensor restores SDK defaults after
-terminal events, a busy/refused request, or a watchdog at 15 seconds. When the
-timer pool cannot reserve the watchdog, the request uses the defaults.
+terminal events, a refusal, or a watchdog at 15 seconds. An accepted rejoin
+holds its settings if the scheduler finds that its scan is still running.
+When a retry starts after a missed terminal callback, it replaces the previous
+watchdog. If the timer pool cannot reserve one, the request uses the defaults.
 
 The new deadline cap applies to v0159. If the RTC moves backward while a retry
 is waiting for a timer slot, the remaining delay cannot exceed the original
@@ -233,9 +235,10 @@ the first failure. The firmware adds no scans, polling or battery samples
 for diagnostics. Active migration is reserved for v0160, subject to Phase 1
 hardware observations and a joined-rejoin probe.
 
-The hosted workflow generates the candidate release note with the exact source
-SHA, flash bytes, linked application RAM, native image hash, and reproducibility
-result. On hardware, compare far and near parents of both router types, verify
+The hosted workflow packages the native bench binary and release note after two
+builds agree on the native and OTA hashes and patched-source hashes. The note
+records the source SHA, flash and linked application RAM. On hardware, compare
+far and near parents of both router types, verify
 recovery and parent identity, and measure lighting latency and CR2450 current
 including a partly discharged cell. Confirm SWire boot, deadline retention
 across suspend and deep retention, RF and OTA on this image.

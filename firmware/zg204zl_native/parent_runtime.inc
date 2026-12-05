@@ -22,6 +22,9 @@ static s32 parent_watchdog(void *arg) {
 }
 
 static void parent_select(void) {
+    /* A completed SDK request can lose its terminal callback. Retire its
+     * watchdog before a new request acquires the global settings. */
+    if (parentWatchdog) TL_ZB_TIMER_CANCEL(&parentWatchdog);
     bool prefer = parent.manual ||
         zg_parent_prefer(&parent, parent.samples ? rf_lqi2cost(parent.average) : 0, rtcMs);
     u8 floor = zg_parent_floor(prefer, parent.attempts);

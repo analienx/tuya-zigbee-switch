@@ -178,7 +178,8 @@ class SchedulerBehavior(unittest.TestCase):
     @unittest.skipUnless(os.environ.get('ZG204ZL_TEST_PARENT_POLICY'), 'v0159 hosted gate')
     def test_parent_policy_and_deadline(self):
         for scenario in ('backward_clock', 'parent_policy', 'parent_recovery',
-                         'parent_watchdog', 'parent_busy', 'parent_owned_scan', 'parent_timer_pool'):
+                         'parent_watchdog', 'parent_busy', 'parent_owned_scan', 'parent_timer_pool',
+                         'parent_watchdog_replaced'):
             with self.subTest(scenario=scenario):
                 subprocess.run([str(self.binaries['parent']), scenario], check=True, timeout=10)
 
