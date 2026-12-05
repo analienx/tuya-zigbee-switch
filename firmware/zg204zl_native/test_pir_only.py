@@ -191,5 +191,22 @@ class PirOnly(unittest.TestCase):
                 auto.validate_source(header(0x1286,kind,version,size))
 
 
+    def test_live_inventory_matches_factory_ieee_and_exact_fingerprint(self):
+        target='a4c1381122334455'
+        device={'ieee_address':'0x'+target,'type':'EndDevice','interview_state':'SUCCESSFUL',
+                'model_id':'TS0601','manufacturer':'_TZE200_3towulqd','friendly_name':'Sensor'}
+        self.assertEqual(auto.resolve_inventory([device],[target]),{
+            target:{'board':'ZG-204ZL','name':'Sensor'}})
+        for changes in ({'manufacturer':'_TZE200_unknown'},
+                        {'type':'Router'},{'interview_state':'PENDING'},
+                        {'model_id':'ZG-204ZV'},{'ieee_address':'0x1122334455667788'}):
+            with self.assertRaises(ValueError):
+                auto.resolve_inventory([{**device,**changes}],[target])
+        with self.assertRaises(ValueError):
+            auto.resolve_inventory([device,dict(device)],[target])
+        for model, board in [('ZG-204Z-z','ZG-204Z'),('ZG-204ZL-z','ZG-204ZL')]:
+            self.assertEqual(auto.resolve_inventory([{**device,'model_id':model}],[target])[target]['board'],board)
+
+
 if __name__=='__main__':
     unittest.main()
