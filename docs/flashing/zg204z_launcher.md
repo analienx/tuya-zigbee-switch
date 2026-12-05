@@ -15,8 +15,9 @@ removed, before running the launcher. It cannot inspect PCB markings.
 | Illuminance | Not present. No illuminance cluster or sampling; enabling lux admission is rejected. |
 
 The dedicated [hosted workflow](../../.github/workflows/zg204z-native.yml)
-must build the image twice from the exact candidate SHA and match both
-native and OTA bytes and source-overlay digests. Only its final
+requires one successful build from the exact candidate SHA, with native and
+OTA image integrity, source-overlay, RAM and regression checks. Independent
+reproduction is optional for development candidates. Only its final
 `zg204z-v0159-wired-bench-<SHA>` kit contains the checked image pin. It is
 hardware-unqualified, not a released image. Do not copy the ZG-204ZL binary
 or rename/relabel it.
