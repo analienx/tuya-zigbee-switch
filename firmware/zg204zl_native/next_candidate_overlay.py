@@ -106,7 +106,7 @@ def port_source(source):
            g_zcl_illuminanceAttrs.levelStatus == ILSC_ON_TARGET;''', '''    return zg_lux_diag[2] == 1 &&
            (g_zcl_illuminanceAttrs.levelStatus == ILSC_BELOW_TARGET ||
             g_zcl_illuminanceAttrs.levelStatus == ILSC_ON_TARGET);''')
-    source = once(source, '            nc_diagnostics();', '''            uint32_t age = (now - zg_lux_sample_ms) / 1000u;
+    source = once(source, '            nc_diagnostics();', '''            age = (now - zg_lux_sample_ms) / 1000u;
             nc_put16(zg_lux_diag + 7, zg_lux_diag[2] && age < 0xffff ? age : 0xffff);
             nc_diagnostics();''')
     source = once(source, 'const zclAttrInfo_t nc_attrs[4]', 'const zclAttrInfo_t nc_attrs[5]')

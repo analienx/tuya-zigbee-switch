@@ -61,8 +61,14 @@ Linker script and memory map
  .bss.pendingRejoin 0x842525 0x1 ./build/src/zb_appCb.o
  .bss.motionRetryReady 0x842526 0x1 ./build/src/zb_appCb.o
  .bss.nc 0x842528 0x12c ./build/src/nc_all.o
+ .bss.zg_lux_sample_ms
+                0x842654 0x4 ok now generated...
+./build/src/sensor_lx.o
+ .data.zg_lux_diag
+                0x842658 0x9 ./build/src/sensor_lx.o
 ''')
             result = report(path, path)
             self.assertEqual(result['rejoin_application_bss_bytes'], 6)
             self.assertEqual(result['rejoin_pending_symbols_bytes'], {'pendingRejoinDueMs': 4, 'pendingRejoin': 1})
             self.assertEqual(result['new_ram_budgeted_bytes'], 316)
+            self.assertEqual(result['lux_state_symbols_bytes'], {'zg_lux_sample_ms': 4, 'zg_lux_diag': 9})
