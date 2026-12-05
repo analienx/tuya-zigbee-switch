@@ -247,6 +247,30 @@ def _independent_owners(base, network_id):
     return owners
 
 
+def configure_independent_profile(profile, site):
+    """Populate new same-role profiles from the private site-wide policy.
+
+    Never rewrite a saved profile or a running lease. Shared recovery routes
+    retain their explicitly planned topology/role-transition admission.
+    """
+    if not independent_policy(site):
+        return False
+    if (profile.get('preflash_role') != profile.get('postflash_role') or
+            profile.get('stock_router_conversion') or profile.get('force_test_transition')):
+        return False
+    slots = site.get('parallel_ota_max', DEFAULT_FLEET_SLOTS)
+    if type(slots) is not int or slots not in MULTI_SLOTS:
+        raise ValueError('Independent OTA site needs a 3..5-slot capacity')
+    delay = profile.get('response_delay_ms', 0)
+    if type(delay) is not int:
+        raise ValueError('Independent OTA pacing must be an integer')
+    profile.update(parallel_ota_policy=INDEPENDENT_POLICY, parallel_ota_max=slots,
+                   source_rejoin_strategy='none', allow_join_all_fallback=False,
+                   response_delay_ms=max(delay, MULTI_SLOT_MIN_DELAY_MS[slots]))
+    require_profile_authority(profile)
+    return True
+
+
 def independent_peer_ieees(profile):
     """Read-only snapshot for the live OTA guard; acquisition rechecks atomically.
 
