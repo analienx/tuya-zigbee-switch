@@ -6,6 +6,7 @@ on:
       - firmware/zg204zl_native/**
       - firmware/zg204zl_reliability/**
       - helper_scripts/flash_zg204.py
+      - helper_scripts/zg204zl_z2m_refresh.py
       - helper_scripts/flash_zg204z.py
       - helper_scripts/flash_zg204zl.py
       - helper_scripts/telink_swire_recovery.py
@@ -165,7 +166,7 @@ jobs:
           cp first/{ZG204Z_v0159.bin,manifest.json,zg204z_pin.json} kit/
           cp first/{size.json,pir-only-overlay.json} kit/
           cp lux/ZG204ZL_v0159.bin kit/
-          cp control/helper_scripts/{flash_zg204,flash_zg204z,flash_zg204zl,telink_swire_recovery}.py kit/
+          cp control/helper_scripts/{flash_zg204,flash_zg204z,flash_zg204zl,telink_swire_recovery,zg204zl_z2m_refresh}.py kit/
           PYTHONPATH=kit python -c "import flash_zg204; from pathlib import Path; flash_zg204.load_profiles(Path('kit'))"
           cp control/docs/flashing/zg204z_launcher.md kit/README.md
           cp control/docs/flashing/swire/AGENTS.md kit/AGENTS.md
