@@ -442,7 +442,7 @@ def verify_only(port, *, target_device='ZG-204ZL', profiles=None, identity_probe
 
 def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False, auto_refresh=False,
         target_device='ZG-204ZL', profiles=None, header_validator=None, app_only_versions=None,
-        identity_probe=None):
+        identity_probe=None, verify_if_current=False):
     from serial.tools import list_ports
     if skip_backup and version not in (APP_ONLY_VERSIONS if app_only_versions is None else app_only_versions):
         raise RuntimeError('--skip-backup is not qualified for this board and firmware version.')
@@ -517,6 +517,21 @@ def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False, a
                 receipt = swire.read_json(folder / 'before.bin.json')
             if digest(snapshot.read_bytes()) != firmware.sha256:
                 raise RuntimeError('Prepared image changed; write cancelled.')
+            if verify_if_current:
+                if not skip_backup or identity_probe is None:
+                    raise RuntimeError('Current-image verification requires application-only identity evidence')
+                installed = (folder / 'header-00000.bin').read_bytes()
+                if installed == image[:32]:
+                    report('Target header already installed; verifying existing application without writing.')
+                    readback(port, folder / 'after.bin', reader, receipt, report, size=ERASE_END)
+                    after = (folder / 'after.bin').read_bytes()
+                    verify_application(after, image)
+                    check_recorded_identity(identity_probe, port, reader, folder / 'identity-after.bin', receipt, report)
+                    state.update(afterSha256=digest(after), identityPreserved=True, alreadyCurrent=True)
+                    save('VERIFIED')
+                    report('SUCCESS: already current; firmware and factory identity verified. No flash write.')
+                    report('Power-cycle sensor to boot; verify Zigbee operation.')
+                    return folder
             report('[2/4] Writing firmware at 0x00000; erases only 0x00000..0x1FFFF.')
             state['writeAttempted'] = True
             save('WRITING')
