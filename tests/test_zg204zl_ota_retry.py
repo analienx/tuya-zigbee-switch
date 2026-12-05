@@ -132,3 +132,27 @@ def test_contradictory_live_source_is_not_retryable():
                          'latest_version':2,'latest_source':'exact-url'}}
     with pytest.raises(ValueError,match='contradicts'):
         retry.await_offer_state(b,'PIR','exact-url',1,2,clock=c)
+
+
+@pytest.mark.parametrize('version',[0x01483001,0x01563001,0x01573001,0x01583001])
+def test_dynamic_source_is_derived_from_exact_current_offer(version):
+    c = Clock()
+    b = Bridge(c, [])
+    b.updates = {'PIR': {'state':'available','installed_version':version,
+                         'latest_version':0x01593001,'latest_source':'current-url'}}
+    assert retry.discover_offer_source(b,'PIR','current-url',0x01593001,clock=c)==version
+    assert retry.source_build(version,0x01593001)==f'3001-{version >> 16:04x}'
+
+
+@pytest.mark.parametrize('version',[0x01593001,0x01603001,0x01570001,0x01393001,None])
+def test_incompatible_source_is_not_eligible(version):
+    with pytest.raises(ValueError,match='eligible native'):
+        retry.source_build(version,0x01593001)
+
+
+def test_dynamic_discovery_does_not_use_stale_offer():
+    c = Clock()
+    b = Bridge(c, [])
+    b.updates={'PIR':{'state':'available','installed_version':0x01563001,
+                     'latest_version':0x01593001,'latest_source':'previous'}}
+    assert retry.discover_offer_source(b,'PIR','current',0x01593001,clock=c) is None
