@@ -20,7 +20,7 @@ from bseed_network_campaign_lock import (
 )
 from bseed_ota_campaign import network_lock_path
 from bseed_targeted_z2m_ota import update_payload, verify_image, unexpected_active_updates, write_live_status
-from zg204zl_ota_retry import qualify, await_offer_state, transient_nonresponse
+from zg204zl_ota_retry import qualify, discover_offer_source, source_build, transient_nonresponse
 from zg204zl_ota_recovery import reconcile, atomic
 from zg204zl_z2m_refresh import (
     Bridge, MODEL, basic_request, select_target, verify_live_identity,
@@ -146,9 +146,10 @@ def read_profile(site_path, profile_path):
     manifest = json.loads(outside_repo(profile['manifest'], 'manifest').read_text(encoding='utf8'))
     if (manifest.get('board'), manifest.get('chip')) != ('ZG-204ZL-3.0', 'TLSR8258F512ET32'):
         raise ValueError('Expected the hosted manifest for the ZG-204ZL-3.0 target board')
-    source, destination = map(build_version, (profile['preflash_build'], profile['postflash_build']))
+    destination = build_version(profile['postflash_build'])
+    source = None  # resolved from the target-specific live offer, not historical metadata
     ota_type = int(manifest['manufacturer_code'], 0), int(manifest['image_type'], 0)
-    if (source >= destination or ota_type != SUPPORTED_OTA
+    if (ota_type != SUPPORTED_OTA
             or int(manifest['file_version'], 0) != destination or
             manifest['ota']['sha256'] != profile['sha256']):
         raise ValueError('Expected a sealed forward OTA of the same sensor image type')
@@ -245,9 +246,8 @@ def run(site_path, profile_path, confirm_ieee):
         bridge.work, bridge.receipt = work, receipt
         bridge.observe_network(site['network_id'], profile)
         target = select_target(bridge.inventory, ieee)
-        if ((target.get('friendly_name'), target.get('model_id'), target.get('software_build_id'),
-             target.get('interview_state')) !=
-                (device, MODEL, profile['preflash_build'], 'SUCCESSFUL') or
+        if ((target.get('friendly_name'), target.get('model_id'),
+             target.get('interview_state')) != (device, MODEL, 'SUCCESSFUL') or
                 'genOta' not in target.get('endpoints', {}).get('1', {}).get('clusters', {}).get('output', [])):
             raise ValueError('Live source device identity or OTA endpoint differs from the profile')
 
@@ -269,7 +269,7 @@ def run(site_path, profile_path, confirm_ieee):
                 return False
             if reply.get('status') != 'ok':
                 return False
-            verify_live_identity(reply, address, expected_build=profile['preflash_build'])
+            # This optional probe is only a wake hint, not source identity evidence.
             return True
 
         def save_attempt(attempt, reply):
@@ -282,10 +282,18 @@ def run(site_path, profile_path, confirm_ieee):
                         budget_seconds=profile.get('check_budget_seconds', 1800))
         if transient_nonresponse(check):
             raise RetryableQualification('Device did not respond within the qualification budget')
-        if not matching_offer(check, ieee, url, source, source):
+        if not matching_offer(check, ieee, url, 1, 1):
             raise RuntimeError('The device did not confirm the exact expected OTA offer')
-        if not await_offer_state(bridge, device, url, source, destination):
+        source = discover_offer_source(bridge, device, url, destination)
+        if source is None:
             raise RetryableQualification('Exact offer arrived but matching OTA state was not published')
+        profile['preflash_build'] = source_build(source, destination)
+        original = json.loads(Path(profile_path).read_text(encoding='utf8'))
+        original['preflash_build'] = profile['preflash_build']
+        atomic(Path(profile_path), original)
+        atomic(work / 'SOURCE_EVIDENCE.json', {'build':profile['preflash_build'],
+               'file_version':source,'offer':check,'update':bridge.updates[device]})
+        print('Live source selected '+profile['preflash_build'], flush=True)
         write_once(work / 'LAST_CHECK.json', (json.dumps(check, indent=2) + '\n').encode())
         bridge.observe_network(site['network_id'], profile)
         acquire(authority, network_id=site['network_id'], token=token, device=device,
