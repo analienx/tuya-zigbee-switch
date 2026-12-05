@@ -4,6 +4,28 @@ Use this guide for the **ZG-204ZL-3.0** PCB with a Telink TLSR8258F512. Check th
 markings on the PCB before connecting the programmer. The launcher checks the
 flash layout, but it cannot see the markings or confirm your wiring.
 
+## Flash one v0159 bench sensor
+
+Extract the `zg204zl-v0159-wired-bench-<commit>` artifact from the
+[ZG-204ZL native firmware workflow](https://github.com/analienx/tuya-zigbee-switch/actions/workflows/zg204zl-native.yml).
+The kit contains the native image, pinned launcher, and development manifest.
+Check the board and use the 3.3 V wiring below with the battery removed.
+
+From the extracted kit in PowerShell, with Python 3.12 and `pyserial` installed:
+
+```powershell
+py -3.12 .\flash_zg204zl.py COM3 --version v0159 --image .\ZG204ZL_v0159.bin
+```
+
+Replace `COM3` with the adapter's port. The launcher backs up the full 512 KiB,
+writes only `0x00000–0x1FFFF`, compares the full readback, and leaves the CPU
+stopped. After `VERIFIED`, power-cycle the sensor and look for build `3001-0159`
+and fresh motion reports. The first boot, parent choice and power use on
+hardware still need qualification. Keep the saved backup for this sensor.
+
+If the write was sent and the readback failed, keep the same board powered
+and recheck it with `py -3.12 .\flash_zg204zl.py COM3 --verify-only`.
+
 ## Flash the v0157 wired canary
 
 Download and extract the `zg204zl-v0157-wired-canary-<commit>` artifact from

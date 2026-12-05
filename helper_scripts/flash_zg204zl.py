@@ -72,6 +72,10 @@ def firmware_profiles():
             'ZG204ZL_v0157.bin', 'a1ea4611e062a5e77084d437a3c48e54a3847556ab89a6c7c54173ae4ded3209',
             130708, IMAGE.with_name('ZG204ZL_v0157.bin'),
             artifact='https://github.com/analienx/tuya-zigbee-switch/actions/workflows/zg204zl-native.yml'),
+        'v0159': Firmware(
+            'ZG204ZL_v0159.bin', '863db6f8be8abf477900c311483256c34fea7ac092c061ef36702f4f92eb0fc5',
+            130548, IMAGE.with_name('ZG204ZL_v0159.bin'),
+            artifact='https://github.com/analienx/tuya-zigbee-switch/actions/runs/47498273451/artifacts/15923801579'),
     }
 
 

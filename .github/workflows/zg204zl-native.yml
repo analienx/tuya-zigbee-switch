@@ -289,6 +289,11 @@ jobs:
     env:
       CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: control
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: zg204zl-v0157-development-evidence-${{ env.CANDIDATE }}
@@ -387,4 +392,32 @@ jobs:
             v0159/parent-overlay.json
             v0159/size.json
             v0159-release-note.md
+          if-no-files-found: error
+      - name: Match the pinned launcher and assemble the wired bench kit
+        run: |
+          test "$(git -C control rev-parse HEAD)" = "$CANDIDATE"
+          python - <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, 'control/helper_scripts')
+          import flash_zg204zl
+
+          profile = flash_zg204zl.firmware_profiles()['v0159']
+          manifest = json.loads(Path('v0159/manifest.json').read_text())
+          native = manifest['native']
+          if (not manifest['benchOnly'] or (native['file'], native['bytes'], native['sha256'])
+                  != (profile.filename, profile.size, profile.sha256)):
+              raise SystemExit('v0159 bench image differs from the launcher pin')
+          flash_zg204zl.load_firmware(profile, Path('v0159') / profile.filename)
+          PY
+          mkdir v0159-wired-bench
+          cp v0159/{ZG204ZL_v0159.bin,manifest.json,parent-overlay.json,size.json} v0159-wired-bench/
+          cp v0159-release-note.md control/helper_scripts/{flash_zg204zl,telink_swire_recovery}.py v0159-wired-bench/
+          cp control/docs/flashing/zg204zl_launcher.md v0159-wired-bench/README.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zg204zl-v0159-wired-bench-${{ env.CANDIDATE }}
+          path: v0159-wired-bench/
           if-no-files-found: error

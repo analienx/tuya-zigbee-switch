@@ -63,11 +63,14 @@ if __name__ == '__main__':
         raise SystemExit('Native feature does not fit with the required 256-byte reserve')
     if args.variant == 'v0159' and result['native']['bytes'] > 0x20000 - 256 - 200:
         raise SystemExit('v0159 must retain 200 usable flash bytes beyond the 256-byte reserve')
-    if args.variant == 'v0158':
-        sealed = ('6047d8bff6f3d817a62b10df626e1c9aadb943b998c7048c9a26b82d3b404bb3',
-                  'def6b212eeb5e9a05738cd2adbca4c5986dccf8e328e404d34cf5ee4afe80bd5')
-        if (result['native']['sha256'], result['ota']['sha256']) != sealed:
-            raise SystemExit('v0158 differs from the sealed native or OTA image')
+    sealed = {
+        'v0158': ('6047d8bff6f3d817a62b10df626e1c9aadb943b998c7048c9a26b82d3b404bb3',
+                  'def6b212eeb5e9a05738cd2adbca4c5986dccf8e328e404d34cf5ee4afe80bd5'),
+        'v0159': ('863db6f8be8abf477900c311483256c34fea7ac092c061ef36702f4f92eb0fc5',
+                  'f1104824ce722236e2159d85cbc617758dcc93397b371c154adcc9dfece267b6'),
+    }
+    if args.variant in sealed and (result['native']['sha256'], result['ota']['sha256']) != sealed[args.variant]:
+        raise SystemExit(f'{args.variant} differs from the sealed native or OTA image')
     result.update(sourceCommit=args.source_commit, upstreamCommit=baseline.UPSTREAM_COMMIT,
                   feature='native conditional binding', deployment='HARDWARE_UNQUALIFIED')
     if args.variant in ('v0158', 'v0159'):
