@@ -367,7 +367,8 @@ def verify_only(port, *, target_device='ZG-204ZL', profiles=None, identity_probe
     state_path = swire.STATE_ROOT / 'zg204zl' / (swire.port_key(port) + '.json')
     with swire.PortGuard(port):
         state = swire.read_json(state_path)
-        if state.get('port') != port or state.get('device') != target_device or not state.get('writeAttempted'):
+        allowed_devices = (target_device,) if isinstance(target_device, str) else tuple(target_device)
+        if state.get('port') != port or state.get('device') not in allowed_devices or not state.get('writeAttempted'):
             raise RuntimeError('No matching sensor write is recorded for this port.')
         folder = swire.private_output(state['folder'])
         authority = swire.authority_path(port)
@@ -442,16 +443,19 @@ def verify_only(port, *, target_device='ZG-204ZL', profiles=None, identity_probe
 
 def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False, auto_refresh=False,
         target_device='ZG-204ZL', profiles=None, header_validator=None, app_only_versions=None,
-        identity_probe=None, verify_if_current=False):
+        identity_probe=None, verify_if_current=False, select_firmware=None):
     from serial.tools import list_ports
-    if skip_backup and version not in (APP_ONLY_VERSIONS if app_only_versions is None else app_only_versions):
+    if select_firmware is not None and (not skip_backup or identity_probe is None
+                                         or header_validator is None or auto_refresh):
+        raise ValueError('Automatic selection requires application-only identity and layout checks')
+    if select_firmware is None and skip_backup and version not in (APP_ONLY_VERSIONS if app_only_versions is None else app_only_versions):
         raise RuntimeError('--skip-backup is not qualified for this board and firmware version.')
-    if target_device != 'ZG-204ZL' and (not skip_backup or header_validator is None
+    if select_firmware is None and target_device != 'ZG-204ZL' and (not skip_backup or header_validator is None
                                        or profiles is None or auto_refresh or identity_probe is None):
         raise ValueError('Separate target requires explicit application-only profile and header validation')
-    firmware = (profiles if profiles is not None else firmware_profiles())[version]
-    print(f'{target_device} | {firmware.filename} | {port}', flush=True)
-    image = load_firmware(firmware, image_path)
+    firmware = None if select_firmware is not None else (profiles if profiles is not None else firmware_profiles())[version]
+    image = None if firmware is None else load_firmware(firmware, image_path)
+    print(f'{target_device} | {firmware.filename if firmware else "automatic image selection"} | {port}', flush=True)
     deadline = time.monotonic() + seconds
     print('Use the same qualified sensor wiring and supply as before. Keep contacts fixed throughout.', flush=True)
     print(f'Waiting up to {seconds} seconds for the USB adapter...', flush=True)
@@ -466,8 +470,9 @@ def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False, a
         with (folder / 'progress.log').open('a', encoding='utf-8') as stream:
             stream.write(datetime.datetime.now().isoformat(timespec='seconds') + ' ' + message + '\n')
     state_path = swire.STATE_ROOT / 'zg204zl' / (swire.port_key(port) + '.json')
-    state = {'device': target_device, 'port': port, 'folder': str(folder), 'imageSha256': firmware.sha256,
-             'imageVersion': version,
+    state = {'device': target_device, 'port': port, 'folder': str(folder),
+             'imageSha256': firmware.sha256 if firmware else None,
+             'imageVersion': version if firmware else None,
              'phase': 'PREPARING', 'writeAttempted': False, 'bootVerified': False,
              'verificationScope': 'application' if skip_backup else 'full-flash',
              'backupReadCount': int(not skip_backup), 'verificationReadCount': 1, 'preservationVerified': False}
@@ -486,8 +491,10 @@ def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False, a
         save('PREPARING')
         try:
             reader = Path(swire.ensure_reader(out=report)['reader'])
-            snapshot = folder / firmware.filename
-            snapshot.write_bytes(image)
+            snapshot = None
+            if firmware is not None:
+                snapshot = folder / firmware.filename
+                snapshot.write_bytes(image)
             retry_seconds = max(0, int(deadline - time.monotonic()))
             writer_options = {}
             if skip_backup:
@@ -515,6 +522,15 @@ def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False, a
                 if version != 'v0140':
                     require_candidate_layout(before)
                 receipt = swire.read_json(folder / 'before.bin.json')
+            if select_firmware is not None:
+                target_device, version, firmware, image_path = select_firmware(
+                    (folder / 'header-00000.bin').read_bytes(), receipt)
+                image = load_firmware(firmware, image_path)
+                snapshot = folder / firmware.filename
+                snapshot.write_bytes(image)
+                state.update(device=target_device, imageVersion=version, imageSha256=firmware.sha256)
+                save('IMAGE_SELECTED')
+                report(f'Automatically selected {target_device} | {firmware.filename}')
             if digest(snapshot.read_bytes()) != firmware.sha256:
                 raise RuntimeError('Prepared image changed; write cancelled.')
             if verify_if_current:
