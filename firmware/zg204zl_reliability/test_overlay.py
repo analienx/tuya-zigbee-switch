@@ -139,18 +139,30 @@ class SchedulerBehavior(unittest.TestCase):
             sections['deadline'] = scheduler_sources(sections['candidate'])
             if os.environ.get('ZG204ZL_TEST_PARENT_POLICY'):
                 sections['parent'] = parent_scheduler_sources(sections['deadline'])
+                sys.path.insert(0, str(MODULE.parent.parent / 'zg204zl_native'))
+                try:
+                    from degraded_parent_overlay import scheduler_source, policy_source, runtime_source
+                finally:
+                    sys.path.pop(0)
+                sections['degraded'] = scheduler_source(sections['parent'])
         cls.binaries = {}
         for name, section in sections.items():
             folder = root / name
             folder.mkdir()
             (folder / 'scheduler_under_test.inc').write_text(section)
+            if name == 'degraded':
+                native = MODULE.parent.parent / 'zg204zl_native'
+                (folder / 'parent_policy.h').write_text(policy_source((native / 'parent_policy.h').read_text()))
+                (folder / 'parent_runtime.inc').write_text(runtime_source((native / 'parent_runtime.inc').read_text()))
             binary = folder / 'scheduler'
             subprocess.run(['cc', '-std=c99', '-Wall', '-Wextra', '-Werror',
                             '-Wno-unused-function', '-Wno-unused-parameter',
                             '-Wno-unused-variable', '-Wno-sign-compare',
                             '-DBASELINE=' + ('1' if name == 'baseline' else '0'),
-                            '-DRECOVERY_DEADLINE=' + ('1' if name in ('deadline', 'parent') else '0'),
-                            '-DRECOVERY_PARENT=' + ('1' if name == 'parent' else '0'),
+                            '-DRECOVERY_DEADLINE=' + ('1' if name in ('deadline', 'parent', 'degraded') else '0'),
+                            '-DRECOVERY_PARENT=' + ('1' if name in ('parent', 'degraded') else '0'),
+                            '-DRECOVERY_DEGRADED=' + ('1' if name == 'degraded' else '0'),
+                            '-I' + str(folder),
                             '-I' + str(MODULE.parent.parent / 'zg204zl_native'),
                             '-I' + str(MODULE.parents[2] / 'src/hal'),
                             '-I' + str(folder), str(MODULE.with_name('scheduler_harness.c')),
@@ -170,7 +182,7 @@ class SchedulerBehavior(unittest.TestCase):
         for scenario in ('allocation_deadline', 'motion_pending_deadline', 'schedule', 'motion_wrap',
                          'busy', 'success', 'pool', 'button', 'shared_floor', 'unknown_channel',
                          'counter_wrap', 'persistent_rejection', 'cold_boot_restored_channel'):
-            for name in ('deadline', 'parent'):
+            for name in ('deadline', 'parent', 'degraded'):
                 if name in self.binaries:
                     with self.subTest(variant=name, scenario=scenario):
                         subprocess.run([str(self.binaries[name]), scenario], check=True, timeout=10)
@@ -182,6 +194,13 @@ class SchedulerBehavior(unittest.TestCase):
                          'parent_watchdog_replaced'):
             with self.subTest(scenario=scenario):
                 subprocess.run([str(self.binaries['parent']), scenario], check=True, timeout=10)
+
+    @unittest.skipUnless(os.environ.get('ZG204ZL_TEST_PARENT_POLICY'), 'v0161 hosted gate')
+    def test_degraded_parent_recovery(self):
+        for scenario in ('degraded_recovery', 'degraded_guards', 'degraded_rejected',
+                         'degraded_same_parent', 'degraded_consecutive'):
+            with self.subTest(scenario=scenario):
+                subprocess.run([str(self.binaries['degraded']), scenario], check=True, timeout=10)
 
     def test_eight_hour_outage_request_budget(self):
         results = {}

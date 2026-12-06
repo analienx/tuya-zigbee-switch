@@ -300,3 +300,31 @@ after the software and size gates. It does not authorize hardware deployment.
 - No review request or release promotion until the implementation and
   software gates are complete. Hardware-only evidence must be separately
   recorded; no automatic flash or deployment.
+
+## v0161 degraded-parent recovery candidate
+
+In v0159/v0160 the poor-link predicate was diagnostic only: rejoin policy
+ran after SDK parent loss, so a joined sensor could accumulate failures for
+hours with no reselection. v0161 (OTA 0x1141 / 0x0232 / 0x01613001) adds an
+app-pass recovery trigger: six failed polls in the current hour and fresh
+parent LQI below 69, or eight consecutive failed polls. Successful and
+NO_DATA polls clear the consecutive streak. Stale LQI alone is insufficient.
+Recovery requires the joined state, a fresh battery sample >=2600 mV,
+idle SDK, no pending/in-flight native lighting or Time exchange, and idle
+OTA status. It never resets pairing, opens joining, or restarts another
+device. An accepted secure rejoin uses the existing owned backoff path,
+first on the remembered channel with floor 118; later attempts use the
+existing floor and channel progression. Rejected requests restore SDK
+settings and retain the joined state. Proactive attempts cool down for one
+hour (five minutes after a rejected request), and a successful join clears
+the old poll evidence. A move is not proof of improved RF performance.
+The existing diagnostic bytes 10/11 count proactive attempts and indicate
+moved, same parent, refused, or recovery underway. v0160 and earlier remain
+unchanged. No additional polling timer is introduced.
+
+Do not deploy until the exact hosted C tests, compiled image, flash reserve,
+RAM budget and artifact identity pass. Qualify on one poor-parent sensor:
+observe parent change or a bounded same-parent outcome, fresh motion,
+independent On/Off behavior, recovery after the overnight coordinator
+shutdown, config/OTA continuity, and actual battery current. A green build
+alone does not qualify RF improvement or battery life.

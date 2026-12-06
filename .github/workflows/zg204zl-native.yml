@@ -159,6 +159,8 @@ jobs:
             artifact-suffix: '-repeat'
           - variant: v0160
             file-version: '01603001'
+          - variant: v0161
+            file-version: '01613001'
     env:
       CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
       VARIANT: ${{ matrix.variant }}
@@ -192,16 +194,21 @@ jobs:
           if [ "$VARIANT" != v0157 ]; then
             python control/firmware/zg204zl_native/release_overlay.py --source upstream > evidence/release-overlay.json
           fi
-          if [ "$VARIANT" = v0159 ] || [ "$VARIANT" = v0160 ]; then
+          if [ "$VARIANT" = v0159 ] || [ "$VARIANT" = v0160 ] || [ "$VARIANT" = v0161 ]; then
             python control/firmware/zg204zl_native/parent_overlay.py --source upstream --base-manifest evidence/release-overlay.json > evidence/parent-overlay.json
           fi
-          if [ "$VARIANT" = v0160 ]; then
+          if [ "$VARIANT" = v0160 ] || [ "$VARIANT" = v0161 ]; then
             python control/firmware/zg204zl_native/next_candidate_overlay.py --source upstream --base-manifest evidence/parent-overlay.json > evidence/next-overlay.json
+          fi
+          if [ "$VARIANT" = v0161 ]; then
+            python control/firmware/zg204zl_native/degraded_parent_overlay.py --source upstream --base-manifest evidence/next-overlay.json > evidence/degraded-parent-overlay.json
           fi
       - name: Compile adaptive candidate
         run: |
+          size_profile=reference
+          if [ "$VARIANT" = v0161 ]; then size_profile=compact; fi
           link_flags="--gc-sections -nostartfiles -Map=build/ZG204ZL.map"
-          if [ "$VARIANT" = v0159 ] || [ "$VARIANT" = v0160 ]; then
+          if [ "$VARIANT" = v0159 ] || [ "$VARIANT" = v0160 ] || [ "$VARIANT" = v0161 ]; then
             link_flags="$link_flags --wrap=af_aps_data_entry"
           fi
           make -C upstream -f makefile \
@@ -213,7 +220,7 @@ jobs:
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/unity.mk" \
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/safe-switches.mk" \
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/adaptive-size.mk" \
-            ADAPTIVE_SIZE_PROFILE=reference \
+            ADAPTIVE_SIZE_PROFILE="$size_profile" \
             -j2 PROJECT_NAME=ZG204ZL POJECT_DEF="-DBOARD=BOARD_ZG204ZL" \
             VERSION_BIN="_$VARIANT" ZNAME="Sonoff:ZG-204ZL-z" \
             LNK_FLAGS="$link_flags" > evidence/build.log 2>&1 || { tail -100 evidence/build.log; exit 1; }
@@ -264,6 +271,15 @@ jobs:
           path: |
             evidence/ZG204ZL_v0160.bin
             evidence/1141-0232-01603001-ZG204ZL.zigbee
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: success() && matrix.variant == 'v0161'
+        with:
+          name: zg204zl-v0161-build-input-${{ env.CANDIDATE }}
+          path: |
+            evidence/ZG204ZL_v0161.bin
+            evidence/1141-0232-01613001-ZG204ZL.zigbee
           if-no-files-found: error
           retention-days: 7
       - name: Match the wired launcher pin and assemble the canary kit
@@ -338,6 +354,14 @@ jobs:
         with:
           name: zg204zl-v0160-build-input-${{ env.CANDIDATE }}
           path: v0160
+      - uses: actions/download-artifact@v4
+        with:
+          name: zg204zl-v0161-development-evidence-${{ env.CANDIDATE }}
+          path: v0161
+      - uses: actions/download-artifact@v4
+        with:
+          name: zg204zl-v0161-build-input-${{ env.CANDIDATE }}
+          path: v0161
       - name: Compare linked application scheduler BSS
         run: |
           python - <<'PY'
@@ -502,6 +526,50 @@ jobs:
             v0160/next-overlay.json
             v0160/size.json
             v0160/RELEASE-NOTE.md
+            control/zigbee2mqtt/converters/zg204zl_native.mjs
+          if-no-files-found: error
+          retention-days: 7
+      - name: Seal the hardware-unqualified v0161 parent recovery kit
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          base = Path('v0161')
+          manifest = json.loads((base / 'manifest.json').read_text())
+          size = json.loads((base / 'size.json').read_text())
+          previous = json.loads(Path('v0158/size.json').read_text())
+          lux = size['lux_state_symbols_bytes']
+          if lux.keys() != {'zg_lux_diag', 'zg_lux_sample_ms'}:
+              raise SystemExit('Missing lux diagnostics RAM symbols')
+          app_delta = size['rejoin_application_bss_bytes'] - previous['rejoin_application_bss_bytes']
+          ram = size['new_ram_budgeted_bytes'] + app_delta + sum(lux.values())
+          digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
+          if (manifest['sourceCommit'] != os.environ['CANDIDATE'] or manifest['variant'] != 'v0161'
+              or digest(base / 'degraded-parent-overlay.json') != manifest['patchedSourcesManifestSha256']
+              or any(digest(base / manifest[k]['file']) != manifest[k]['sha256'] for k in ('native', 'ota'))
+              or app_delta < 0 or ram > 512 or size['usable_flash_bytes'] < 0):
+              raise SystemExit('v0161 packaging or measured size gates failed')
+          size['combined_new_ram_bytes'] = ram
+          (base / 'size.json').write_text(json.dumps(size, indent=2) + '\n')
+          (base / 'RELEASE-NOTE.md').write_text(
+              '# ZG-204ZL v0161 development kit\n\n'
+              'Hardware-unqualified: proactive secure parent recovery with cooldown. '
+              'Require weak-parent canary, OTA exclusion, lighting and battery qualification.\n'
+              f"Source {manifest['sourceCommit']}; native {size['native_bytes']} B; RAM {ram}/512 B.\n"
+          )
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zg204zl-v0161-development-kit-${{ env.CANDIDATE }}
+          path: |
+            v0161/ZG204ZL_v0161.bin
+            v0161/1141-0232-01613001-ZG204ZL.zigbee
+            v0161/manifest.json
+            v0161/degraded-parent-overlay.json
+            v0161/size.json
+            v0161/RELEASE-NOTE.md
             control/zigbee2mqtt/converters/zg204zl_native.mjs
           if-no-files-found: error
           retention-days: 7

@@ -56,6 +56,13 @@ static u16 parent_address = 0x1234;
 static u16 zb_getParentShortAddr(void) { return parent_address; }
 static u8 rf_lqi2cost(u8 lqi) { return lqi >= 100 ? 2 : 7; }
 #endif
+#if RECOVERY_DEGRADED
+#define ZCL_OTA 1
+static u8 zcl_attr_imageUpgradeStatus;
+static bool recovery_safe = true;
+bool zg_parent_recovery_safe(void) { return recovery_safe; }
+static bool zb_isDeviceJoinedNwk(void) { return !factory_new; }
+#endif
 static bool zb_isDeviceFactoryNew(void) { return factory_new; }
 static bool zb_isUnderRejoinMode(void) { return forced_busy || now_ms < inflight_until; }
 static bool bdb_isIdle(void) { return !bdb_busy; }
@@ -314,6 +321,78 @@ int main(int argc, char **argv) {
         no_timers = false;
         app_rejoinService();
         assert(g_sensorAppCtx.timerRejoinBackoffEvt->timeout == 100);
+#if RECOVERY_DEGRADED
+    } else if (!strcmp(scenario, "degraded_recovery") ||
+               !strcmp(scenario, "degraded_guards") ||
+               !strcmp(scenario, "degraded_rejected") ||
+               !strcmp(scenario, "degraded_same_parent") ||
+               !strcmp(scenario, "degraded_consecutive")) {
+        bool consecutive_only = !strcmp(scenario, "degraded_consecutive");
+        bool guards = !strcmp(scenario, "degraded_guards");
+        bool rejected = !strcmp(scenario, "degraded_rejected");
+        bool same = !strcmp(scenario, "degraded_same_parent");
+        parent_joined();
+        zg_parent_rx(parent_address, consecutive_only ? 150 : 63);
+        /* Fewer than six sporadic failures must not initiate a scan. */
+        for (unsigned i = 0; i < (consecutive_only ? 7u : 5u); i++) {
+            zg_parent_poll(&(nlme_sync_cnf_t){MAC_STA_NO_ACK});
+            if (!consecutive_only)
+                zg_parent_poll(&(nlme_sync_cnf_t){MAC_STA_NO_DATA});
+        }
+        app_rejoinService();
+        assert(!requests && !parent.proactive_count && !g_sensorAppCtx.linkDown);
+        zg_parent_poll(&(nlme_sync_cnf_t){MAC_STA_NO_ACK});
+        if (guards) {
+            recovery_safe = false;
+            app_rejoinService();
+            recovery_safe = true;
+            zcl_attr_imageUpgradeStatus = 1;
+            app_rejoinService();
+            zcl_attr_imageUpgradeStatus = 0;
+            stack_busy = true;
+            app_rejoinService();
+            stack_busy = false;
+            assert(!requests && !parent.proactive_count);
+        }
+        if (rejected) request_status = 1;
+        app_rejoinService();
+        assert(parent.proactive_count == 1);
+        if (rejected) {
+            assert(rejected_requests == 1 && !requests && !g_sensorAppCtx.linkDown);
+            assert(parent.proactive_result == 3 && !parentWatchdog && PRE_PARENT_FIRST_WHEN_REJOIN);
+            request_status = RET_OK;
+            app_rejoinService();
+            assert(!requests);
+            advance(300000);
+            zg_parent_rx(parent_address, 63);
+            app_rejoinService();
+            assert(requests == 1 && parent.proactive_count == 2);
+        } else {
+            assert(requests == 1 && g_sensorAppCtx.linkDown);
+            assert(selected_security && !last_prefer && last_floor == 118);
+        }
+        advance(1000);
+        g_sensorAppCtx.linkDown = false;
+        app_rejoinReset();
+        if (g_sensorAppCtx.timerRejoinBackoffEvt)
+            TL_ZB_TIMER_CANCEL(&g_sensorAppCtx.timerRejoinBackoffEvt);
+        if (!same) parent_address = 0x4321;
+        parent_joined();
+        assert(parent.proactive_result == (same ? 2 : 1));
+        assert(!parent.consecutive && !parent.poll.count);
+        zg_parent_diagnostics(true);
+        assert(zg_parent_link[11] == parent.proactive_count &&
+               zg_parent_link[12] == parent.proactive_result);
+        for (unsigned i = 0; i < 10; i++)
+            zg_parent_poll(&(nlme_sync_cnf_t){MAC_STA_NO_ACK});
+        app_rejoinService();
+        assert(requests == 1);
+        advance(3600000);
+        for (unsigned i = 0; i < 8; i++)
+            zg_parent_poll(&(nlme_sync_cnf_t){MAC_STA_NO_ACK});
+        app_rejoinService();
+        assert(requests == 2);
+#endif
     } else if (!strcmp(scenario, "parent_policy")) {
         u32 first = UINT32_MAX - 1000;
         zg_parent_policy_t p = {0};
