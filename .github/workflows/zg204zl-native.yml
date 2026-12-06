@@ -165,10 +165,26 @@ jobs:
             file-version: '01613001'
           - variant: v0162
             file-version: '01623001'
+          - variant: v0162
+            file-version: '01623001'
+            suffix: ' compact measurement'
+            artifact-suffix: '-compact'
+            profile: compact
+          - variant: v0162
+            file-version: '01623001'
+            suffix: ' software measurement'
+            artifact-suffix: '-software'
+            profile: software
+          - variant: v0162
+            file-version: '01623001'
+            suffix: ' combined measurement'
+            artifact-suffix: '-combined'
+            profile: combined
     env:
       CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
       VARIANT: ${{ matrix.variant }}
       FILE_VERSION: ${{ matrix.file-version }}
+      SIZE_PROFILE: ${{ matrix.profile || 'reference' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -225,7 +241,7 @@ jobs:
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/unity.mk" \
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/safe-switches.mk" \
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/adaptive-size.mk" \
-            ADAPTIVE_SIZE_PROFILE=reference \
+            ADAPTIVE_SIZE_PROFILE="$SIZE_PROFILE" \
             -j2 PROJECT_NAME=ZG204ZL POJECT_DEF="-DBOARD=BOARD_ZG204ZL" \
             VERSION_BIN="_$VARIANT" ZNAME="Sonoff:ZG-204ZL-z" \
             LNK_FLAGS="$link_flags" > evidence/build.log 2>&1 || { tail -100 evidence/build.log; exit 1; }
@@ -288,7 +304,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
-        if: success() && matrix.variant == 'v0162'
+        if: success() && matrix.variant == 'v0162' && !matrix.artifact-suffix
         with:
           name: zg204zl-v0162-build-input-${{ env.CANDIDATE }}
           path: |
