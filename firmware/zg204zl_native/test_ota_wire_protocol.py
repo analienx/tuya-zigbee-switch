@@ -192,5 +192,86 @@ def protocol(sdkroot):
     print('v0161 OTA wire parity and truncated-input rejection passed', flush=True)
 
 
+STREAM_FIXTURE = """
+typedef struct { ota_hdrFields_t hdrInfo; } ota_updateInfo_t;
+static ota_updateInfo_t update, *pOtaUpdateInfo = &update;
+static struct { u8 clientOtaFlg; } otaClientInfo;
+static u32 zcl_attr_fileOffset;
+static u16 zcl_attr_downloadZigbeeStackVer;
+#define ZCL_STA_INVALID_IMAGE 0x96
+"""
+
+STREAM_CHECKS = """
+static void reset(void) {
+    memset(&update, 0, sizeof(update));
+    zcl_attr_fileOffset = zcl_attr_downloadZigbeeStackVer = 0;
+    otaClientInfo.clientOtaFlg = OTA_FLAG_IMAGE_MAGIC_0;
+    pOtaUpdateInfo = &update;
+}
+
+int main(void) {
+    u8 wire[] = {0x1e, 0xf1, 0xee, 0x0b, 0, 1, 56, 0, 0, 0,
+                 0x41, 0x11, 0x32, 2, 1, 0x30, 0x62, 1, 2, 0};
+    reset();
+    assert(!legacy(wire, sizeof(wire)));
+    ota_hdrFields_t expected = update.hdrInfo;
+    for (unsigned split = 1; split < sizeof(wire); ++split) {
+        reset();
+        assert(!compact(wire, split));
+        assert(!compact(wire + split, sizeof(wire) - split));
+        assert(otaClientInfo.clientOtaFlg == OTA_FLAG_IMAGE_CONT_HDR);
+        assert(zcl_attr_downloadZigbeeStackVer == ZB_STACKVER_PRO);
+        assert(!memcmp(&expected, &update.hdrInfo, sizeof(expected)));
+    }
+
+    reset();
+    pOtaUpdateInfo = 0;
+    assert(compact(wire, sizeof(wire)) == ZCL_STA_INVALID_IMAGE);
+    reset();
+    wire[2] ^= 1;
+    assert(compact(wire, sizeof(wire)) == ZCL_STA_INVALID_IMAGE);
+    assert(zcl_attr_fileOffset == 2);
+    reset();
+    wire[2] ^= 1;
+    wire[19] = 1;
+    assert(compact(wire, sizeof(wire)) == ZCL_STA_INVALID_IMAGE);
+    assert(zcl_attr_fileOffset == 19);
+    return 0;
+}
+"""
+
+
+def stream_header(sdkroot):
+    header = (sdkroot / 'zigbee/ota/ota.h').read_text()
+    raw = (sdkroot / 'zigbee/ota/ota.c').read_text()
+    raw = raw.replace('\r', '')
+    revised = compact.stream_header_source(raw)
+    typedefs = header[header.rfind('typedef enum', 0, header.index('ZB_STACKVER_2006')):
+                      header.index('} otaFlg_t;') + len('} otaFlg_t;')]
+    offsets = '\n'.join(line for line in header.splitlines()
+                        if line.startswith(('#define OTA_HDR_LEN_OFFSET', '#define OTA_STACK_VER_OFFSET')))
+    magic = raw[raw.index('const u8 otaHdrMagic[]'):raw.index('};', raw.index('const u8 otaHdrMagic[]')) + 2]
+    c = STUB + '\n#define _attribute_packed_ __attribute__((packed))\n'
+    c += '\n'.join((offsets, typedefs, magic, STREAM_FIXTURE, compact.STREAM_HEADER_LAYOUT))
+    for name, source in [('legacy', raw), ('compact', revised)]:
+        parser = compact.image_data_source(source)
+        start = parser.index('        switch (otaClientInfo.clientOtaFlg) {'
+                             if name == 'legacy' else '        unsigned byte = ')
+        end = parser.index('        case OTA_FLAG_IMAGE_CONT_HDR:' if name == 'legacy' else ' else switch', start)
+        block = parser[start:end] + ('        }' if name == 'legacy' else '')
+        c += f'\nstatic u8 {name}(u8 *pData, u8 len) {{\n'
+        c += '    for (u8 i = 0; i < len; ++i, ++zcl_attr_fileOffset) {\n' + block
+        c += '\n    }\n    return ZCL_STA_SUCCESS;\n}\n'
+    with tempfile.TemporaryDirectory() as tmp:
+        path = pathlib.Path(tmp)
+        (path / 'ota.c').write_text(c + STREAM_CHECKS)
+        subprocess.run(['cc', '-std=c99', '-O2', '-fsanitize=undefined', '-fno-sanitize-recover=all',
+                        str(path / 'ota.c'), '-o', str(path / 'ota')], check=True)
+        subprocess.run([str(path / 'ota')], check=True)
+    print('v0162 OTA header parity and split-header decoding passed', flush=True)
+
+
 if __name__ == '__main__':
-    protocol(pathlib.Path(sys.argv[1]))
+    sdkroot = pathlib.Path(sys.argv[1])
+    protocol(sdkroot)
+    stream_header(sdkroot)

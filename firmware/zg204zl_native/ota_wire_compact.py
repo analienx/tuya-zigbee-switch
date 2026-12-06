@@ -137,3 +137,60 @@ def ota_source(s):
         '= dstEp;', '= g_otaCtx.otaServerEpInfo.dstEp;').replace('= profileId;', '= g_otaCtx.otaServerEpInfo.profileId;')
     return once(s, old, '''    ota_request_target(&dstEpInfo, g_otaCtx.otaServerEpInfo.dstEp,
                        g_otaCtx.otaServerEpInfo.dstAddr.shortAddr, g_otaCtx.otaServerEpInfo.profileId);''')
+
+
+# The pinned client zeroes its header buffer at the start of a download.
+# The first twenty parser states consume one field byte each. Keep those
+# state values and the two offset checks, while writing the packed wire bytes
+# directly. The remaining parser and its CRC, flash and NV calls stay as-is.
+STREAM_HEADER_STATES = (
+    'MAGIC_0', 'MAGIC_1', 'MAGIC_2', 'MAGIC_3', 'HDR_VER1', 'HDR_VER2',
+    'HDR_LEN1', 'HDR_LEN2', 'HDR_FC1', 'HDR_FC2', 'MANU_CODE1', 'MANU_CODE2',
+    'TYPE1', 'TYPE2', 'FILE_VER1', 'FILE_VER2', 'FILE_VER3', 'FILE_VER4',
+    'STACK_VER1', 'STACK_VER2', 'CONT_HDR',
+)
+STREAM_HEADER_FIELDS = (
+    ('otaUpgradeFileID', 0), ('otaHdrVer', 4), ('otaHdrLen', 6),
+    ('otaHdrFC', 8), ('manufacturerCode', 10), ('imageType', 12),
+    ('fileVer', 14), ('zbStackVer', 18), ('otaHdrString', 20),
+)
+
+STREAM_HEADER_LAYOUT = ''.join(
+    f'typedef char ota_header_state_{state}[(OTA_FLAG_IMAGE_{state} '
+    f'- OTA_FLAG_IMAGE_MAGIC_0 == {offset}) ? 1 : -1];\n'
+    for offset, state in enumerate(STREAM_HEADER_STATES)
+) + ''.join(
+    f'typedef char ota_header_field_{field}[(__builtin_offsetof(ota_hdrFields_t, '
+    f'{field}) == {offset}) ? 1 : -1];\n'
+    for field, offset in STREAM_HEADER_FIELDS
+)
+
+STREAM_HEADER_PARSE = """        unsigned byte = (unsigned)otaClientInfo.clientOtaFlg - OTA_FLAG_IMAGE_MAGIC_0;
+        if (byte < 20) {
+            if (!pOtaUpdateInfo || (byte < sizeof(otaHdrMagic) && pData[i] != otaHdrMagic[byte]))
+                return ZCL_STA_INVALID_IMAGE;
+            if ((byte != OTA_HDR_LEN_OFFSET && byte != OTA_STACK_VER_OFFSET) ||
+                zcl_attr_fileOffset == byte) {
+                ((u8 *)&pOtaUpdateInfo->hdrInfo)[byte] = pData[i];
+                if (byte == OTA_STACK_VER_OFFSET + 1) {
+                    if (pOtaUpdateInfo->hdrInfo.zbStackVer != ZB_STACKVER_PRO)
+                        return ZCL_STA_INVALID_IMAGE;
+                    zcl_attr_downloadZigbeeStackVer = ZB_STACKVER_PRO;
+                }
+                ++otaClientInfo.clientOtaFlg;
+            }
+        }"""
+
+
+def image_data_source(s):
+    start = s.index('u8 ota_imageDataProcess(u8 len, u8 *pData)\n{')
+    return s[start:s.index('\n}', start) + 2]
+
+
+def stream_header_source(s):
+    parser = image_data_source(s)
+    start = parser.index('        switch (otaClientInfo.clientOtaFlg) {')
+    end = parser.index('        case OTA_FLAG_IMAGE_CONT_HDR:', start)
+    revised = (parser[:start] + STREAM_HEADER_PARSE +
+               ' else switch (otaClientInfo.clientOtaFlg) {\n' + parser[end:])
+    return once(s, parser, STREAM_HEADER_LAYOUT + '\n' + revised)

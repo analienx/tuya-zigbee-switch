@@ -130,7 +130,7 @@ def apply(source, base_manifest):
         APP_CFG: lambda s: once(s, '#define MODULE_WATCHDOG_ENABLE' + '\t' * 6 + '0',
                                 '#define MODULE_WATCHDOG_ENABLE' + '\t' * 6 + '1'),
         ota_wire_compact.ZCL_OTA: ota_wire_compact.zcl_source,
-        ota_wire_compact.OTA: ota_wire_compact.ota_source,
+        ota_wire_compact.OTA: lambda s: ota_wire_compact.stream_header_source(ota_wire_compact.ota_source(s)),
     }
     updated = {name: transform(verified_read(source, hashes, name)) for name, transform in changes.items()}
     updated['src/nc_port_tlsr.c'] += """
