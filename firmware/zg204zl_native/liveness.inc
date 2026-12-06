@@ -1,0 +1,139 @@
+/* ZG-204ZL v0162 liveness. The regular app pass owns these deadlines.
+ * Each accepted request borrows the existing fast-poll window. */
+#define ZG_PROBE_WINDOW 5000u
+#define ZG_PROBE_IDLE 3600000u
+#define ZG_PROBE_BACKOFF 4800000u
+#define ZG_RESET_DAY 86400000u
+
+enum { ZG_IDLE, ZG_COORD_WAIT, ZG_PARENT_DUE, ZG_PARENT_WAIT };
+enum { ZG_TRIGGER_NONE, ZG_TRIGGER_SDK, ZG_TRIGGER_PROBE, ZG_TRIGGER_RESET };
+enum { ZG_PARENT_UNTESTED, ZG_PARENT_RESPONDED, ZG_PARENT_UNREACHABLE };
+enum { ZG_REJOIN_NONE, ZG_REJOIN_PENDING, ZG_REJOIN_FAILED, ZG_REJOIN_JOINED };
+
+static u32 livenessDue = ZG_PROBE_IDLE;
+static u32 coordinatorSeenAt;
+static u32 outageStartedAt;
+static u16 probeAddress;
+static u8 probeState, probeSequence, coordinatorFailures, parentProbeResult;
+static u8 recoveryTrigger, rejoinResult;
+static bool coordinatorSeen, resetUptimeReached;
+u8 zg_boot_reason = 0;
+static bool liveness_fast_poll(void);
+
+static void liveness_received(void) {
+    coordinatorSeen = true;
+    coordinatorSeenAt = rtcMs;
+    coordinatorFailures = 0;
+    probeState = ZG_IDLE;
+    livenessDue = rtcMs + ZG_PROBE_IDLE;
+}
+
+static void liveness_response(void *value) {
+    const zdo_zdpDataInd_t *response = value;
+    if (!response || (probeState != ZG_COORD_WAIT && probeState != ZG_PARENT_WAIT) ||
+        (s32)(rtcMs - livenessDue) >= 0 || response->status != ZDO_SUCCESS ||
+        response->src_addr != probeAddress || response->seq_num != probeSequence ||
+        response->clusterId != NODE_DESC_RSP_CLID)
+        return;
+    if (probeState == ZG_COORD_WAIT) {
+        liveness_received();
+    } else {
+        parentProbeResult = ZG_PARENT_RESPONDED;
+        probeState = ZG_IDLE;
+        livenessDue = rtcMs + ZG_PROBE_BACKOFF;
+    }
+}
+
+static void liveness_outage(u8 trigger) {
+    if (parent.outage) return;
+    parent_lost();
+    outageStartedAt = rtcMs;
+    recoveryTrigger = trigger;
+    rejoinResult = ZG_REJOIN_PENDING;
+    probeState = ZG_IDLE;
+    parent.attempts = rj_step = 0;
+#if !USE_BLE
+    rj_secMode = REJOIN_SECURITY;
+#endif
+}
+
+static void liveness_joined(void) {
+    probeState = ZG_IDLE;
+    livenessDue = rtcMs + (parent.outage ? 120000u : ZG_PROBE_IDLE);
+    coordinatorFailures = 0;
+    if (parent.outage) rejoinResult = ZG_REJOIN_JOINED;
+}
+
+static void liveness_disconnected(void) {
+    probeState = ZG_IDLE;
+    coordinatorFailures = 0;
+    livenessDue = rtcMs + ZG_PROBE_IDLE;
+}
+
+static void liveness_diagnostics(void) {
+    u32 age = (rtcMs - coordinatorSeenAt) / 60000u;
+    u16 minutes = coordinatorSeen && age < UINT16_MAX ? age : UINT16_MAX;
+    zg_parent_link[11] = zg_boot_reason == 2 && !recoveryTrigger ? ZG_TRIGGER_RESET : recoveryTrigger;
+    zg_parent_link[12] = rejoinResult;
+    zg_parent_link[16] = parentProbeResult;
+    zg_parent_link[17] = coordinatorFailures;
+    zg_parent_link[18] = minutes;
+    zg_parent_link[19] = minutes >> 8;
+    zg_parent_link[20] = analog_read(DEEP_ANA_REG1) & 0x7f;
+    zg_parent_link[21] = zg_boot_reason;
+}
+
+/* 0x3a is reserved for the SDK's frame-counter flag and 0x3c for PM.
+ * 0x3b survives a software reset without an NV write. Bit 7 is consumed
+ * once at boot. Bits 0..6 count liveness resets since power-on. */
+static void liveness_reset(void) {
+    u8 count = analog_read(DEEP_ANA_REG1) & 0x7f;
+    analog_write(DEEP_ANA_REG1, 0x80 | (count == 0x7f ? count : count + 1));
+    zb_resetDevice();
+}
+
+static void liveness_service(void) {
+    if (rtcMs >= ZG_RESET_DAY) resetUptimeReached = true;
+#ifdef ZCL_OTA
+    if (zcl_attr_imageUpgradeStatus != 0) return;
+#endif
+    if (zb_isDeviceFactoryNew()) return;
+    if (g_sensorAppCtx.linkDown) {
+        if (parent.outage && resetUptimeReached &&
+            rtcMs - coordinatorSeenAt >= 21600000u &&
+            rtcMs - outageStartedAt >= 7200000u && !app_rejoinBusy()) {
+            recoveryTrigger = ZG_TRIGGER_RESET;
+            liveness_reset();
+        }
+        return;
+    }
+    if ((s32)(rtcMs - livenessDue) < 0) return;
+
+    if (probeState == ZG_COORD_WAIT) {
+        probeState = ZG_IDLE;
+        if (coordinatorFailures < 3) ++coordinatorFailures;
+        if (coordinatorFailures < 3 || !parent.address || parent.address == ZG_PARENT_UNKNOWN) {
+            livenessDue = rtcMs + (coordinatorFailures == 1 ? 120000u :
+                coordinatorFailures == 2 ? 600000u : ZG_PROBE_BACKOFF);
+            return;
+        }
+        probeState = ZG_PARENT_DUE;
+    } else if (probeState == ZG_PARENT_WAIT) {
+        parentProbeResult = ZG_PARENT_UNREACHABLE;
+        liveness_outage(ZG_TRIGGER_PROBE);
+        g_sensorAppCtx.linkDown = true;
+        app_rejoinSchedule(100);
+        return;
+    }
+
+    if (app_rejoinBusy() || !liveness_fast_poll()) return;
+    probeAddress = probeState == ZG_PARENT_DUE ? parent.address : 0;
+    zdo_node_descriptor_req_t request = {probeAddress};
+    if (zb_zdoNodeDescReq(probeAddress, &request, &probeSequence, liveness_response) != ZDO_SUCCESS) {
+        /* SDK refusal is local contention, not a failed on-air probe. */
+        livenessDue = rtcMs + 10000u;
+        return;
+    }
+    probeState = probeState == ZG_PARENT_DUE ? ZG_PARENT_WAIT : ZG_COORD_WAIT;
+    livenessDue = rtcMs + ZG_PROBE_WINDOW;
+}

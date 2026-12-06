@@ -101,6 +101,22 @@ await assert.rejects(setter.convertSet(entity, 'native_lighting_schedule', {brig
     /Unknown native_lighting_schedule setting brightness_percent/);
 assert.equal(frames.length, 2);
 
+const livenessDevice = {...recoveryDevice, softwareBuildID: '3001-0162'};
+const livenessRecord = Buffer.from([2, 4, 0xcd, 0xab, 55, 7, 3, 2, 1, 4, 2, 3, 0, 0x34, 0x12,
+    2, 3, 0x21, 0x01, 1, 2]);
+const livenessReport = JSON.parse(configReport.convert(null, {
+    device: livenessDevice, data: {parentLink: livenessRecord}
+}).parent_link);
+assert.equal(livenessReport.version, 2);
+assert.equal(livenessReport.last_recovery_trigger, 'parent_probe');
+assert.equal(livenessReport.last_rejoin_result, 'joined');
+assert.equal(livenessReport.last_lqi_floor, 0);
+assert.equal(livenessReport.last_parent_probe, 'unreachable');
+assert.equal(livenessReport.consecutive_coordinator_failures, 3);
+assert.equal(livenessReport.minutes_since_coordinator_contact, 0x121);
+assert.equal(livenessReport.recovery_resets, 1);
+assert.equal(livenessReport.boot_reason, 'last_resort_reset');
+
 current = base; frames = [];
 const message = {native_lighting_schedule: {time_enabled: true}, native_brightness_percent: 25};
 const combined = await setter.convertSet(entity, 'native_lighting_schedule', message.native_lighting_schedule, {device, message});
@@ -237,16 +253,17 @@ try {
             assert.ok(supported.some(expose => expose.property === property), property);
         }
     }
-    for (const softwareBuildID of ['3001-0157', '3001-0158', '3001-0159', '3001-0160', '3001-0161']) {
+    for (const softwareBuildID of ['3001-0157', '3001-0158', '3001-0159', '3001-0160', '3001-0161', '3001-0162']) {
         const candidateSensor = {...sensor, softwareBuildID};
         const selected = await findByDevice(candidateSensor);
         assert.equal(selected?.externalConverterName, converterName);
         for (const key of ['brightness_mode','responsiveness_mode','native_config_status'])
             assert.ok(properties(selected, candidateSensor).some(expose => expose.property === key), key);
         assert.equal(properties(selected, candidateSensor).some(expose => expose.property === 'parent_link'),
-            ['3001-0159', '3001-0160', '3001-0161'].includes(softwareBuildID));
+            ['3001-0159', '3001-0160', '3001-0161', '3001-0162'].includes(softwareBuildID));
         for (const key of ['condition_mode', 'lux_qualified', 'lux_diagnostics'])
-            assert.equal(properties(selected, candidateSensor).some(expose => expose.property === key), ['3001-0160', '3001-0161'].includes(softwareBuildID));
+            assert.equal(properties(selected, candidateSensor).some(expose => expose.property === key),
+                ['3001-0160', '3001-0161', '3001-0162'].includes(softwareBuildID));
         const diagnosticsConverter = selected.fromZigbee.find(c => c.cluster === 'nativeControl');
         const diagnostics = Buffer.from([1, 9 << 2, 0, 0, 0, 0xff, 0xff, 0x10, 0, 0, 6, 0]);
         const decode = () => JSON.parse(diagnosticsConverter.convert(null, {data: {diagnostics}}).native_diagnostics);

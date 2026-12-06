@@ -44,7 +44,17 @@ static u32 last_mask;
 #if RECOVERY_PARENT
 #include "parent_policy.h"
 typedef struct { u8 status; } nlme_sync_cnf_t;
-typedef struct { struct { u16 srcMacAddr; u8 lqi; u32 rx_tick; } indInfo; } apsdeDataInd_t;
+typedef struct {
+    struct {
+        u16 srcMacAddr;
+        u8 lqi;
+        u32 rx_tick;
+#if RECOVERY_LIVENESS
+        u16 src_short_addr, profile_id;
+        u8 security_status;
+#endif
+    } indInfo;
+} apsdeDataInd_t;
 static unsigned aps_received;
 void __real_af_aps_data_entry(void *message) { assert(message); ++aps_received; }
 enum { MAC_SUCCESS = 0, MAC_STA_CHANNEL_ACCESS_FAILURE = 0xe1, MAC_STA_NO_ACK = 0xe9,
@@ -64,6 +74,32 @@ bool zg_parent_recovery_safe(void) {
     return recovery_safe && joined && !factory_new && !g_sensorAppCtx.linkDown && !bdb_busy;
 }
 static bool zb_isDeviceJoinedNwk(void) { return joined && !factory_new; }
+#endif
+#if RECOVERY_LIVENESS
+#define ZCL_OTA 1
+#define NODE_DESC_RSP_CLID 0x8002
+#define SECURITY_IN_NWKLAYER 1
+#define DEEP_ANA_REG1 0x3b
+#define ZDO_SUCCESS 0
+typedef struct { u16 nwk_addr_interest; } zdo_node_descriptor_req_t;
+typedef struct { u16 src_addr, clusterId; u8 seq_num, status; } zdo_zdpDataInd_t;
+static u8 zcl_attr_imageUpgradeStatus, reset_marker, tx_seq;
+static unsigned reset_count, coordinator_requests, parent_requests;
+static bool probe_refused, fast_poll_enabled = true;
+static void (*zdo_response)(void *);
+static u8 analog_read(u8 address) { assert(address == DEEP_ANA_REG1); return reset_marker; }
+static void analog_write(u8 address, u8 value) { assert(address == DEEP_ANA_REG1); reset_marker = value; }
+static void zb_resetDevice(void) { ++reset_count; }
+static u8 zb_zdoNodeDescReq(u16 address, zdo_node_descriptor_req_t *request, u8 *seq,
+                           void (*callback)(void *)) {
+    assert(request->nwk_addr_interest == address);
+    if (probe_refused) return 1;
+    if (address) ++parent_requests;
+    else ++coordinator_requests;
+    *seq = ++tx_seq;
+    zdo_response = callback;
+    return ZDO_SUCCESS;
+}
 #endif
 static bool zb_isDeviceFactoryNew(void) { return factory_new; }
 static bool zb_isUnderRejoinMode(void) { return forced_busy || now_ms < inflight_until; }
@@ -152,11 +188,132 @@ static void start(void) {
     app_rejoinSchedule(100);
 #endif
 }
+#if RECOVERY_LIVENESS
+static bool liveness_fast_poll(void) { return fast_poll_enabled; }
+
+static void app_pass_after(u32 elapsed) {
+    advance(elapsed);
+    app_rejoinService();
+}
+
+static void respond(u16 source, u8 sequence) {
+    zdo_zdpDataInd_t response = {source, NODE_DESC_RSP_CLID, sequence, ZDO_SUCCESS};
+    assert(zdo_response);
+    zdo_response(&response);
+}
+
+static void first_coordinator_failures(void) {
+    app_pass_after(ZG_PROBE_IDLE);
+    app_pass_after(ZG_PROBE_WINDOW + 120000u);
+    app_pass_after(ZG_PROBE_WINDOW + 600000u);
+    app_pass_after(ZG_PROBE_WINDOW);
+    assert(coordinator_requests == 3 && coordinatorFailures == 3);
+}
+
+static bool liveness_scenario(const char *scenario) {
+    parent_joined();
+    liveness_joined();
+    if (!strcmp(scenario, "live_parent") || !strcmp(scenario, "long_outage")) {
+        first_coordinator_failures();
+        assert(parent_requests == 1);
+        respond(parent_address, tx_seq);
+        assert(parentProbeResult == ZG_PARENT_RESPONDED);
+        if (!strcmp(scenario, "long_outage")) {
+            for (unsigned i = 0; i < 5; ++i) {
+                app_pass_after(ZG_PROBE_BACKOFF);
+                app_pass_after(ZG_PROBE_WINDOW);
+                respond(parent_address, tx_seq);
+            }
+            assert(coordinator_requests == 8 && parent_requests == 6);
+            app_pass_after(ZG_PROBE_BACKOFF);
+            respond(0, tx_seq);
+            assert(!coordinatorFailures && coordinatorSeen);
+        }
+        assert(!g_sensorAppCtx.linkDown && !requests && !reset_count);
+    } else if (!strcmp(scenario, "lost_child")) {
+        first_coordinator_failures();
+        nlme_sync_cnf_t poll = {MAC_STA_NO_DATA};
+        zg_parent_poll(&poll);
+        app_pass_after(ZG_PROBE_WINDOW);
+        assert(g_sensorAppCtx.linkDown && recoveryTrigger == ZG_TRIGGER_PROBE);
+        assert(parentProbeResult == ZG_PARENT_UNREACHABLE);
+        app_pass_after(100);
+        assert(requests == 1 && last_floor == 118 && selected_security);
+    } else if (!strcmp(scenario, "sdk_floor_ladder")) {
+        liveness_outage(ZG_TRIGGER_SDK);
+        g_sensorAppCtx.linkDown = true;
+        app_rejoinSchedule(100);
+        const u32 delays[] = {100, 2000, 3000, 5000, 10000, 20000};
+        const u8 floors[] = {118, 94, 69, 0, 69, 0};
+        for (unsigned i = 0; i < sizeof(floors); ++i) {
+            inflight_until = 0;
+            zg_parent_restore();
+            app_pass_after(delays[i]);
+            assert(last_floor == floors[i] && last_prefer == !floors[i]);
+        }
+        assert(requests == 6);
+    } else if (!strcmp(scenario, "coordinator_frame")) {
+        app_pass_after(ZG_PROBE_IDLE - 1000);
+        apsdeDataInd_t frame = {.indInfo = {.srcMacAddr = parent_address, .profile_id = 0x104,
+                                           .security_status = SECURITY_IN_NWKLAYER, .rx_tick = 1}};
+        __wrap_af_aps_data_entry(&frame);
+        assert(coordinatorSeen && !coordinatorFailures);
+        app_pass_after(ZG_PROBE_IDLE - 1);
+        assert(!coordinator_requests);
+        app_pass_after(1);
+        assert(coordinator_requests == 1);
+    } else if (!strcmp(scenario, "probe_refusal")) {
+        fast_poll_enabled = false;
+        app_pass_after(ZG_PROBE_IDLE);
+        assert(!coordinator_requests);
+        fast_poll_enabled = true;
+        probe_refused = true;
+        app_rejoinService();
+        assert(!coordinator_requests && !coordinatorFailures);
+        probe_refused = false;
+        app_pass_after(10000);
+        assert(coordinator_requests == 1 && !coordinatorFailures);
+    } else if (!strcmp(scenario, "correlate_response")) {
+        app_pass_after(ZG_PROBE_IDLE);
+        respond(parent_address, tx_seq);
+        respond(0, tx_seq - 1);
+        assert(!coordinatorSeen && probeState == ZG_COORD_WAIT);
+        app_pass_after(ZG_PROBE_WINDOW);
+        respond(0, tx_seq);
+        assert(!coordinatorSeen && coordinatorFailures == 1);
+    } else if (!strcmp(scenario, "last_resort_reset")) {
+        app_pass_after(ZG_RESET_DAY - 7200001u);
+        liveness_outage(ZG_TRIGGER_SDK);
+        g_sensorAppCtx.linkDown = true;
+        app_pass_after(7200000);
+        assert(!reset_count);
+        zcl_attr_imageUpgradeStatus = 1;
+        app_pass_after(1);
+        assert(!reset_count);
+        zcl_attr_imageUpgradeStatus = 0;
+        app_rejoinService();
+        assert(reset_count == 1 && reset_marker == 0x81);
+        /* Following a real reset the RTC and RAM uptime gate start again. */
+        rtcMs = 0;
+        resetUptimeReached = false;
+        app_rejoinService();
+        assert(reset_count == 1);
+    } else if (!strcmp(scenario, "direct_coordinator_parent")) {
+        parent.address = 0;
+        first_coordinator_failures();
+        assert(!parent_requests && !g_sensorAppCtx.linkDown && !requests);
+    } else return false;
+    return true;
+}
+#endif
 int main(int argc, char **argv) {
     assert(argc == 2);
     const char *scenario = argv[1];
 #if RECOVERY_PARENT
     zg_parent_disconnected();
+#endif
+#if RECOVERY_LIVENESS
+    if (liveness_scenario(scenario)) return 0;
 #endif
     if (!strcmp(scenario, "quiet") || !strcmp(scenario, "motion")) {
         start();
@@ -492,12 +649,12 @@ int main(int argc, char **argv) {
     } else if (!strcmp(scenario, "parent_recovery")) {
         assert(PRE_PARENT_FIRST_WHEN_REJOIN && NWK_NEIGHBORTBL_ADD_LQITHRESHOLD == 69);
         parent_joined();
-        __wrap_af_aps_data_entry(&(apsdeDataInd_t){{0x4321, 150, 100}});
-        __wrap_af_aps_data_entry(&(apsdeDataInd_t){{0x1234, 0, 0}});
+        __wrap_af_aps_data_entry(&(apsdeDataInd_t){.indInfo = {.srcMacAddr = 0x4321, .lqi = 150, .rx_tick = 100}});
+        __wrap_af_aps_data_entry(&(apsdeDataInd_t){.indInfo = {.srcMacAddr = 0x1234}});
         zg_parent_poll(&(nlme_sync_cnf_t){MAC_STA_NO_DATA});
         zg_parent_poll(&(nlme_sync_cnf_t){MAC_SUCCESS});
         assert(!parent.samples && !parent.poll.count);
-        __wrap_af_aps_data_entry(&(apsdeDataInd_t){{0x1234, 55, 100}});
+        __wrap_af_aps_data_entry(&(apsdeDataInd_t){.indInfo = {.srcMacAddr = 0x1234, .lqi = 55, .rx_tick = 100}});
         assert(parent.samples == 1 && parent.average == 55 && aps_received == 3);
         zg_parent_poll(&(nlme_sync_cnf_t){MAC_STA_NO_ACK});
         zg_parent_tx_failure(MAC_STA_CHANNEL_ACCESS_FAILURE);

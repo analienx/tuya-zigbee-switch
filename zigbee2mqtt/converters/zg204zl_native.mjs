@@ -35,7 +35,7 @@ const profiles = ['legacy', 'battery_saver', 'balanced', 'responsive'];
 const conditionModes = ['all', 'any'];
 const ruleProperties = ['condition_mode', 'lux_qualified'];
 const pirOnly = (device) => device?.modelID === 'ZG-204Z-z';
-const hasLuxRules = (device) => device?.modelID === 'ZG-204ZL-z' && ['3001-0160', '3001-0161'].includes(device.softwareBuildID);
+const hasLuxRules = (device) => device?.modelID === 'ZG-204ZL-z' && ['3001-0160', '3001-0161', '3001-0162'].includes(device.softwareBuildID);
 const adaptive = (device) => hasLuxRules(device) || ['3001-0157', '3001-0158', '3001-0159'].includes(device?.softwareBuildID);
 const hasParentLink = (device) => hasLuxRules(device) || device?.softwareBuildID === '3001-0159';
 const candidateOptions = {...options, timeout: 8000};
@@ -192,7 +192,8 @@ function configStatus(raw) {
 
 function parentLink(raw, noAckOnly = false) {
     const b = Buffer.from(raw?.data ?? raw);
-    if (b.length !== 16 || b[0] !== 1) throw new Error('Unsupported parent link record');
+    const liveness = b.length === 21 && b[0] === 2;
+    if (!liveness && (b.length !== 16 || b[0] !== 1)) throw new Error('Unsupported parent link record');
     const address = b.readUInt16LE(2);
     const changeAge = b.readUInt16LE(13);
     const results = ['none', 'moved', 'same_parent', 'refused_or_busy', 'recovery_underway', 'fallback_rejoin', 'disconnected'];
@@ -201,8 +202,17 @@ function parentLink(raw, noAckOnly = false) {
         preferred_previous_parent: !!(b[1] & 4), lqi_fresh: !!(b[1] & 8), battery_blocked: !!(b[1] & 16),
         parent_short_address: address === 0xffff ? null : address,
         parent_average_lqi: b[5] ? b[4] : null, parent_cost: b[5] || null,
-        poll_failures_60m: b[6], ...(noAckOnly ? {poll_no_ack_60m: b[6]} : {}), lighting_first_hop_failures_24h: b[7], parent_losses_60m: b[8],
-        parent_changes: b[9], phase_two_attempts: b[10], last_phase_two_result: results[b[11]] ?? 'unknown',
+        poll_failures_60m: b[6], ...(noAckOnly || liveness ? {poll_no_ack_60m: b[6]} : {}),
+        lighting_first_hop_failures_24h: b[7], parent_losses_60m: b[8], parent_changes: b[9],
+        ...(liveness ? {
+            last_recovery_trigger: ['none', 'sdk_parent_lost', 'parent_probe', 'last_resort_reset'][b[10]] ?? 'unknown',
+            last_rejoin_result: ['none', 'pending', 'failed', 'joined'][b[11]] ?? 'unknown',
+            last_parent_probe: ['untested', 'answered', 'unreachable'][b[15]] ?? 'unknown',
+            consecutive_coordinator_failures: b[16],
+            minutes_since_coordinator_contact: b.readUInt16LE(17) === 0xffff ? null : b.readUInt16LE(17),
+            recovery_resets: b[19],
+            boot_reason: ['power_on_or_other', 'watchdog', 'last_resort_reset'][b[20]] ?? 'unknown',
+        } : {phase_two_attempts: b[10], last_phase_two_result: results[b[11]] ?? 'unknown'}),
         last_lqi_floor: b[12], minutes_since_parent_change: changeAge === 0xffff ? null : changeAge,
     };
 }
@@ -364,6 +374,7 @@ return {
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0159'},
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0160'},
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0161'},
+        {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0162'},
     ],
     model: pir ? 'ZG-204Z-z' : 'ZG-204ZL-z', vendor: 'Custom devices (DiY)',
     description: pir ? 'PIR-only motion sensor with native time rules and fades' : 'Luminance motion sensor with native conditional binding and fades',

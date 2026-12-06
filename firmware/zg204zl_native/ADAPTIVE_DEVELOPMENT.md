@@ -371,3 +371,30 @@ once in the ordinary retry callback. The harness models the real joined
 predicate and verifies a detached refusal owns a retry before fallback
 starts. No cooldown or packed SDK structure layout changes are included.
 The exact hosted image is the authoritative size measurement.
+## v0162 liveness candidate
+
+Build `3001-0162`, OTA `0x1141 / 0x0232 / 0x01623001`. The app requests
+the coordinator's ZDO Node Descriptor after an hour without secured inbound
+coordinator traffic. Each request owns a five-second receive window through
+the existing fast-poll scheduler. After retries at two and ten minutes, the
+sensor checks the current parent. A responding parent keeps the sensor joined.
+A missing parent response enters the existing outage scheduler, which tries
+floors 118, 94, 69 and 0, then alternates 69 and 0. Floor 0 prefers the old
+parent. A directly attached coordinator and parent share one address, so SDK
+parent loss still drives recovery in that topology.
+
+After both initial retries, the coordinator path is checked every 80 minutes.
+Each failed check revalidates the parent. This sets an eight-hour bound of eight
+coordinator probes and six parent probes, with zero rejoin attempts while the
+parent answers. The shorter interval protects the 90-minute recovery target
+for silent restoration. The six-probe budget in #164 would require a slower
+detection target or an independent restoration signal.
+
+The last-resort reset requires at least 24 hours of uptime, six hours without
+coordinator contact and two hours of continuous scheduler recovery. OTA blocks
+it. The reset reason and count use a TLSR8258 retained analog register. The
+watchdog uses a two-second awake timeout. On hardware, verify that it survives
+normal sleep and OTA/NV writes, then confirm a deliberate awake stall after a
+retention wake produces a watchdog reset. The parent-link converter reads the
+v0162 diagnostic record alongside older firmware records.
+

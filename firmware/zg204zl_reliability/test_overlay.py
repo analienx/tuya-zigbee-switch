@@ -142,9 +142,11 @@ class SchedulerBehavior(unittest.TestCase):
                 sys.path.insert(0, str(MODULE.parent.parent / 'zg204zl_native'))
                 try:
                     from degraded_parent_overlay import scheduler_source, policy_source, runtime_source, shared_policy_source
+                    from liveness_overlay import parent_source, scheduler_source as liveness_scheduler_source
                 finally:
                     sys.path.pop(0)
                 sections['degraded'] = scheduler_source(sections['parent'])
+                sections['liveness'] = liveness_scheduler_source(sections['parent'])
         cls.binaries = {}
         for name, section in sections.items():
             folder = root / name
@@ -156,14 +158,18 @@ class SchedulerBehavior(unittest.TestCase):
                 (folder / 'parent_runtime.inc').write_text(runtime_source((native / 'parent_runtime.inc').read_text()))
                 (folder / 'link_policy.h').write_text(shared_policy_source(
                     (MODULE.parents[2] / 'src/hal/link_policy.h').read_text()))
+            if name == 'liveness':
+                native = MODULE.parent.parent / 'zg204zl_native'
+                (folder / 'parent_runtime.inc').write_text(parent_source((native / 'parent_runtime.inc').read_text()))
             binary = folder / 'scheduler'
             subprocess.run(['cc', '-std=c99', '-Wall', '-Wextra', '-Werror',
                             '-Wno-unused-function', '-Wno-unused-parameter',
                             '-Wno-unused-variable', '-Wno-sign-compare',
                             '-DBASELINE=' + ('1' if name == 'baseline' else '0'),
-                            '-DRECOVERY_DEADLINE=' + ('1' if name in ('deadline', 'parent', 'degraded') else '0'),
-                            '-DRECOVERY_PARENT=' + ('1' if name in ('parent', 'degraded') else '0'),
+                            '-DRECOVERY_DEADLINE=' + ('0' if name in ('baseline', 'candidate') else '1'),
+                            '-DRECOVERY_PARENT=' + ('1' if name in ('parent', 'degraded', 'liveness') else '0'),
                             '-DRECOVERY_DEGRADED=' + ('1' if name == 'degraded' else '0'),
+                            '-DRECOVERY_LIVENESS=' + ('1' if name == 'liveness' else '0'),
                             '-I' + str(folder),
                             '-I' + str(MODULE.parent.parent / 'zg204zl_native'),
                             '-I' + str(MODULE.parents[2] / 'src/hal'),
@@ -204,6 +210,14 @@ class SchedulerBehavior(unittest.TestCase):
                          'degraded_congestion', 'degraded_detached_refusal', 'degraded_mild_loss'):
             with self.subTest(scenario=scenario):
                 subprocess.run([str(self.binaries['degraded']), scenario], check=True, timeout=10)
+
+    @unittest.skipUnless(os.environ.get('ZG204ZL_TEST_PARENT_POLICY'), 'v0162 hosted gate')
+    def test_liveness_recovery(self):
+        for scenario in ('live_parent', 'lost_child', 'sdk_floor_ladder', 'coordinator_frame',
+                         'probe_refusal', 'correlate_response', 'long_outage', 'last_resort_reset',
+                         'direct_coordinator_parent'):
+            with self.subTest(scenario=scenario):
+                subprocess.run([str(self.binaries['liveness']), scenario], check=True, timeout=10)
 
     def test_eight_hour_outage_request_budget(self):
         results = {}

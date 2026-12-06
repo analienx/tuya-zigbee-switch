@@ -49,7 +49,7 @@ def apply(source):
     version.write_text(identity)
     for name, body in outputs.items():
         (sdk / name).write_bytes(body.encode())
-    files = [app, version, *(source / 'src').glob('nc*.[ch]'),
+    files = [app, version, source / 'src/app_cfg.h', *(source / 'src').glob('nc*.[ch]'),
              *(sdk / name for name in (*outputs, *specialize_ota.PINS, adaptive_crc.UTILITY))]
     hashes = {path.relative_to(source).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
               for path in sorted(files)}
