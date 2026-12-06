@@ -45,13 +45,13 @@ static void liveness_response(void *value) {
 }
 
 static void liveness_outage(u8 trigger) {
-    if (parent.outage) return;
+    if (parentOutage) return;
     parent_lost();
     outageStartedAt = rtcMs;
     recoveryTrigger = trigger;
     rejoinResult = ZG_REJOIN_PENDING;
     probeState = ZG_IDLE;
-    parent.attempts = rj_step = 0;
+    parentAttempts = rj_step = 0;
 #if !USE_BLE
     rj_secMode = REJOIN_SECURITY;
 #endif
@@ -59,9 +59,9 @@ static void liveness_outage(u8 trigger) {
 
 static void liveness_joined(void) {
     probeState = ZG_IDLE;
-    livenessDue = rtcMs + (parent.outage ? 120000u : ZG_PROBE_IDLE);
+    livenessDue = rtcMs + (parentOutage ? 120000u : ZG_PROBE_IDLE);
     coordinatorFailures = 0;
-    if (parent.outage) rejoinResult = ZG_REJOIN_JOINED;
+    if (parentOutage) rejoinResult = ZG_REJOIN_JOINED;
 }
 
 static void liveness_disconnected(void) {
@@ -71,8 +71,7 @@ static void liveness_disconnected(void) {
 }
 
 static void liveness_diagnostics(void) {
-    u32 age = (rtcMs - coordinatorSeenAt) / 60000u;
-    u16 minutes = coordinatorSeen && age < UINT16_MAX ? age : UINT16_MAX;
+    u16 minutes = parent_age_minutes(coordinatorSeenAt, coordinatorSeen);
     zg_parent_link[11] = zg_boot_reason == 2 && !recoveryTrigger ? ZG_TRIGGER_RESET : recoveryTrigger;
     zg_parent_link[12] = rejoinResult;
     zg_parent_link[16] = parentProbeResult;
@@ -99,7 +98,7 @@ static void liveness_service(void) {
 #endif
     if (zb_isDeviceFactoryNew()) return;
     if (g_sensorAppCtx.linkDown) {
-        if (parent.outage && resetUptimeReached &&
+        if (parentOutage && resetUptimeReached &&
             rtcMs - coordinatorSeenAt >= 21600000u &&
             rtcMs - outageStartedAt >= 7200000u && !app_rejoinBusy()) {
             recoveryTrigger = ZG_TRIGGER_RESET;
@@ -112,7 +111,7 @@ static void liveness_service(void) {
     if (probeState == ZG_COORD_WAIT) {
         probeState = ZG_IDLE;
         if (coordinatorFailures < 3) ++coordinatorFailures;
-        if (coordinatorFailures < 3 || !parent.address || parent.address == ZG_PARENT_UNKNOWN) {
+        if (coordinatorFailures < 3 || !parentAddress || parentAddress == ZG_PARENT_UNKNOWN) {
             livenessDue = rtcMs + (coordinatorFailures == 1 ? 120000u :
                 coordinatorFailures == 2 ? 600000u : ZG_PROBE_BACKOFF);
             return;
@@ -127,7 +126,7 @@ static void liveness_service(void) {
     }
 
     if (app_rejoinBusy() || !liveness_fast_poll()) return;
-    probeAddress = probeState == ZG_PARENT_DUE ? parent.address : 0;
+    probeAddress = probeState == ZG_PARENT_DUE ? parentAddress : 0;
     zdo_node_descriptor_req_t request = {probeAddress};
     if (zb_zdoNodeDescReq(probeAddress, &request, &probeSequence, liveness_response) != ZDO_SUCCESS) {
         /* SDK refusal is local contention, not a failed on-air probe. */

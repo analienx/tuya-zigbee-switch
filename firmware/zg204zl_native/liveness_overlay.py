@@ -30,7 +30,7 @@ def scheduler_source(s):
     s = once(s, 'void app_rejoinService(void) {',
              '#include "liveness.inc"\n\nvoid app_rejoinService(void) {\n    liveness_service();')
     # A user request uses the same policy and starts the floor ladder again.
-    return once(s, '    parent.manual = true;\n', '    parent.attempts = 0;\n')
+    return once(s, '    parent.manual = true;\n', '    parentAttempts = 0;\n')
 
 
 def app_source(s):
@@ -41,7 +41,7 @@ def app_source(s):
              'if (status == BDB_COMMISSION_STA_PARENT_LOST) liveness_outage(ZG_TRIGGER_SDK);')
     s = once(s, 'case BDB_COMMISSION_STA_REJOIN_FAILURE:\n\t\t\tzg_parent_restore();',
              'case BDB_COMMISSION_STA_REJOIN_FAILURE:\n\t\t\tzg_parent_restore();\n'
-             '\t\t\tif (parent.outage) rejoinResult = ZG_REJOIN_FAILED;')
+             '\t\t\tif (parentOutage) rejoinResult = ZG_REJOIN_FAILED;')
     return once(s, '\n#if USE_UPDATE_POLLRATE\n\nstatic s32 restore_PollRate_evt',
                 """
 static bool liveness_fast_poll(void) {
@@ -54,58 +54,17 @@ static bool liveness_fast_poll(void) {
 static s32 restore_PollRate_evt""")
 
 
-def parent_source(s):
-    s = once(s, 'static void parent_select(void) {', 'static bool parent_select(void) {')
-    start = s.index('    bool prefer = parent.manual')
-    end = s.index('    PRE_PARENT_FIRST_WHEN_REJOIN = prefer;', start)
-    s = s[:start] + """    static const u8 floors[] = {118, 94, 69, 0, 69};
-    u8 floor = floors[parent.attempts];
-    bool prefer = !floor;
-    if (ev_timer_enough())
-        parentWatchdog = TL_ZB_TIMER_SCHEDULE(parent_watchdog, NULL, 15000);
-    if (!parentWatchdog) return false;
-""" + s[end:]
-    s = once(s, '    NWK_NEIGHBORTBL_ADD_LQITHRESHOLD = floor;\n}',
-             '    NWK_NEIGHBORTBL_ADD_LQITHRESHOLD = floor;\n    return true;\n}')
-    s = once(s, '    if (parent.attempts < 2) ++parent.attempts;\n    parent.manual = false;',
-             '    parent.attempts = parent.attempts == 4 ? 3 : parent.attempts + 1;')
-    s = once(s, '    bseed_parent_policy_note_loss(&parent.losses, rtcMs);',
-             '    zg_parent_note(&parent.loss_window, rtcMs, ZG_PARENT_POLL_WINDOW_MS);')
-    s = once(s, '(!bseed_parent_policy_prefer_previous(&parent.losses, now))', 'parent.outage')
-    s = once(s, 'bseed_parent_losses_recent(&parent.losses, now)',
-             'zg_parent_count(&parent.loss_window, now, ZG_PARENT_POLL_WINDOW_MS)')
-    s = once(s, '    parent.manual = parent.outage = false;',
-             '    parent.outage = false;', expected=2)
-    s = once(s, 'static u8 parentLastFloor;', 'static u8 parentLastFloor = BSEED_PARENT_FLOOR_DEFAULT;')
-    s = once(s, 'parentLastFloor ? parentLastFloor : BSEED_PARENT_FLOOR_DEFAULT', 'parentLastFloor')
-    s = once(s, 'u8 zg_parent_link[17]', 'u8 zg_parent_link[22]')
-    s = once(s, 'void zg_parent_disconnected(void) {',
-             'static void liveness_disconnected(void);\n\nvoid zg_parent_disconnected(void) {\n'
-             '    liveness_disconnected();')
-    s = once(s, 'void __real_af_aps_data_entry(void *message);',
-             'static void liveness_received(void);\nvoid __real_af_aps_data_entry(void *message);')
-    s = once(s, '    __real_af_aps_data_entry(message);',
-             '    if (!ind->indInfo.src_short_addr && ind->indInfo.profile_id &&\n'
-             '        (ind->indInfo.security_status & SECURITY_IN_NWKLAYER) &&\n'
-             '        (ind->indInfo.rx_tick || ind->indInfo.lqi)) liveness_received();\n'
-             '    __real_af_aps_data_entry(message);')
-    s = once(s, 'confirm->status != MAC_SUCCESS && confirm->status != MAC_STA_NO_DATA',
-             'confirm->status == MAC_STA_NO_ACK')
-    s = once(s, 'void zg_parent_diagnostics(bool battery_ok) {',
-             'static void liveness_diagnostics(void);\n\nvoid zg_parent_diagnostics(bool battery_ok) {\n'
-             '    liveness_diagnostics();')
-    s = once(s, '    zg_parent_link[0] = 16;\n    zg_parent_link[1] = 1;',
-             '    zg_parent_link[0] = 21;\n    zg_parent_link[1] = 2;')
-    return s
+def parent_source():
+    return (ROOT / 'liveness_parent.inc').read_text()
 
 
 def parent_header(s):
-    # The old heuristic parent-selection ring no longer drives v0162.
-    # Use the same one-hour diagnostic window as the MAC failure counter.
-    s = once(s, 'bseed_parent_policy_t losses;', 'zg_parent_window_t loss_window;')
-    s = once(s, 'bool outage, manual;', 'bool outage;')
-    start = s.index('static inline bool zg_parent_prefer(')
-    return s[:start] + '#endif\n'
+    start = s.index('#define ZG_PARENT_SAMPLE_MS ')
+    battery = s.index('#define ZG_PARENT_MIN_BATTERY_MV ')
+    types = s.index('typedef struct {')
+    function = s.index('static inline bool zg_parent_battery_ok(')
+    end = s.index('static inline bool zg_parent_prefer(')
+    return s[:start] + s[battery:types] + s[function:end] + '#endif\n'
 
 
 def time_source(s):
@@ -158,7 +117,7 @@ def apply(source, base_manifest):
         verified_read(source, hashes, name)
     changes = {
         'src/zb_appCb.c': app_source,
-        'src/parent_runtime.inc': parent_source,
+        'src/parent_runtime.inc': lambda _: parent_source(),
         'src/parent_policy.h': parent_header,
         'src/nc_port_tlsr.c': lambda s: once(s, 'zg_parent_link[17]', 'zg_parent_link[22]'),
         'src/nc.h': time_header,

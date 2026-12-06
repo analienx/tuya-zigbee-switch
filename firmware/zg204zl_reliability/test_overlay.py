@@ -161,7 +161,7 @@ class SchedulerBehavior(unittest.TestCase):
             if name == 'liveness':
                 native = MODULE.parent.parent / 'zg204zl_native'
                 (folder / 'parent_policy.h').write_text(parent_header((native / 'parent_policy.h').read_text()))
-                (folder / 'parent_runtime.inc').write_text(parent_source((native / 'parent_runtime.inc').read_text()))
+                (folder / 'parent_runtime.inc').write_text(parent_source())
             binary = folder / 'scheduler'
             subprocess.run(['cc', '-std=c99', '-Wall', '-Wextra', '-Werror',
                             '-Wno-unused-function', '-Wno-unused-parameter',
@@ -216,7 +216,7 @@ class SchedulerBehavior(unittest.TestCase):
     def test_liveness_recovery(self):
         for scenario in ('live_parent', 'lost_child', 'sdk_floor_ladder', 'coordinator_frame',
                          'probe_refusal', 'correlate_response', 'long_outage', 'last_resort_reset',
-                         'direct_coordinator_parent'):
+                         'direct_coordinator_parent', 'motion_deadline'):
             with self.subTest(scenario=scenario):
                 subprocess.run([str(self.binaries['liveness']), scenario], check=True, timeout=10)
 

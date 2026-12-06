@@ -301,9 +301,24 @@ static bool liveness_scenario(const char *scenario) {
         app_rejoinService();
         assert(reset_count == 1);
     } else if (!strcmp(scenario, "direct_coordinator_parent")) {
-        parent.address = 0;
+        parentAddress = 0;
         first_coordinator_failures();
         assert(!parent_requests && !g_sensorAppCtx.linkDown && !requests);
+    } else if (!strcmp(scenario, "motion_deadline")) {
+        now_ms = rtcMs = UINT32_MAX - 1000;
+        liveness_outage(ZG_TRIGGER_SDK);
+        g_sensorAppCtx.linkDown = true;
+        rj_step = 10;
+        app_rejoinSchedule(100);
+        app_pass_after(100);
+        assert(requests == 1 && rj_step == 11);
+        app_pass_after(299999);
+        app_rejoinOnMotion();
+        assert(requests == 1 && g_sensorAppCtx.timerRejoinBackoffEvt->timeout > 100);
+        app_pass_after(1);
+        app_rejoinOnMotion();
+        app_pass_after(100);
+        assert(requests == 2 && rj_step == 12);
     } else return false;
     return true;
 }
