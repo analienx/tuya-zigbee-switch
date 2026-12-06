@@ -5,6 +5,10 @@ on:
     paths:
       - 'helper_scripts/flash_zg204zl.py'
       - 'helper_scripts/zg204zl_z2m_refresh.py'
+      - 'helper_scripts/zg204zl_targeted_ota.py'
+      - 'helper_scripts/zg204zl_ota_retry.py'
+      - 'helper_scripts/zg204zl_ota_recovery.py'
+      - 'tests/test_zg204zl_*ota*.py'
       - 'tests/test_zg204zl_launcher.py'
       - 'tests/test_zg204zl_z2m_refresh.py'
       - '.github/workflows/zg204zl-launcher.yml'
@@ -25,6 +29,7 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install pytest pyserial 'paho-mqtt>=2' PyYAML
       - run: python -m pytest --noconftest tests/test_zg204zl_launcher.py tests/test_zg204zl_z2m_refresh.py -v
+      - run: python -m pytest --noconftest tests/test_zg204zl_targeted_ota.py tests/test_zg204zl_ota_retry.py tests/test_zg204zl_ota_recovery.py -v
       - name: Check original upstream firmware pin without hardware
         shell: python
         run: |

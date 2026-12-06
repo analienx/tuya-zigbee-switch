@@ -68,6 +68,22 @@ def test_silent_target_probes_and_respects_attempt_limit():
     assert len(b.requests) == 3 and len(saved) == 3 and len(probes) == 2
 
 
+def test_probe_required_prevents_ota_check_for_silent_target():
+    c = Clock()
+    b = Bridge(c, [])
+    with pytest.raises(retry.OtaTargetAsleep):
+        qualify(b, c, [], lambda: False, attempts=3, require_probe=True)
+    assert not b.requests
+
+
+def test_probe_required_sends_check_after_a_basic_response():
+    c = Clock()
+    b = Bridge(c, [OK])
+    results = iter([False, True])
+    assert qualify(b, c, [], lambda: next(results), attempts=3, require_probe=True) == OK
+    assert [r[2] for r in b.requests] == ['run-check-1']
+
+
 def test_budget_does_not_start_another_check():
     c = Clock()
     b = Bridge(c, [ERROR])

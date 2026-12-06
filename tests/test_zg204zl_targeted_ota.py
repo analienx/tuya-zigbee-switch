@@ -118,3 +118,57 @@ def test_pir_network_observation_allows_owned_other_family_transfer(tmp_path):
     bridge.updates['Unknown'] = {'state':'updating'}
     with pytest.raises(RuntimeError, match='unowned'):
         bridge.observe_network('pan', profile)
+
+
+@pytest.mark.parametrize('previous_state', ['reconciling', 'blocked'])
+def test_bridge_outage_resumes_existing_campaign(tmp_path, monkeypatch, previous_state):
+    import zg204zl_targeted_ota as ota
+
+    root = tmp_path / 'campaign'
+    prior = root / 'attempt-01'
+    prior.mkdir(parents=True)
+    profile = {'device': 'TestMotion', 'ieee': '0x0000000000000001', 'sha256': 'a' * 64}
+    original = tmp_path / 'profile.json'
+    original.write_text(json.dumps({**profile, 'workdir': str(root)}))
+    previous = prior / 'profile.json'
+    previous.write_text(json.dumps({**profile, 'workdir': str(prior)}))
+    journal = root / 'PIR_RETRY_JOURNAL.json'
+    journal.write_text(json.dumps({**profile, 'attempts': 1, 'profile': str(previous),
+                                   'state': previous_state, 'reason': 'Zigbee2MQTT is offline.'}))
+    receipt = prior / 'ACTIVE_LOCK.json'
+    if previous_state == 'reconciling':
+        receipt.write_text(json.dumps({'phase': 'update_timeout_or_unconfirmed'}))
+
+    monkeypatch.setattr(ota, 'read_profile', lambda _, path: ({}, json.loads(path.read_text()), b'', 1, 2))
+    monkeypatch.setattr(ota, 'network_lock_path', lambda *args, **kwargs: tmp_path / 'lease')
+    monkeypatch.setattr(ota, 'read_lock', lambda _: None)
+    results = iter([ota.BridgeUnavailable('Zigbee2MQTT is offline.'), None])
+
+    class Bridge:
+        def __init__(self, *_):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def start(self):
+            error = next(results)
+            if error:
+                raise error
+
+    monkeypatch.setattr(ota, 'OtaBridge', Bridge)
+    reconciled = []
+    sent = []
+    monkeypatch.setattr(ota, 'reconcile', lambda *args: reconciled.append(args[2]) or 'installed')
+    monkeypatch.setattr(ota, 'run', lambda *args: sent.append(args[1]))
+    waits = []
+    ota.supervise(None, original, profile['ieee'], clock=lambda: 0, sleep=waits.append)
+    assert waits == [60]
+    assert json.loads(journal.read_text())['state'] == 'installed'
+    if previous_state == 'reconciling':
+        assert len(reconciled) == 1 and not sent
+    else:
+        assert not reconciled and len(sent) == 1

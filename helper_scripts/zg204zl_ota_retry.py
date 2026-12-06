@@ -13,6 +13,10 @@ ACTIVITY_FIELDS = frozenset(('occupancy', 'battery', 'voltage', 'illuminance',
                              'illuminance_lux', 'temperature', 'last_seen'))
 
 
+class OtaTargetAsleep(TimeoutError):
+    """No fresh Basic response was observed before the OTA check."""
+
+
 def wait_activity(bridge, target, seconds, *, clock=time.monotonic):
     deadline = clock() + seconds
     while clock() < deadline:
@@ -32,7 +36,7 @@ def transient_nonresponse(reply):
 
 
 def qualify(bridge, *, target, ieee, index_url, token, save, probe,
-            attempts=12, budget_seconds=1800, clock=time.monotonic,
+            attempts=12, budget_seconds=1800, require_probe=False, clock=time.monotonic,
             jitter=random.uniform, report=print):
     """Retry explicit nonresponse only, with distinct transaction tokens.
 
@@ -58,9 +62,14 @@ def qualify(bridge, *, target, ieee, index_url, token, save, probe,
                          max(0, deadline - clock() - 115))
             hinted = wait_activity(bridge, target, window, clock=clock)
             report(f'{target}: retry {attempt+1}/{attempts}, activity_hint={hinted}', flush=True)
-            if not hinted and deadline - clock() >= 115:
+            if not require_probe and not hinted and deadline - clock() >= 115:
                 verified = probe()
                 report(f'{target}: live Basic identity probe={verified}', flush=True)
+        if require_probe:
+            if deadline - clock() < 104:
+                break
+            if not probe():
+                continue
         if deadline - clock() < 95:
             break
         request_token = token + '-check-' + str(attempt)
@@ -72,6 +81,8 @@ def qualify(bridge, *, target, ieee, index_url, token, save, probe,
         if not transient_nonresponse(reply):
             return reply
     if last is None:
+        if require_probe:
+            raise OtaTargetAsleep('OTA check deferred until the sensor answers a fresh Basic read')
         raise TimeoutError('No OTA qualification request fit within the retry budget')
     return last
 

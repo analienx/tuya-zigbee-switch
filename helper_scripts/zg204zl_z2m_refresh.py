@@ -120,6 +120,10 @@ def read_broker_profile(config_path):
     return config, host_override
 
 
+class BridgeUnavailable(RuntimeError):
+    """The broker or Zigbee2MQTT is temporarily unavailable."""
+
+
 class Bridge:
     """Collect only bridge identity and transaction-matched responses."""
 
@@ -170,7 +174,10 @@ class Bridge:
         self.events.put((msg.topic[len(self.base + '/bridge/'):], body, msg.retain))
 
     def __enter__(self):
-        self.client.connect(self.host, self.port, 20)
+        try:
+            self.client.connect(self.host, self.port, 20)
+        except (ConnectionError, TimeoutError) as error:
+            raise BridgeUnavailable('MQTT broker is unavailable.') from error
         self.client.loop_start()
         return self
 
@@ -191,7 +198,7 @@ class Bridge:
         if topic == 'state':
             self.online = (body.get('state') if isinstance(body, dict) else body) == 'online'
             if not self.online:
-                raise RuntimeError('Zigbee2MQTT is offline.')
+                raise BridgeUnavailable('Zigbee2MQTT is offline.')
         if topic == 'devices' and isinstance(body, list):
             self.inventory = body
             self.fresh_inventory |= not retained

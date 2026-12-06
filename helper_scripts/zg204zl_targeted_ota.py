@@ -21,10 +21,10 @@ from bseed_network_campaign_lock import (
 )
 from bseed_ota_campaign import network_lock_path
 from bseed_targeted_z2m_ota import update_payload, verify_image, unexpected_active_updates, write_live_status
-from zg204zl_ota_retry import qualify, discover_offer_source, source_build, transient_nonresponse
+from zg204zl_ota_retry import OtaTargetAsleep, qualify, discover_offer_source, source_build, transient_nonresponse
 from zg204zl_ota_recovery import reconcile, atomic
 from zg204zl_z2m_refresh import (
-    Bridge, MODEL, basic_request, select_target, verify_live_identity,
+    Bridge, BridgeUnavailable, MODEL, basic_request, select_target, verify_live_identity,
 )
 
 CHECK = 'device/ota_update/check'
@@ -272,19 +272,21 @@ def run(site_path, profile_path, confirm_ieee):
                 reply = bridge.request('action', basic_request(ieee, address, 6000), 9)
             except TimeoutError:
                 return False
-            if reply.get('status') != 'ok':
-                return False
-            # This optional probe is only a wake hint, not source identity evidence.
-            return True
+            body = reply.get('data') or {}
+            return (reply.get('status') == 'ok' and
+                    (body.get('address'), body.get('endpoint'), body.get('clusterID')) == (address, 1, 0))
 
         def save_attempt(attempt, reply):
             write_once(work / ('CHECK_ATTEMPT_' + str(attempt) + '.json'),
                        (json.dumps(reply, indent=2) + '\n').encode())
 
-        check = qualify(bridge, target=device, ieee=ieee, index_url=root + '/index.json',
-                        token=token, probe=probe, save=save_attempt,
-                        attempts=profile.get('check_attempts', 12),
-                        budget_seconds=profile.get('check_budget_seconds', 1800))
+        try:
+            check = qualify(bridge, target=device, ieee=ieee, index_url=root + '/index.json',
+                            token=token, probe=probe, save=save_attempt, require_probe=True,
+                            attempts=profile.get('check_attempts', 12),
+                            budget_seconds=profile.get('check_budget_seconds', 1800))
+        except OtaTargetAsleep as error:
+            raise RetryableQualification(str(error)) from error
         if transient_nonresponse(check):
             raise RetryableQualification('Device did not respond within the qualification budget')
         if not matching_candidate_offer(check, ieee, url):
@@ -325,6 +327,7 @@ def run(site_path, profile_path, confirm_ieee):
             publisher.created = False  # keep exact candidate available until reconciliation
             raise RuntimeError('OTA did not return the exact expected completed transfer')
         record('ota_transfer_ok_postflash_unverified', response=reply)
+        publisher.created = False
         print('Transfer complete. Checking the running firmware.', flush=True)
         deadline = time.monotonic() + 180
         while time.monotonic() + 9 < deadline:
@@ -332,11 +335,14 @@ def run(site_path, profile_path, confirm_ieee):
             try:
                 basic = bridge.request('action', basic_request(ieee, address, 6000), 9)
                 verify_live_identity(basic, address, expected_build=profile['postflash_build'])
+            except BridgeUnavailable:
+                raise
             except (TimeoutError, RuntimeError):
                 continue
             record('postflash_accepted', live_basic=basic, verified_build=profile['postflash_build'],
                    acceptance_scope='live_boot', hardware_qualification=False)
             release_accepted(authority, token)
+            publisher.created = True
             print(f'Live firmware verified: {device} {profile["postflash_build"]}', flush=True)
             return
         raise TimeoutError('Transfer completed but live firmware verification is still pending')
@@ -367,6 +373,27 @@ def supervise(site_path, profile_path, confirm_ieee, *, max_attempts=8,
     def persist(**fields):
         state.update(fields, updated_at=now_iso())
         atomic(journal, state)
+
+    def wait_for_bridge(cfg, receipt=None, authority=None):
+        end = clock() + recovery_seconds
+        while clock() < end:
+            try:
+                with OtaBridge(site_path, cfg['device']) as bridge:
+                    bridge.start()
+                    if receipt is None:
+                        return 'online'
+                    persist(state='reconciling', phase=receipt.get('phase'), reason=None)
+                    result = reconcile(bridge, cfg, receipt, authority)
+            except (BridgeUnavailable, TimeoutError) as error:
+                persist(state='waiting_for_bridge', reason=str(error))
+                result = 'pending'
+            if result != 'pending':
+                return result
+            sleep(min(60, max(0, end-clock())))
+        if receipt is not None:
+            raise RuntimeError('Transfer remains unconfirmed; original lease preserved')
+        raise BridgeUnavailable('Zigbee2MQTT did not return within the recovery window.')
+
     def recover(cfg, receipt):
         authority = network_lock_path(cfg, required=True)
         if receipt.get('phase') in ('postflash_accepted', 'source_unchanged_reconciled'):
@@ -376,19 +403,7 @@ def supervise(site_path, profile_path, confirm_ieee, *, max_attempts=8,
                     cfg['ieee'], cfg['device'], cfg['sha256']):
                 raise ValueError('Terminal receipt identity differs')
             return 'installed' if receipt['phase'] == 'postflash_accepted' else 'source'
-        end = clock() + recovery_seconds
-        while clock() < end:
-            persist(state='reconciling', phase=receipt.get('phase'))
-            try:
-                with OtaBridge(site_path, cfg['device']) as bridge:
-                    bridge.start()
-                    result = reconcile(bridge, cfg, receipt, authority)
-            except TimeoutError:
-                result = 'pending'
-            if result != 'pending':
-                return result
-            sleep(min(60, max(0, end-clock())))
-        raise RuntimeError('Transfer remains unconfirmed; original lease preserved')
+        return wait_for_bridge(cfg, receipt, authority)
     try:
         state = (json.loads(journal.read_text(encoding='utf8')) if journal.exists() else
                  {'ieee':confirm_ieee,'sha256':profile['sha256'],'attempts':0})
@@ -408,7 +423,13 @@ def supervise(site_path, profile_path, confirm_ieee, *, max_attempts=8,
         elif read_lock(network_lock_path(previous, required=True)) is not None:
             raise RuntimeError('Prior lease exists without exact work receipt')
         if state.get('state') == 'blocked':
-            raise RuntimeError('Previous permanent failure requires explicit investigation')
+            if lock.exists() or state.get('reason') != 'Zigbee2MQTT is offline.':
+                raise RuntimeError('Previous permanent failure requires explicit investigation')
+            # Older runners recorded a pre-transfer outage as permanent.
+            persist(state='waiting_for_bridge')
+        if state.get('state') == 'waiting_for_bridge':
+            wait_for_bridge(previous)
+            persist(state='retry_wait', reason=None)
         raw = json.loads(Path(profile_path).read_text(encoding='utf8'))
         for number in range(int(state.get('attempts',0))+1, max_attempts+1):
             attempt = root / ('attempt-%02d-%s' % (number, uuid.uuid4().hex[:8]))
@@ -430,6 +451,9 @@ def supervise(site_path, profile_path, confirm_ieee, *, max_attempts=8,
                 elif read_lock(network_lock_path(cfg, required=True)) is not None:
                     persist(state='blocked', reason='lease_without_receipt')
                     raise
+                elif isinstance(error, BridgeUnavailable):
+                    persist(state='waiting_for_bridge', reason=str(error))
+                    wait_for_bridge(cfg)
                 elif not isinstance(error, RetryableQualification):
                     persist(state='blocked', reason=str(error))
                     raise
