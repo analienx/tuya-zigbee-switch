@@ -24,8 +24,7 @@ SERVICE = """
  * timer, and never retry a refused joined-state request as an outage
  * unless the SDK actually cleared its joined bit. */
 static void parent_recovery_service(void) {
-    if (g_sensorAppCtx.linkDown || parent.address == ZG_PARENT_UNKNOWN ||
-        pendingRejoin || g_sensorAppCtx.timerRejoinBackoffEvt ||
+    if (pendingRejoin || g_sensorAppCtx.timerRejoinBackoffEvt ||
         !zg_parent_recovery_due(&parent, rtcMs) || !zg_parent_recovery_safe() ||
         app_rejoinBusy())
         return;
@@ -35,14 +34,13 @@ static void parent_recovery_service(void) {
     parent.last_proactive_ms = rtcMs;
     zg_parent_increment(&parent.proactive_count);
     parent.proactive_result = 4;
-    parent.manual = false;
     parent.attempts = rj_step = 0;
 #if !USE_BLE
     rj_secMode = REJOIN_SECURITY;
 #endif
     /* The callback handles the first request with the joined bit intact. */
     s32 delay = sensorDevice_rejoinBackoff(NULL);
-    if (g_sensorAppCtx.linkDown) app_rejoinSchedule(delay > 0 ? (u32)delay : 100);
+    if (delay > 0) app_rejoinSchedule((u32)delay);
 }
 """
 
@@ -116,9 +114,7 @@ def scheduler_source(s):
                 parent.proactive_result = 3;
                 return -1;
             }
-            g_sensorAppCtx.linkDown = true;
-            parent.proactive_result = 5;
-            parent.manual = true;
+            g_sensorAppCtx.linkDown = true; /* next timer selects fallback */
         }
         return app_rejoinDefer();
     }

@@ -60,7 +60,9 @@ static u8 rf_lqi2cost(u8 lqi) { return lqi >= 100 ? 2 : 7; }
 #define ZCL_OTA 1
 static u8 zcl_attr_imageUpgradeStatus;
 static bool recovery_safe = true, joined = true, detach_on_refusal;
-bool zg_parent_recovery_safe(void) { return recovery_safe; }
+bool zg_parent_recovery_safe(void) {
+    return recovery_safe && joined && !factory_new && !g_sensorAppCtx.linkDown && !bdb_busy;
+}
 static bool zb_isDeviceJoinedNwk(void) { return joined && !factory_new; }
 #endif
 static bool zb_isDeviceFactoryNew(void) { return factory_new; }
@@ -372,6 +374,12 @@ int main(int argc, char **argv) {
             recovery_safe = false;
             app_rejoinService();
             recovery_safe = true;
+            joined = false;
+            app_rejoinService();
+            joined = true;
+            g_sensorAppCtx.linkDown = true;
+            app_rejoinService();
+            g_sensorAppCtx.linkDown = false;
             zcl_attr_imageUpgradeStatus = 1;
             app_rejoinService();
             zcl_attr_imageUpgradeStatus = 0;
@@ -386,7 +394,7 @@ int main(int argc, char **argv) {
         assert(parent.proactive_count == 1);
         if (detached) {
             assert(rejected_requests == 1 && !requests && g_sensorAppCtx.linkDown);
-            assert(parent.proactive_result == 5 && parent.manual);
+            assert(parent.proactive_result == 4); /* fallback initialized on next request */
             assert(g_sensorAppCtx.timerRejoinBackoffEvt || pendingRejoin);
             request_status = RET_OK;
             advance(1000);

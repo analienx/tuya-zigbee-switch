@@ -358,3 +358,16 @@ Round 3 SDK evidence (v0160 listing from 47633969981):
   now models both refusal outcomes and requires owned recovery if detached.
 - v0161 reports NO_ACK only under poll_failures_60m and adds the explicit
   poll_no_ack_60m alias; v0160's field retains its original meaning.
+
+### Final size pass (review #164)
+
+The reference-profile v0161 image at 39e9df38 measured 130836 bytes,
+20 bytes above the 130816-byte limit (236 bytes physically free).
+The compact OTA wire implementation reduced the linked image by 464
+bytes versus b6d1a453. Keep the 256-byte reserve and previous sealed
+variants unchanged. The final pass removes duplicate joined/unknown-parent
+guards, schedules only positive scheduler delays and initializes fallback
+once in the ordinary retry callback. The harness models the real joined
+predicate and verifies a detached refusal owns a retry before fallback
+starts. No cooldown or packed SDK structure layout changes are included.
+The exact hosted image is the authoritative size measurement.
