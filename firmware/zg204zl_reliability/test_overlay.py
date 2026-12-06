@@ -141,7 +141,7 @@ class SchedulerBehavior(unittest.TestCase):
                 sections['parent'] = parent_scheduler_sources(sections['deadline'])
                 sys.path.insert(0, str(MODULE.parent.parent / 'zg204zl_native'))
                 try:
-                    from degraded_parent_overlay import scheduler_source, policy_source, runtime_source
+                    from degraded_parent_overlay import scheduler_source, policy_source, runtime_source, shared_policy_source
                 finally:
                     sys.path.pop(0)
                 sections['degraded'] = scheduler_source(sections['parent'])
@@ -154,6 +154,8 @@ class SchedulerBehavior(unittest.TestCase):
                 native = MODULE.parent.parent / 'zg204zl_native'
                 (folder / 'parent_policy.h').write_text(policy_source((native / 'parent_policy.h').read_text()))
                 (folder / 'parent_runtime.inc').write_text(runtime_source((native / 'parent_runtime.inc').read_text()))
+                (folder / 'link_policy.h').write_text(shared_policy_source(
+                    (MODULE.parents[2] / 'src/hal/link_policy.h').read_text()))
             binary = folder / 'scheduler'
             subprocess.run(['cc', '-std=c99', '-Wall', '-Wextra', '-Werror',
                             '-Wno-unused-function', '-Wno-unused-parameter',
@@ -199,7 +201,7 @@ class SchedulerBehavior(unittest.TestCase):
     def test_degraded_parent_recovery(self):
         for scenario in ('degraded_recovery', 'degraded_guards', 'degraded_rejected',
                          'degraded_same_parent', 'degraded_consecutive', 'degraded_fallback',
-                         'degraded_congestion'):
+                         'degraded_congestion', 'degraded_detached_refusal', 'degraded_mild_loss'):
             with self.subTest(scenario=scenario):
                 subprocess.run([str(self.binaries['degraded']), scenario], check=True, timeout=10)
 

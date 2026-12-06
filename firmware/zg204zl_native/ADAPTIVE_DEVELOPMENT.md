@@ -307,8 +307,7 @@ In v0159/v0160 the poor-link predicate was diagnostic only: rejoin policy
 ran after SDK parent loss, so a joined sensor could accumulate failures for
 hours with no reselection. v0161 (OTA 0x1141 / 0x0232 / 0x01613001) adds an
 app-pass recovery trigger: six failed polls in the current hour and fresh
-parent LQI below 69, twelve no-ACK polls in the current hour regardless of
-LQI freshness, or four consecutive no-ACK polls. Other statuses clear the
+parent LQI below 69, or four consecutive no-ACK polls. Other statuses clear the
 streak; channel-access failures do not count as parent failures.
 Recovery requires the joined state, a fresh battery sample >=2600 mV,
 idle SDK, unoccupied/idle native lighting, no pending/in-flight lighting
@@ -316,10 +315,11 @@ or Time exchange, and idle OTA status. It never resets pairing, opens joining, o
 device. An accepted secure rejoin uses the existing owned backoff path,
 first on the remembered channel with floor 118. If that request fails
 or ends without a join callback, the next request prefers the old parent
-with default floor 69 and secure mode. If that fails, normal recovery
-continues; the default floor cannot guarantee old-parent admission. Rejected requests restore SDK
-settings and retain the joined state. Proactive attempts cool down for one
-hour (five minutes after a rejected request), and a successful join clears
+with a temporary floor of zero and secure mode. The fallback is protected
+by the existing watchdog; later requests restore the default policy. A
+refusal that already cleared the SDK joined bit is treated as an outage. Rejected requests restore SDK
+settings and retain the joined state. Proactive attempts cool down for six
+hours (five minutes after a rejected request that leaves the device joined), and a successful join clears
 the old poll evidence. A move is not proof of improved RF performance.
 The existing diagnostic bytes 10/11 count proactive attempts and indicate
 moved, same parent, refused, recovery underway, fallback or disconnected.
@@ -344,3 +344,17 @@ The MAC poll-confirm handler reports NO_ACK through NWK status, and
 zdo_nlme_sync_confirm forwards status to the application. An exact
 SDK parent-loss threshold is not established by these routines.
 The reference compiler profile is retained for direct comparison.
+
+Round 3 SDK evidence (v0160 listing from 47633969981):
+- zdo_nlme_sync_confirm 0x1b94e copies status byte unchanged before invoking
+  the app callback; 0xe9 is also compared directly at 0x1b95c.
+- zdo_nlme_status_indication 0x1c018 increments the link retry counter on
+  NWK status 9 and calls the threshold getter; zdo_af_get_link_retry_threshold
+  reads offset 8 of zdo_cfg_attributes. zdo_init copies 24 initial bytes
+  from 0x1f884; offset 8 is 5. This establishes the initial value, not a
+  guarantee about runtime writes or callback scheduling.
+- zdo_nwkRejoinStart 0x1bcca clears joined before zdo_nwkRejoinReqSend;
+  the latter returns 0x8a if allocation at 0x1b776 fails. The harness
+  now models both refusal outcomes and requires owned recovery if detached.
+- v0161 reports NO_ACK only under poll_failures_60m and adds the explicit
+  poll_no_ack_60m alias; v0160's field retains its original meaning.

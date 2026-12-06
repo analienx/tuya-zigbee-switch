@@ -59,9 +59,9 @@ static u8 rf_lqi2cost(u8 lqi) { return lqi >= 100 ? 2 : 7; }
 #if RECOVERY_DEGRADED
 #define ZCL_OTA 1
 static u8 zcl_attr_imageUpgradeStatus;
-static bool recovery_safe = true;
+static bool recovery_safe = true, joined = true, detach_on_refusal;
 bool zg_parent_recovery_safe(void) { return recovery_safe; }
-static bool zb_isDeviceJoinedNwk(void) { return !factory_new; }
+static bool zb_isDeviceJoinedNwk(void) { return joined && !factory_new; }
 #endif
 static bool zb_isDeviceFactoryNew(void) { return factory_new; }
 static bool zb_isUnderRejoinMode(void) { return forced_busy || now_ms < inflight_until; }
@@ -80,6 +80,9 @@ static u8 zb_rejoinReq(u32 mask, u8 duration) {
 #endif
     if (request_status != RET_OK) {
         rejected_requests++;
+#if RECOVERY_DEGRADED
+        if (detach_on_refusal) joined = false;
+#endif
         return request_status;
     }
     requests++;
@@ -328,15 +331,28 @@ int main(int argc, char **argv) {
                !strcmp(scenario, "degraded_same_parent") ||
                !strcmp(scenario, "degraded_consecutive") ||
                !strcmp(scenario, "degraded_fallback") ||
-               !strcmp(scenario, "degraded_congestion")) {
+               !strcmp(scenario, "degraded_congestion") ||
+               !strcmp(scenario, "degraded_detached_refusal") ||
+               !strcmp(scenario, "degraded_mild_loss")) {
         bool consecutive_only = !strcmp(scenario, "degraded_consecutive");
         bool guards = !strcmp(scenario, "degraded_guards");
         bool rejected = !strcmp(scenario, "degraded_rejected");
         bool same = !strcmp(scenario, "degraded_same_parent");
         bool fallback = !strcmp(scenario, "degraded_fallback");
         bool congestion = !strcmp(scenario, "degraded_congestion");
+        bool detached = !strcmp(scenario, "degraded_detached_refusal");
+        bool mild = !strcmp(scenario, "degraded_mild_loss");
         parent_joined();
-        zg_parent_rx(parent_address, consecutive_only ? 150 : 63);
+        zg_parent_rx(parent_address, (consecutive_only || mild) ? 150 : 63);
+        if (mild) {
+            for (unsigned i = 0; i < 80; i++) {
+                zg_parent_poll(&(nlme_sync_cnf_t){0xe9});
+                zg_parent_poll(&(nlme_sync_cnf_t){MAC_SUCCESS});
+                app_rejoinService();
+            }
+            assert(!requests && !parent.proactive_count);
+            return 0;
+        }
         /* Fewer than six sporadic failures must not initiate a scan. */
         if (congestion) {
             for (unsigned i = 0; i < 80; i++)
@@ -345,7 +361,7 @@ int main(int argc, char **argv) {
             assert(!requests && !parent.poll.count && !parent.consecutive);
         }
         for (unsigned i = 0; i < (consecutive_only ? 3u : 5u); i++) {
-            zg_parent_poll(&(nlme_sync_cnf_t){MAC_STA_NO_ACK});
+            zg_parent_poll(&(nlme_sync_cnf_t){0xe9});
             if (!consecutive_only)
                 zg_parent_poll(&(nlme_sync_cnf_t){MAC_STA_NO_DATA});
         }
@@ -364,10 +380,19 @@ int main(int argc, char **argv) {
             stack_busy = false;
             assert(!requests && !parent.proactive_count);
         }
-        if (rejected) request_status = 1;
+        if (rejected || detached) request_status = 0x8a;
+        detach_on_refusal = detached;
         app_rejoinService();
         assert(parent.proactive_count == 1);
-        if (rejected) {
+        if (detached) {
+            assert(rejected_requests == 1 && !requests && g_sensorAppCtx.linkDown);
+            assert(parent.proactive_result == 5 && parent.manual);
+            assert(g_sensorAppCtx.timerRejoinBackoffEvt || pendingRejoin);
+            request_status = RET_OK;
+            advance(1000);
+            assert(requests == 1 && last_prefer && last_floor == 0 && selected_security);
+            assert(parentWatchdog && parent.proactive_result == 5);
+        } else if (rejected) {
             assert(rejected_requests == 1 && !requests && !g_sensorAppCtx.linkDown);
             assert(parent.proactive_result == 3 && !parentWatchdog && PRE_PARENT_FIRST_WHEN_REJOIN);
             request_status = RET_OK;
@@ -386,7 +411,7 @@ int main(int argc, char **argv) {
              * must prefer the previous parent, not another strong scan. */
             zg_parent_restore();
             advance(2000);
-            assert(requests == 2 && last_prefer && last_floor == 69);
+            assert(requests == 2 && last_prefer && last_floor == 0 && parentWatchdog);
             assert(parent.proactive_result == 5 && selected_security);
         }
         advance(1000);
@@ -394,6 +419,7 @@ int main(int argc, char **argv) {
         app_rejoinReset();
         if (g_sensorAppCtx.timerRejoinBackoffEvt)
             TL_ZB_TIMER_CANCEL(&g_sensorAppCtx.timerRejoinBackoffEvt);
+        joined = true;
         if (!same) parent_address = 0x4321;
         parent_joined();
         assert(parent.proactive_result == (same ? 2 : 1));
@@ -405,7 +431,7 @@ int main(int argc, char **argv) {
             zg_parent_poll(&(nlme_sync_cnf_t){MAC_STA_NO_ACK});
         app_rejoinService();
         assert(requests == (fallback ? 2u : 1u));
-        advance(3600000);
+        advance(21600000);
         for (unsigned i = 0; i < 8; i++)
             zg_parent_poll(&(nlme_sync_cnf_t){MAC_STA_NO_ACK});
         app_rejoinService();

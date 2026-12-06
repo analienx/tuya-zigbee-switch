@@ -190,7 +190,7 @@ function configStatus(raw) {
         brightness_mode:modes[b[12]] ?? 'unknown', previous_target_owned:b[12] === 1, last_sdk_nv_status:b[13]};
 }
 
-function parentLink(raw) {
+function parentLink(raw, noAckOnly = false) {
     const b = Buffer.from(raw?.data ?? raw);
     if (b.length !== 16 || b[0] !== 1) throw new Error('Unsupported parent link record');
     const address = b.readUInt16LE(2);
@@ -201,7 +201,7 @@ function parentLink(raw) {
         preferred_previous_parent: !!(b[1] & 4), lqi_fresh: !!(b[1] & 8), battery_blocked: !!(b[1] & 16),
         parent_short_address: address === 0xffff ? null : address,
         parent_average_lqi: b[5] ? b[4] : null, parent_cost: b[5] || null,
-        poll_failures_60m: b[6], lighting_first_hop_failures_24h: b[7], parent_losses_60m: b[8],
+        poll_failures_60m: b[6], ...(noAckOnly ? {poll_no_ack_60m: b[6]} : {}), lighting_first_hop_failures_24h: b[7], parent_losses_60m: b[8],
         parent_changes: b[9], phase_two_attempts: b[10], last_phase_two_result: results[b[11]] ?? 'unknown',
         last_lqi_floor: b[12], minutes_since_parent_change: changeAge === 0xffff ? null : changeAge,
     };
@@ -423,7 +423,7 @@ return {
             if (msg.data.configStatus !== undefined) result.native_config_status = JSON.stringify(configStatus(msg.data.configStatus));
             if (msg.data.diagnostics !== undefined) result.native_diagnostics = JSON.stringify(diagnostics(msg.data.diagnostics));
             if (hasParentLink(msg.device) && msg.data.parentLink !== undefined)
-                result.parent_link = JSON.stringify(parentLink(msg.data.parentLink));
+                result.parent_link = JSON.stringify(parentLink(msg.data.parentLink, msg.device?.softwareBuildID === '3001-0161'));
             if (hasLuxRules(msg.device) && msg.data.luxDiagnostics !== undefined)
                 result.lux_diagnostics = JSON.stringify(luxDiagnostics(msg.data.luxDiagnostics));
             return result;

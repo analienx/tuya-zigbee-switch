@@ -7,28 +7,26 @@ from pathlib import Path
 from native_release_overlay import once
 
 POLICY = """
-/* Do not scan for a single lost packet or on LQI alone. A persistently weak
- * measured parent with repeated poll failures, or a run of four unanswered
- * polls even without fresh APS traffic, is actionable. */
+/* The pinned SDK escalates after five consecutive NO_ACKs. Four is
+ * intentional; sporadic failures require fresh weak LQI evidence. */
 static inline bool zg_parent_recovery_due(zg_parent_policy_t *p, uint32_t now) {
     return (!p->proactive_count || now - p->last_proactive_ms >=
-            (p->proactive_result == 3 ? 300000u : 3600000u)) &&
+            (p->proactive_result == 3 ? 300000u : 21600000u)) &&
            (p->consecutive >= 4 ||
-            zg_parent_count(&p->poll, now, ZG_PARENT_POLL_WINDOW_MS) >= 12 ||
-            (zg_parent_fresh(p, now) && p->average < BSEED_PARENT_FLOOR_DEFAULT &&
+            (p->average < BSEED_PARENT_FLOOR_DEFAULT && zg_parent_fresh(p, now) &&
              zg_parent_count(&p->poll, now, ZG_PARENT_POLL_WINDOW_MS) >= 6));
 }
 """
 
 SERVICE = """
-/* Called only from the ordinary app pass, not an APS or MAC callback.
- * An accepted secure rejoin enters the existing single-owner backoff path.
- * A rejected request leaves the joined state alone. */
+/* Reuse the ordinary scheduler's complete request/rollback path. No new
+ * timer, and never retry a refused joined-state request as an outage
+ * unless the SDK actually cleared its joined bit. */
 static void parent_recovery_service(void) {
     if (g_sensorAppCtx.linkDown || parent.address == ZG_PARENT_UNKNOWN ||
-        zb_isDeviceFactoryNew() || !zb_isDeviceJoinedNwk() || app_rejoinBusy() ||
-        g_sensorAppCtx.timerRejoinBackoffEvt || pendingRejoin ||
-        !zg_parent_recovery_due(&parent, rtcMs) || !zg_parent_recovery_safe())
+        pendingRejoin || g_sensorAppCtx.timerRejoinBackoffEvt ||
+        !zg_parent_recovery_due(&parent, rtcMs) || !zg_parent_recovery_safe() ||
+        app_rejoinBusy())
         return;
 #ifdef ZCL_OTA
     if (zcl_attr_imageUpgradeStatus != 0) return;
@@ -37,30 +35,13 @@ static void parent_recovery_service(void) {
     zg_parent_increment(&parent.proactive_count);
     parent.proactive_result = 4;
     parent.manual = false;
-    parent.attempts = 0;
-    parent_select();
-    /* Do not leave a usable parent when the scan watchdog cannot be owned. */
-    if (!parentWatchdog) {
-        parent.proactive_result = 3;
-        return;
-    }
-    app_saveNwkChannel();
-    rj_step = 0;
-#if !USE_BLE
-    zb_rejoinSecModeSet(REJOIN_SECURITY);
-#endif
-    if (zb_rejoinReq(app_rejoinChannelMask(), g_bdbAttrs.scanDuration) != RET_OK) {
-        parent.proactive_result = 3;
-        zg_parent_restore();
-        return;
-    }
-    g_sensorAppCtx.linkDown = 1;
-    parent_accepted();
-    rj_step = 1;
+    parent.attempts = rj_step = 0;
 #if !USE_BLE
     rj_secMode = REJOIN_SECURITY;
 #endif
-    app_rejoinSchedule(rejoinBackoffTbl[0]);
+    /* The callback handles the first request with the joined bit intact. */
+    s32 delay = sensorDevice_rejoinBackoff(NULL);
+    if (g_sensorAppCtx.linkDown) app_rejoinSchedule(delay > 0 ? (u32)delay : 100);
 }
 """
 
@@ -69,6 +50,10 @@ def policy_source(s):
     s = once(s, 'uint8_t reserved[3];\n    zg_parent_window_t poll, light;',
              'uint8_t consecutive, proactive_count, proactive_result;\n'
              '    uint32_t last_proactive_ms;\n    zg_parent_window_t poll, light;')
+    for name in ('zg_parent_count', 'zg_parent_fresh', 'zg_parent_increment'):
+        s = s.replace('static inline uint8_t ' + name, 'static __attribute__((noinline)) uint8_t ' + name)
+        s = s.replace('static inline bool ' + name, 'static __attribute__((noinline)) bool ' + name)
+        s = s.replace('static inline void ' + name, 'static __attribute__((noinline)) void ' + name)
     return once(s, '\n#endif\n', POLICY + '\n#endif\n')
 
 
@@ -76,6 +61,9 @@ def runtime_source(s):
     s = once(s, 'bool prefer = parent.manual ||\n        zg_parent_prefer(&parent, parent.samples ? rf_lqi2cost(parent.average) : 0, rtcMs);',
              'bool prefer = parent.proactive_result != 4 && (parent.manual ||\n'
              '        zg_parent_prefer(&parent, parent.samples ? rf_lqi2cost(parent.average) : 0, rtcMs));')
+    s = once(s, 'u8 floor = zg_parent_floor(prefer, parent.attempts);\n    if (!prefer) {',
+             'u8 floor = parent.proactive_result == 5 && parent.manual ? 0 : zg_parent_floor(prefer, parent.attempts);\n'
+             '    if (!prefer || floor != BSEED_PARENT_FLOOR_DEFAULT) {')
     s = once(s, 'u16 address = zb_getParentShortAddr();',
              '''u16 address = zb_getParentShortAddr();
     if (parent.proactive_result == 4 || parent.proactive_result == 5)
@@ -93,6 +81,9 @@ def runtime_source(s):
         zg_parent_increment(&parent.consecutive);
         zg_parent_poll_failure(&parent, rtcMs);
     } else parent.consecutive = 0;''')
+    s = once(s, 'parentLastFloor ? parentLastFloor : BSEED_PARENT_FLOOR_DEFAULT',
+             'parentLastFloor')
+    s = once(s, 'static u8 parentLastFloor;', 'static u8 parentLastFloor = BSEED_PARENT_FLOOR_DEFAULT;')
     return once(s, 'zg_parent_link[10] = parent.changes;',
                 'zg_parent_link[10] = parent.changes;\n'
                 '    zg_parent_link[11] = parent.proactive_count;\n'
@@ -100,10 +91,40 @@ def runtime_source(s):
 
 
 def scheduler_source(s):
-    s = once(s, '    parent_select();\n    if (zb_rejoinReq',
-             '    if (parent.proactive_result == 4) {\n'
-             '        parent.proactive_result = 5;\n        parent.manual = true;\n    }\n'
-             '    parent_select();\n    if (zb_rejoinReq')
+    s = once(s, '    (void)arg;\n    if (zb_isDeviceFactoryNew() || !g_sensorAppCtx.linkDown) {',
+             '    (void)arg;\n    bool proactive = parent.proactive_result == 4 && !parent.attempts && !g_sensorAppCtx.linkDown;\n'
+             '    if (zb_isDeviceFactoryNew() || (!g_sensorAppCtx.linkDown && !proactive)) {',
+             expected=1)
+    s = once(s, '    parent_select();\n    if (zb_rejoinReq(app_rejoinChannelMask(), g_bdbAttrs.scanDuration) != RET_OK) {\n'
+             '        zg_parent_restore();\n        return app_rejoinDefer();\n    }\n    parent_accepted();',
+             """    if (parent.proactive_result == 4 && !proactive) {
+        parent.proactive_result = 5;
+        parent.manual = true;
+    }
+    parent_select();
+    /* A non-default floor needs an owned watchdog. Do not start a strong
+     * request without one. A refused fallback keeps its relaxed policy. */
+    if ((proactive || (parent.proactive_result == 5 && parent.manual)) && !parentWatchdog) {
+        if (proactive) parent.proactive_result = 3;
+        return proactive ? -1 : app_rejoinDefer();
+    }
+    if (zb_rejoinReq(app_rejoinChannelMask(), g_bdbAttrs.scanDuration) != RET_OK) {
+        zg_parent_restore();
+        if (proactive) {
+            if (zb_isDeviceJoinedNwk()) {
+                parent.proactive_result = 3;
+                return -1;
+            }
+            g_sensorAppCtx.linkDown = true;
+            parent.proactive_result = 5;
+            parent.manual = true;
+        }
+        return app_rejoinDefer();
+    }
+    if (proactive) g_sensorAppCtx.linkDown = true;
+    parent_accepted();""")
+    s = once(s, '    rj_secMode = !rj_secMode;',
+             '    if (!proactive) rj_secMode = !rj_secMode;')
     return once(s, 'void app_rejoinService(void) {',
                 'bool zg_parent_recovery_safe(void);\n' + SERVICE +
                 '\nvoid app_rejoinService(void) {\n    parent_recovery_service();')
@@ -113,11 +134,18 @@ def port_source(s):
     return once(s, 'void zg_parent_diagnostics(bool battery_ok);',
                 '''void zg_parent_diagnostics(bool battery_ok);
 bool zg_parent_recovery_safe(void) {
-    return nc.battery_seen &&
+    return nc_port_joined() && nc.battery_seen &&
         zg_parent_battery_ok(nc_port_battery(), nc_port_now() - nc.battery_sample_at) &&
         nc.phase == NC_IDLE && !nc_port_occupied() && !nc_tx_inflight() &&
         !nc_tx_delay() && !nc.clock.sending && !nc.clock.pending;
 }''')
+
+
+def shared_policy_source(s):
+    for name, result in (('bseed_parent_policy_expire', 'void'), ('bseed_parent_losses_recent', 'uint8_t')):
+        s = once(s, 'static inline ' + result + ' ' + name,
+                 'static __attribute__((noinline, unused)) ' + result + ' ' + name)
+    return s
 
 
 def apply(source, base_manifest):
@@ -130,6 +158,7 @@ def apply(source, base_manifest):
             raise ValueError(f'Unexpected v0160 source hash: {name}')
     transforms = {
         'parent_policy.h': policy_source,
+        'link_policy.h': shared_policy_source,
         'parent_runtime.inc': runtime_source,
         'zb_appCb.c': scheduler_source,
         'nc_port_tlsr.c': port_source,
