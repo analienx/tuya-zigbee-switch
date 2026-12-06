@@ -198,13 +198,14 @@ function parentLink(raw, noAckOnly = false) {
     const changeAge = b.readUInt16LE(13);
     const results = ['none', 'moved', 'same_parent', 'refused_or_busy', 'recovery_underway', 'fallback_rejoin', 'disconnected'];
     return {
-        version: b[0], rescan_mode: !!(b[1] & 1), poor_link: !!(b[1] & 2),
-        preferred_previous_parent: !!(b[1] & 4), lqi_fresh: !!(b[1] & 8), battery_blocked: !!(b[1] & 16),
+        version: b[0], poor_link: !!(b[1] & 2),
+        preferred_previous_parent: !!(b[1] & 4), lqi_fresh: !!(b[1] & 8),
         parent_short_address: address === 0xffff ? null : address,
         parent_average_lqi: b[5] ? b[4] : null, parent_cost: b[5] || null,
-        poll_failures_60m: b[6], ...(noAckOnly || liveness ? {poll_no_ack_60m: b[6]} : {}),
+        poll_failures_60m: b[6], ...(noAckOnly ? {poll_no_ack_60m: b[6]} : {}),
         lighting_first_hop_failures_24h: b[7], parent_losses_60m: b[8], parent_changes: b[9],
         ...(liveness ? {
+            rejoin_in_progress: !!(b[1] & 1), battery_ok: !(b[1] & 16),
             last_recovery_trigger: ['none', 'sdk_parent_lost', 'parent_probe', 'last_resort_reset'][b[10]] ?? 'unknown',
             last_rejoin_result: ['none', 'pending', 'failed', 'joined'][b[11]] ?? 'unknown',
             last_parent_probe: ['untested', 'answered', 'unreachable'][b[15]] ?? 'unknown',
@@ -212,7 +213,10 @@ function parentLink(raw, noAckOnly = false) {
             minutes_since_coordinator_contact: b.readUInt16LE(17) === 0xffff ? null : b.readUInt16LE(17),
             recovery_resets: b[19],
             boot_reason: ['power_on_or_other', 'watchdog', 'last_resort_reset'][b[20]] ?? 'unknown',
-        } : {phase_two_attempts: b[10], last_phase_two_result: results[b[11]] ?? 'unknown'}),
+        } : {
+            rescan_mode: !!(b[1] & 1), battery_blocked: !!(b[1] & 16),
+            phase_two_attempts: b[10], last_phase_two_result: results[b[11]] ?? 'unknown',
+        }),
         last_lqi_floor: b[12], minutes_since_parent_change: changeAge === 0xffff ? null : changeAge,
     };
 }

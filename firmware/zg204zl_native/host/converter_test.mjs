@@ -102,12 +102,16 @@ await assert.rejects(setter.convertSet(entity, 'native_lighting_schedule', {brig
 assert.equal(frames.length, 2);
 
 const livenessDevice = {...recoveryDevice, softwareBuildID: '3001-0162'};
-const livenessRecord = Buffer.from([2, 4, 0xcd, 0xab, 55, 7, 3, 2, 1, 4, 2, 3, 0, 0x34, 0x12,
+const livenessRecord = Buffer.from([2, 0x14, 0xcd, 0xab, 55, 7, 3, 2, 1, 4, 2, 3, 0, 0x34, 0x12,
     2, 3, 0x21, 0x01, 1, 2]);
 const livenessReport = JSON.parse(configReport.convert(null, {
     device: livenessDevice, data: {parentLink: livenessRecord}
 }).parent_link);
 assert.equal(livenessReport.version, 2);
+assert.equal(livenessReport.rejoin_in_progress, false);
+assert.equal(livenessReport.battery_ok, false);
+assert.equal(livenessReport.poll_failures_60m, 3);
+assert.equal(livenessReport.poll_no_ack_60m, undefined);
 assert.equal(livenessReport.last_recovery_trigger, 'parent_probe');
 assert.equal(livenessReport.last_rejoin_result, 'joined');
 assert.equal(livenessReport.last_lqi_floor, 0);
