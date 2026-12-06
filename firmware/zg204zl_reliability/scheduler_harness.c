@@ -204,8 +204,10 @@ static void respond(u16 source, u8 sequence) {
 
 static void first_coordinator_failures(void) {
     app_pass_after(ZG_PROBE_IDLE);
-    app_pass_after(ZG_PROBE_WINDOW + 120000u);
-    app_pass_after(ZG_PROBE_WINDOW + 600000u);
+    app_pass_after(ZG_PROBE_WINDOW);
+    app_pass_after(120000u);
+    app_pass_after(ZG_PROBE_WINDOW);
+    app_pass_after(600000u);
     app_pass_after(ZG_PROBE_WINDOW);
     assert(coordinator_requests == 3 && coordinatorFailures == 3);
 }
