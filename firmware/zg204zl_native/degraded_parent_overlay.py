@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from native_release_overlay import once
+import ota_wire_compact
 
 POLICY = """
 /* The pinned SDK escalates after five consecutive NO_ACKs. Four is
@@ -167,6 +168,11 @@ def apply(source, base_manifest):
     }
     changes = {f'src/{name}': transform((source / 'src' / name).read_text()).encode()
                for name, transform in transforms.items()}
+    for name, transform in ((ota_wire_compact.ZCL_OTA, ota_wire_compact.zcl_source),
+                            (ota_wire_compact.OTA, ota_wire_compact.ota_source)):
+        if name not in hashes:
+            raise ValueError(f'Missing pinned SDK source: {name}')
+        changes[name] = transform((source / name).read_text()).encode()
     for name, body in changes.items():
         hashes[name] = hashlib.sha256(body).hexdigest()
         (source / name).write_bytes(body)

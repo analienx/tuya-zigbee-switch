@@ -66,6 +66,7 @@ jobs:
           (cd firmware/zg204zl_native && ZG204ZL_TEST_RELEASE=1 python -m unittest -v test_adaptive.Adaptive)
           unzip -q "$ZG204ZL_SOURCE/tools/SDK_z.zip" -d "$RUNNER_TEMP/zg-sdk"
           python firmware/zg204zl_native/test_sdk_protocol.py "$RUNNER_TEMP/zg-sdk"
+          python firmware/zg204zl_native/test_ota_wire_protocol.py "$RUNNER_TEMP/zg-sdk"
 
   v0156-image:
     needs: host
