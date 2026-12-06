@@ -142,7 +142,7 @@ class SchedulerBehavior(unittest.TestCase):
                 sys.path.insert(0, str(MODULE.parent.parent / 'zg204zl_native'))
                 try:
                     from degraded_parent_overlay import scheduler_source, policy_source, runtime_source, shared_policy_source
-                    from liveness_overlay import parent_source, scheduler_source as liveness_scheduler_source
+                    from liveness_overlay import parent_header, parent_source, scheduler_source as liveness_scheduler_source
                 finally:
                     sys.path.pop(0)
                 sections['degraded'] = scheduler_source(sections['parent'])
@@ -160,6 +160,7 @@ class SchedulerBehavior(unittest.TestCase):
                     (MODULE.parents[2] / 'src/hal/link_policy.h').read_text()))
             if name == 'liveness':
                 native = MODULE.parent.parent / 'zg204zl_native'
+                (folder / 'parent_policy.h').write_text(parent_header((native / 'parent_policy.h').read_text()))
                 (folder / 'parent_runtime.inc').write_text(parent_source((native / 'parent_runtime.inc').read_text()))
             binary = folder / 'scheduler'
             subprocess.run(['cc', '-std=c99', '-Wall', '-Wextra', '-Werror',

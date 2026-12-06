@@ -63,7 +63,7 @@ jobs:
           python firmware/zg204zl_native/adaptive_overlay.py --native-only --source "$RUNNER_TEMP/zg-candidate/native"
           python -m unittest discover -s "$RUNNER_TEMP/zg-candidate" -p 'test_native.py' -v
           ZG204ZL_TEST_RELEASE=1 python -m unittest discover -s firmware/zg204zl_native -p 'test_native.py' -v
-          (cd firmware/zg204zl_native && ZG204ZL_TEST_RELEASE=1 ZG204ZL_TEST_LIVENESS=1 python -m unittest -v test_native.Native.test_time_latch_retires_when_stack_is_idle_or_link_detaches)
+          (cd firmware/zg204zl_native && ZG204ZL_TEST_RELEASE=1 ZG204ZL_TEST_LIVENESS=1 python -m unittest -v test_native.Native.test_time_latch_retires_when_the_sdk_attempt_is_gone)
           (cd firmware/zg204zl_native && ZG204ZL_TEST_RELEASE=1 python -m unittest -v test_adaptive.Adaptive)
           unzip -q "$ZG204ZL_SOURCE/tools/SDK_z.zip" -d "$RUNNER_TEMP/zg-sdk"
           python firmware/zg204zl_native/test_sdk_protocol.py "$RUNNER_TEMP/zg-sdk"
@@ -167,19 +167,9 @@ jobs:
             file-version: '01623001'
           - variant: v0162
             file-version: '01623001'
-            suffix: ' compact measurement'
-            artifact-suffix: '-compact'
-            profile: compact
-          - variant: v0162
-            file-version: '01623001'
-            suffix: ' software measurement'
-            artifact-suffix: '-software'
-            profile: software
-          - variant: v0162
-            file-version: '01623001'
-            suffix: ' combined measurement'
-            artifact-suffix: '-combined'
-            profile: combined
+            suffix: ' storage measurement'
+            artifact-suffix: '-storage'
+            profile: v0162-storage
     env:
       CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
       VARIANT: ${{ matrix.variant }}

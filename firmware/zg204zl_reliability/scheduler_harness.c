@@ -459,7 +459,7 @@ int main(int argc, char **argv) {
         assert(timer_allocations == 2 && !pendingRejoin);
         advance(50);
         assert(requests == 1 && full_scans == 1 && rj_step == 3);
-#if RECOVERY_PARENT
+#if RECOVERY_PARENT && !RECOVERY_LIVENESS
     } else if (!strcmp(scenario, "backward_clock")) {
         now_ms = rtcMs = 100000;
         g_sensorAppCtx.linkDown = true;

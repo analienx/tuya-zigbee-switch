@@ -37,9 +37,9 @@ class Native(unittest.TestCase):
                 time.write_text(time_source(time.read_text()))
                 host = source / 'host/nc_port_host.c'
                 with host.open('a') as out:
-                    out.write('static int stack_busy;\n'
-                              'void host_stack_busy(int value) { stack_busy = value; }\n'
-                              'int nc_port_transport_idle(void) { return !stack_busy; }\n'
+                    out.write('static int time_inflight;\n'
+                              'void host_time_inflight(int value) { time_inflight = value; }\n'
+                              'int nc_port_time_inflight(uint8_t aps) { (void)aps; return time_inflight; }\n'
                               'int nc_port_link_down(void) { return !joined; }\n')
         lib = build / 'native.so'
         subprocess.run(['cc', '-shared', '-fPIC', '-std=c99', '-Os', '-Wall', '-Wextra', '-Werror',
@@ -384,25 +384,27 @@ class Native(unittest.TestCase):
         self.assertEqual(self.frame(1)[3], 152)
 
     @unittest.skipUnless(os.environ.get('ZG204ZL_TEST_LIVENESS'), 'v0162 hosted gate')
-    def test_time_latch_retires_when_stack_is_idle_or_link_detaches(self):
+    def test_time_latch_retires_when_the_sdk_attempt_is_gone(self):
         self.config(flags=1)
         self.fw.nc_service()
         self.assertEqual(self.fw.host_count(), 1)
-        self.fw.host_stack_busy(1)
+        self.fw.host_time_inflight(1)
         self.advance(30000)
         self.assertEqual(self.fw.host_count(), 1)
         self.assertTrue(self.diag()[7] & 8)
-        self.fw.host_stack_busy(0)
+        self.fw.host_time_inflight(0)
         self.fw.nc_service()
         self.assertEqual(self.fw.host_inflight(), 0)
         self.assertFalse(self.diag()[7] & 8)
         self.advance(30000)
         self.assertEqual(self.fw.host_count(), 2)
-        self.fw.host_stack_busy(1)
+        self.fw.host_time_inflight(1)
         self.fw.host_joined(0)
         self.fw.nc_service()
+        self.assertTrue(self.diag()[7] & 8)
+        self.fw.host_time_inflight(0)
+        self.fw.nc_service()
         self.assertEqual(self.fw.host_inflight(), 0)
-        self.fw.host_stack_busy(0)
 
     def test_full_binding_table_replacement_is_seen_in_one_scan(self):
         self.config()

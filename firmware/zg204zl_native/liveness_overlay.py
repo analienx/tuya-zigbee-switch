@@ -15,6 +15,16 @@ MAIN_SHA256 = 'eedf7149a483d7dcb6946e4348e97a269ed3ac468b5c5671f68feb2f587d7515'
 
 
 def scheduler_source(s):
+    s = once(s, 'static ev_timer_event_t *timerMotionCooldownEvt;\nstatic bool motionRetryReady;',
+             'static u32 motionRetryAt;\nstatic bool motionRetryReady;')
+    start = s.index('static s32 app_motionCooldownDone(')
+    end = s.index('static void app_rejoinReset(', start)
+    s = s[:start] + s[end:]
+    s = once(s, '    app_motionCooldownClear();', '    motionRetryReady = false;')
+    s = once(s, '    app_motionCooldownStart();',
+             '    motionRetryAt = rtcMs + 300000u;\n    motionRetryReady = true;')
+    s = once(s, 'app_rejoinBusy() || !motionRetryReady)',
+             'app_rejoinBusy() || !motionRetryReady || (s32)(rtcMs - motionRetryAt) < 0)')
     s = once(s, '    parent_select();',
              '    if (!parent_select()) return app_rejoinDefer();')
     s = once(s, 'void app_rejoinService(void) {',
@@ -59,6 +69,13 @@ def parent_source(s):
              '    NWK_NEIGHBORTBL_ADD_LQITHRESHOLD = floor;\n    return true;\n}')
     s = once(s, '    if (parent.attempts < 2) ++parent.attempts;\n    parent.manual = false;',
              '    parent.attempts = parent.attempts == 4 ? 3 : parent.attempts + 1;')
+    s = once(s, '    bseed_parent_policy_note_loss(&parent.losses, rtcMs);',
+             '    zg_parent_note(&parent.loss_window, rtcMs, ZG_PARENT_POLL_WINDOW_MS);')
+    s = once(s, '(!bseed_parent_policy_prefer_previous(&parent.losses, now))', 'parent.outage')
+    s = once(s, 'bseed_parent_losses_recent(&parent.losses, now)',
+             'zg_parent_count(&parent.loss_window, now, ZG_PARENT_POLL_WINDOW_MS)')
+    s = once(s, '    parent.manual = parent.outage = false;',
+             '    parent.outage = false;', expected=2)
     s = once(s, 'static u8 parentLastFloor;', 'static u8 parentLastFloor = BSEED_PARENT_FLOOR_DEFAULT;')
     s = once(s, 'parentLastFloor ? parentLastFloor : BSEED_PARENT_FLOOR_DEFAULT', 'parentLastFloor')
     s = once(s, 'u8 zg_parent_link[17]', 'u8 zg_parent_link[22]')
@@ -82,20 +99,29 @@ def parent_source(s):
     return s
 
 
+def parent_header(s):
+    # The old heuristic parent-selection ring no longer drives v0162.
+    # Use the same one-hour diagnostic window as the MAC failure counter.
+    s = once(s, 'bseed_parent_policy_t losses;', 'zg_parent_window_t loss_window;')
+    s = once(s, 'bool outage, manual;', 'bool outage;')
+    start = s.index('static inline bool zg_parent_prefer(')
+    return s[:start] + '#endif\n'
+
+
 def time_source(s):
     return once(s, '    if (nc.clock.sending == 1 && nc_due(nc_port_now(), nc.clock.tx_deadline))\n'
                    '        nc.clock.sending = 2;',
-                """    /* Four SDK APS attempts each allow a three-second ACK wait.
-     * Hold the old correlation through timeout and any remaining stack work. */
-    if (nc_port_link_down() || (nc.clock.sending && nc_due(nc_port_now(), nc.clock.tx_deadline))) {
-        nc.clock.sending = nc_port_link_down() || nc_port_transport_idle() ? 0 : 2;
+                """    /* A MAC-idle stack can still be waiting for an APS ACK.
+     * Keep ownership until the correlated SDK cache entry is gone. */
+    if (nc.clock.sending && (nc_port_link_down() || nc_due(nc_port_now(), nc.clock.tx_deadline))) {
+        nc.clock.sending = nc_port_time_inflight(nc.clock.aps) ? 2 : 0;
         if (nc.clock.pending) failed();
     }""")
 
 
 def time_header(s):
     return once(s, 'int nc_port_joined(void);', 'int nc_port_joined(void);\n'
-                'int nc_port_transport_idle(void);\nint nc_port_link_down(void);')
+                'int nc_port_time_inflight(uint8_t aps);\nint nc_port_link_down(void);')
 
 
 def boot_source(s):
@@ -133,6 +159,7 @@ def apply(source, base_manifest):
     changes = {
         'src/zb_appCb.c': app_source,
         'src/parent_runtime.inc': parent_source,
+        'src/parent_policy.h': parent_header,
         'src/nc_port_tlsr.c': lambda s: once(s, 'zg_parent_link[17]', 'zg_parent_link[22]'),
         'src/nc.h': time_header,
         'src/nc_time.c': time_source,
@@ -145,10 +172,17 @@ def apply(source, base_manifest):
         ota_wire_compact.OTA: ota_wire_compact.ota_source,
     }
     updated = {name: transform(verified_read(source, hashes, name)) for name, transform in changes.items()}
-    updated['src/nc_port_tlsr.c'] += (
-        '\nint nc_port_transport_idle(void) { return !tl_stackBusy(); }\n'
-        'int nc_port_link_down(void) { return !zb_isDeviceJoinedNwk() || g_sensorAppCtx.linkDown; }\n'
-    )
+    updated['src/nc_port_tlsr.c'] += """
+int nc_port_link_down(void) { return !zb_isDeviceJoinedNwk() || g_sensorAppCtx.linkDown; }
+
+int nc_port_time_inflight(uint8_t aps) {
+    for (u8 i = 0; i < APS_TX_CACHE_TABLE_SIZE; ++i) {
+        const aps_tx_cache_list_t *entry = &aps_txCache_tbl[i];
+        if (entry->used && entry->apsCount == aps && entry->clusterId == 0x000a) return 1;
+    }
+    return 0;
+}
+"""
     name = 'src/liveness.inc'
     if (source / name).exists():
         raise ValueError(f'Source already exists: {name}')
