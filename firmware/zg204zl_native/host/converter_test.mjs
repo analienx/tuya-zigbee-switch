@@ -91,6 +91,12 @@ const recoveryReport = JSON.parse(configReport.convert(null, {
 }).parent_link);
 assert.equal(recoveryReport.phase_two_attempts, 2);
 assert.equal(recoveryReport.last_phase_two_result, 'moved');
+for (const [result, label] of [[2,'same_parent'],[4,'recovery_underway'],[5,'fallback_rejoin'],[6,'disconnected']]) {
+    recoveredParent[11] = result;
+    assert.equal(JSON.parse(configReport.convert(null, {
+        device: recoveryDevice, data: {parentLink: recoveredParent}
+    }).parent_link).last_phase_two_result, label);
+}
 await assert.rejects(setter.convertSet(entity, 'native_lighting_schedule', {brightness_percent: 100}, {device}),
     /Unknown native_lighting_schedule setting brightness_percent/);
 assert.equal(frames.length, 2);

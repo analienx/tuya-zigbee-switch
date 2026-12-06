@@ -326,15 +326,25 @@ int main(int argc, char **argv) {
                !strcmp(scenario, "degraded_guards") ||
                !strcmp(scenario, "degraded_rejected") ||
                !strcmp(scenario, "degraded_same_parent") ||
-               !strcmp(scenario, "degraded_consecutive")) {
+               !strcmp(scenario, "degraded_consecutive") ||
+               !strcmp(scenario, "degraded_fallback") ||
+               !strcmp(scenario, "degraded_congestion")) {
         bool consecutive_only = !strcmp(scenario, "degraded_consecutive");
         bool guards = !strcmp(scenario, "degraded_guards");
         bool rejected = !strcmp(scenario, "degraded_rejected");
         bool same = !strcmp(scenario, "degraded_same_parent");
+        bool fallback = !strcmp(scenario, "degraded_fallback");
+        bool congestion = !strcmp(scenario, "degraded_congestion");
         parent_joined();
         zg_parent_rx(parent_address, consecutive_only ? 150 : 63);
         /* Fewer than six sporadic failures must not initiate a scan. */
-        for (unsigned i = 0; i < (consecutive_only ? 7u : 5u); i++) {
+        if (congestion) {
+            for (unsigned i = 0; i < 80; i++)
+                zg_parent_poll(&(nlme_sync_cnf_t){MAC_STA_CHANNEL_ACCESS_FAILURE});
+            app_rejoinService();
+            assert(!requests && !parent.poll.count && !parent.consecutive);
+        }
+        for (unsigned i = 0; i < (consecutive_only ? 3u : 5u); i++) {
             zg_parent_poll(&(nlme_sync_cnf_t){MAC_STA_NO_ACK});
             if (!consecutive_only)
                 zg_parent_poll(&(nlme_sync_cnf_t){MAC_STA_NO_DATA});
@@ -371,6 +381,14 @@ int main(int argc, char **argv) {
             assert(requests == 1 && g_sensorAppCtx.linkDown);
             assert(selected_security && !last_prefer && last_floor == 118);
         }
+        if (fallback) {
+            /* Actual failure restores SDK settings; the next owned timer
+             * must prefer the previous parent, not another strong scan. */
+            zg_parent_restore();
+            advance(2000);
+            assert(requests == 2 && last_prefer && last_floor == 69);
+            assert(parent.proactive_result == 5 && selected_security);
+        }
         advance(1000);
         g_sensorAppCtx.linkDown = false;
         app_rejoinReset();
@@ -386,12 +404,15 @@ int main(int argc, char **argv) {
         for (unsigned i = 0; i < 10; i++)
             zg_parent_poll(&(nlme_sync_cnf_t){MAC_STA_NO_ACK});
         app_rejoinService();
-        assert(requests == 1);
+        assert(requests == (fallback ? 2u : 1u));
         advance(3600000);
         for (unsigned i = 0; i < 8; i++)
             zg_parent_poll(&(nlme_sync_cnf_t){MAC_STA_NO_ACK});
         app_rejoinService();
-        assert(requests == 2);
+        assert(requests == (fallback ? 3u : 2u));
+        unsigned saved_count = parent.proactive_count;
+        zg_parent_disconnected();
+        assert(parent.proactive_count == saved_count && parent.proactive_result == 6);
 #endif
     } else if (!strcmp(scenario, "parent_policy")) {
         u32 first = UINT32_MAX - 1000;

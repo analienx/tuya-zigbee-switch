@@ -8,12 +8,13 @@ from native_release_overlay import once
 
 POLICY = """
 /* Do not scan for a single lost packet or on LQI alone. A persistently weak
- * measured parent with repeated poll failures, or a run of eight unanswered
+ * measured parent with repeated poll failures, or a run of four unanswered
  * polls even without fresh APS traffic, is actionable. */
 static inline bool zg_parent_recovery_due(zg_parent_policy_t *p, uint32_t now) {
     return (!p->proactive_count || now - p->last_proactive_ms >=
             (p->proactive_result == 3 ? 300000u : 3600000u)) &&
-           (p->consecutive >= 8 ||
+           (p->consecutive >= 4 ||
+            zg_parent_count(&p->poll, now, ZG_PARENT_POLL_WINDOW_MS) >= 12 ||
             (zg_parent_fresh(p, now) && p->average < BSEED_PARENT_FLOOR_DEFAULT &&
              zg_parent_count(&p->poll, now, ZG_PARENT_POLL_WINDOW_MS) >= 6));
 }
@@ -26,6 +27,7 @@ SERVICE = """
 static void parent_recovery_service(void) {
     if (g_sensorAppCtx.linkDown || parent.address == ZG_PARENT_UNKNOWN ||
         zb_isDeviceFactoryNew() || !zb_isDeviceJoinedNwk() || app_rejoinBusy() ||
+        g_sensorAppCtx.timerRejoinBackoffEvt || pendingRejoin ||
         !zg_parent_recovery_due(&parent, rtcMs) || !zg_parent_recovery_safe())
         return;
 #ifdef ZCL_OTA
@@ -47,13 +49,12 @@ static void parent_recovery_service(void) {
 #if !USE_BLE
     zb_rejoinSecModeSet(REJOIN_SECURITY);
 #endif
-    g_sensorAppCtx.linkDown = 1;
     if (zb_rejoinReq(app_rejoinChannelMask(), g_bdbAttrs.scanDuration) != RET_OK) {
-        g_sensorAppCtx.linkDown = 0;
         parent.proactive_result = 3;
         zg_parent_restore();
         return;
     }
+    g_sensorAppCtx.linkDown = 1;
     parent_accepted();
     rj_step = 1;
 #if !USE_BLE
@@ -77,23 +78,21 @@ def runtime_source(s):
              '        zg_parent_prefer(&parent, parent.samples ? rf_lqi2cost(parent.average) : 0, rtcMs));')
     s = once(s, 'u16 address = zb_getParentShortAddr();',
              '''u16 address = zb_getParentShortAddr();
-    if (parent.proactive_result == 4)
+    if (parent.proactive_result == 4 || parent.proactive_result == 5)
         parent.proactive_result = parent.address == address ? 2 : 1;
     parent.consecutive = parent.poll_since_loss = parent.poll.count = 0;
     parent.light.count = 0;''')
     s = once(s, 'parent.address = ZG_PARENT_UNKNOWN;\n    parent.average',
              'parent.address = ZG_PARENT_UNKNOWN;\n    parent.consecutive = parent.poll_since_loss = parent.poll.count = 0;\n'
-             '    parent.proactive_count = parent.proactive_result = 0;\n    parent.average')
+             '    if (parent.proactive_result == 4 || parent.proactive_result == 5) parent.proactive_result = 6;\n    parent.average')
     s = once(s, '''    if (!g_sensorAppCtx.linkDown && parent.address != ZG_PARENT_UNKNOWN &&
         confirm->status != MAC_SUCCESS && confirm->status != MAC_STA_NO_DATA)
         zg_parent_poll_failure(&parent, rtcMs);''',
              '''    if (g_sensorAppCtx.linkDown || parent.address == ZG_PARENT_UNKNOWN) return;
-    if (confirm->status == MAC_SUCCESS || confirm->status == MAC_STA_NO_DATA)
-        parent.consecutive = 0;
-    else {
+    if (confirm->status == MAC_STA_NO_ACK) {
         zg_parent_increment(&parent.consecutive);
         zg_parent_poll_failure(&parent, rtcMs);
-    }''')
+    } else parent.consecutive = 0;''')
     return once(s, 'zg_parent_link[10] = parent.changes;',
                 'zg_parent_link[10] = parent.changes;\n'
                 '    zg_parent_link[11] = parent.proactive_count;\n'
@@ -101,6 +100,10 @@ def runtime_source(s):
 
 
 def scheduler_source(s):
+    s = once(s, '    parent_select();\n    if (zb_rejoinReq',
+             '    if (parent.proactive_result == 4) {\n'
+             '        parent.proactive_result = 5;\n        parent.manual = true;\n    }\n'
+             '    parent_select();\n    if (zb_rejoinReq')
     return once(s, 'void app_rejoinService(void) {',
                 'bool zg_parent_recovery_safe(void);\n' + SERVICE +
                 '\nvoid app_rejoinService(void) {\n    parent_recovery_service();')
@@ -112,7 +115,8 @@ def port_source(s):
 bool zg_parent_recovery_safe(void) {
     return nc.battery_seen &&
         zg_parent_battery_ok(nc_port_battery(), nc_port_now() - nc.battery_sample_at) &&
-        !nc_tx_inflight() && !nc_tx_delay() && !nc.clock.sending && !nc.clock.pending;
+        nc.phase == NC_IDLE && !nc_port_occupied() && !nc_tx_inflight() &&
+        !nc_tx_delay() && !nc.clock.sending && !nc.clock.pending;
 }''')
 
 

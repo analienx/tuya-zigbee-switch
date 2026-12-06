@@ -165,7 +165,7 @@ class SchedulerBehavior(unittest.TestCase):
                             '-I' + str(folder),
                             '-I' + str(MODULE.parent.parent / 'zg204zl_native'),
                             '-I' + str(MODULE.parents[2] / 'src/hal'),
-                            '-I' + str(folder), str(MODULE.with_name('scheduler_harness.c')),
+                            str(MODULE.with_name('scheduler_harness.c')),
                             '-o', str(binary)], check=True)
             cls.binaries[name] = binary
 
@@ -198,7 +198,8 @@ class SchedulerBehavior(unittest.TestCase):
     @unittest.skipUnless(os.environ.get('ZG204ZL_TEST_PARENT_POLICY'), 'v0161 hosted gate')
     def test_degraded_parent_recovery(self):
         for scenario in ('degraded_recovery', 'degraded_guards', 'degraded_rejected',
-                         'degraded_same_parent', 'degraded_consecutive'):
+                         'degraded_same_parent', 'degraded_consecutive', 'degraded_fallback',
+                         'degraded_congestion'):
             with self.subTest(scenario=scenario):
                 subprocess.run([str(self.binaries['degraded']), scenario], check=True, timeout=10)
 

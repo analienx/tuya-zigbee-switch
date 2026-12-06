@@ -205,8 +205,6 @@ jobs:
           fi
       - name: Compile adaptive candidate
         run: |
-          size_profile=reference
-          if [ "$VARIANT" = v0161 ]; then size_profile=compact; fi
           link_flags="--gc-sections -nostartfiles -Map=build/ZG204ZL.map"
           if [ "$VARIANT" = v0159 ] || [ "$VARIANT" = v0160 ] || [ "$VARIANT" = v0161 ]; then
             link_flags="$link_flags --wrap=af_aps_data_entry"
@@ -220,7 +218,7 @@ jobs:
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/unity.mk" \
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/safe-switches.mk" \
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/adaptive-size.mk" \
-            ADAPTIVE_SIZE_PROFILE="$size_profile" \
+            ADAPTIVE_SIZE_PROFILE=reference \
             -j2 PROJECT_NAME=ZG204ZL POJECT_DEF="-DBOARD=BOARD_ZG204ZL" \
             VERSION_BIN="_$VARIANT" ZNAME="Sonoff:ZG-204ZL-z" \
             LNK_FLAGS="$link_flags" > evidence/build.log 2>&1 || { tail -100 evidence/build.log; exit 1; }

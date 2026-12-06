@@ -307,20 +307,24 @@ In v0159/v0160 the poor-link predicate was diagnostic only: rejoin policy
 ran after SDK parent loss, so a joined sensor could accumulate failures for
 hours with no reselection. v0161 (OTA 0x1141 / 0x0232 / 0x01613001) adds an
 app-pass recovery trigger: six failed polls in the current hour and fresh
-parent LQI below 69, or eight consecutive failed polls. Successful and
-NO_DATA polls clear the consecutive streak. Stale LQI alone is insufficient.
+parent LQI below 69, twelve no-ACK polls in the current hour regardless of
+LQI freshness, or four consecutive no-ACK polls. Other statuses clear the
+streak; channel-access failures do not count as parent failures.
 Recovery requires the joined state, a fresh battery sample >=2600 mV,
-idle SDK, no pending/in-flight native lighting or Time exchange, and idle
-OTA status. It never resets pairing, opens joining, or restarts another
+idle SDK, unoccupied/idle native lighting, no pending/in-flight lighting
+or Time exchange, and idle OTA status. It never resets pairing, opens joining, or restarts another
 device. An accepted secure rejoin uses the existing owned backoff path,
-first on the remembered channel with floor 118; later attempts use the
-existing floor and channel progression. Rejected requests restore SDK
+first on the remembered channel with floor 118. If that request fails
+or ends without a join callback, the next request prefers the old parent
+with default floor 69 and secure mode. If that fails, normal recovery
+continues; the default floor cannot guarantee old-parent admission. Rejected requests restore SDK
 settings and retain the joined state. Proactive attempts cool down for one
 hour (five minutes after a rejected request), and a successful join clears
 the old poll evidence. A move is not proof of improved RF performance.
 The existing diagnostic bytes 10/11 count proactive attempts and indicate
-moved, same parent, refused, or recovery underway. v0160 and earlier remain
-unchanged. No additional polling timer is introduced.
+moved, same parent, refused, recovery underway, fallback or disconnected.
+Attempt history survives disconnect in RAM, not a cold boot. v0160 and
+earlier remain unchanged. No additional polling timer is introduced.
 
 Do not deploy until the exact hosted C tests, compiled image, flash reserve,
 RAM budget and artifact identity pass. Qualify on one poor-parent sensor:
@@ -328,3 +332,15 @@ observe parent change or a bounded same-parent outcome, fresh motion,
 independent On/Off behavior, recovery after the overnight coordinator
 shutdown, config/OTA continuity, and actual battery current. A green build
 alone does not qualify RF improvement or battery life.
+
+Review evidence: the exact v0160 hosted listing at 0x14e0c
+(tl_zbNwkParentChoose) loads each candidate LQI at offset 25 and compares
+it against NWK_NEIGHBORTBL_ADD_LQITHRESHOLD (map address 0x842218).
+The branch at 0x14e48 skips values below the floor. Previous-parent
+preference is a later branch using PRE_PARENT_FIRST_WHEN_REJOIN
+(0x842209). The floor is therefore a selection gate, not merely an
+insertion gate; it cannot guarantee a stronger available alternative.
+The MAC poll-confirm handler reports NO_ACK through NWK status, and
+zdo_nlme_sync_confirm forwards status to the application. An exact
+SDK parent-loss threshold is not established by these routines.
+The reference compiler profile is retained for direct comparison.

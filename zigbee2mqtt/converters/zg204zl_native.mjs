@@ -195,7 +195,7 @@ function parentLink(raw) {
     if (b.length !== 16 || b[0] !== 1) throw new Error('Unsupported parent link record');
     const address = b.readUInt16LE(2);
     const changeAge = b.readUInt16LE(13);
-    const results = ['none', 'moved', 'no_better_parent', 'refused_or_busy', 'fallback_rejoin'];
+    const results = ['none', 'moved', 'same_parent', 'refused_or_busy', 'recovery_underway', 'fallback_rejoin', 'disconnected'];
     return {
         version: b[0], rescan_mode: !!(b[1] & 1), poor_link: !!(b[1] & 2),
         preferred_previous_parent: !!(b[1] & 4), lqi_fresh: !!(b[1] & 8), battery_blocked: !!(b[1] & 16),
