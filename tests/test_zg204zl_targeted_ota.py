@@ -172,3 +172,23 @@ def test_bridge_outage_resumes_existing_campaign(tmp_path, monkeypatch, previous
         assert len(reconciled) == 1 and not sent
     else:
         assert not reconciled and len(sent) == 1
+
+
+def test_staged_image_fetch_retries_timeout_but_rejects_bad_hash(monkeypatch):
+    import zg204zl_targeted_ota as ota
+
+    args = object()
+    attempts = []
+    waits = []
+
+    def fetch(request):
+        attempts.append(request)
+        if len(attempts) == 1:
+            raise TimeoutError('timed out')
+        raise AssertionError('HTTP image mismatch')
+
+    monkeypatch.setattr(ota, 'verify_image', fetch)
+    with pytest.raises(AssertionError, match='HTTP image mismatch'):
+        ota.verify_published_image(args, sleep=waits.append)
+    assert attempts == [args, args]
+    assert waits == [2]

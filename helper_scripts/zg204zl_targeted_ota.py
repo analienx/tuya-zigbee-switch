@@ -217,6 +217,16 @@ class RetryableQualification(RuntimeError):
     """The read-only query ended without a usable result; no transfer was sent."""
 
 
+def verify_published_image(args, *, sleep=time.sleep):
+    for delay in (2, 5, None):
+        try:
+            return verify_image(args)
+        except TimeoutError as error:
+            if delay is None:
+                raise RetryableQualification('Timed out fetching the staged OTA image') from error
+            sleep(delay)
+
+
 def run(site_path, profile_path, confirm_ieee):
     site, profile, image, source, destination = read_profile(site_path, profile_path)
     ieee, device = profile['ieee'], profile['device']
@@ -257,9 +267,9 @@ def run(site_path, profile_path, confirm_ieee):
             raise ValueError('Live source device identity or OTA endpoint differs from the profile')
 
         publisher.upload_image()
-        verify_image(SimpleNamespace(image=profile['image'], native_image=None,
-                     sha256=profile['sha256'], url=url, file_version=destination,
-                     manufacturer_code=SUPPORTED_OTA[0], image_type=SUPPORTED_OTA[1]))
+        verify_published_image(SimpleNamespace(image=profile['image'], native_image=None,
+                               sha256=profile['sha256'], url=url, file_version=destination,
+                               manufacturer_code=SUPPORTED_OTA[0], image_type=SUPPORTED_OTA[1]))
         entry = dict(manufacturerCode=SUPPORTED_OTA[0], imageType=SUPPORTED_OTA[1],
                      fileVersion=destination, modelId=MODEL, manufacturerName=['Sonoff'],
                      fileSize=len(image), sha512=hashlib.sha512(image).hexdigest(), url=url)
