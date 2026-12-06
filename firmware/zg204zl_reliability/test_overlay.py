@@ -156,6 +156,11 @@ class SchedulerBehavior(unittest.TestCase):
                 (folder / 'parent_runtime.inc').write_text(runtime_source((native / 'parent_runtime.inc').read_text()))
                 (folder / 'link_policy.h').write_text(shared_policy_source(
                     (MODULE.parents[2] / 'src/hal/link_policy.h').read_text()))
+            harness = MODULE.with_name('scheduler_harness.c')
+            if name == 'degraded':
+                text = harness.read_text().replace('g_sensorAppCtx.timerRejoinBackoffEvt', 'rejoinBackoffTimer')
+                harness = folder / 'scheduler_harness.c'
+                harness.write_text(text)
             binary = folder / 'scheduler'
             subprocess.run(['cc', '-std=c99', '-Wall', '-Wextra', '-Werror',
                             '-Wno-unused-function', '-Wno-unused-parameter',
@@ -167,7 +172,7 @@ class SchedulerBehavior(unittest.TestCase):
                             '-I' + str(folder),
                             '-I' + str(MODULE.parent.parent / 'zg204zl_native'),
                             '-I' + str(MODULE.parents[2] / 'src/hal'),
-                            str(MODULE.with_name('scheduler_harness.c')),
+                            str(harness),
                             '-o', str(binary)], check=True)
             cls.binaries[name] = binary
 

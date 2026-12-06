@@ -89,6 +89,20 @@ def runtime_source(s):
                 '    zg_parent_link[12] = parent.proactive_result;')
 
 
+TIMER_MEMBER = 'g_sensorAppCtx.timerRejoinBackoffEvt'
+TIMER_OWNER = 'rejoinBackoffTimer'
+
+
+def aligned_timer_source(s):
+    # The complete v0160 application owns this handle in zb_appCb.c.
+    # Retain the original app_ctx_t layout, including its now-unused member.
+    # A standalone pointer avoids unaligned packed-member loads/stores.
+    s = once(s, 'static u8 rj_step;',
+             'static ev_timer_event_t *rejoinBackoffTimer __attribute__((aligned(4)));\n'
+             'static u8 rj_step;')
+    return s.replace(TIMER_MEMBER, TIMER_OWNER)
+
+
 def scheduler_source(s):
     s = once(s, '    (void)arg;\n    if (zb_isDeviceFactoryNew() || !g_sensorAppCtx.linkDown) {',
              '    (void)arg;\n    bool proactive = parent.proactive_result == 4 && !parent.attempts && !g_sensorAppCtx.linkDown;\n'
@@ -122,9 +136,10 @@ def scheduler_source(s):
     parent_accepted();""")
     s = once(s, '    rj_secMode = !rj_secMode;',
              '    if (!proactive) rj_secMode = !rj_secMode;')
-    return once(s, 'void app_rejoinService(void) {',
-                'bool zg_parent_recovery_safe(void);\n' + SERVICE +
-                '\nvoid app_rejoinService(void) {\n    parent_recovery_service();')
+    s = once(s, 'void app_rejoinService(void) {',
+             'bool zg_parent_recovery_safe(void);\n' + SERVICE +
+             '\nvoid app_rejoinService(void) {\n    parent_recovery_service();')
+    return aligned_timer_source(s)
 
 
 def port_source(s):
@@ -153,6 +168,20 @@ def apply(source, base_manifest):
     for name, digest in hashes.items():
         if hashlib.sha256((source / name).read_bytes()).hexdigest() != digest:
             raise ValueError(f'Unexpected v0160 source hash: {name}')
+    # Fail closed if ownership of the timer or complete context changes.
+    import re
+    for path in (source / 'src').rglob('*'):
+        if path.suffix not in ('.c', '.h', '.inc'):
+            continue
+        raw = path.read_text(errors='replace')
+        if 'timerRejoinBackoffEvt' in raw and path.name not in ('app_main.h', 'zb_appCb.c'):
+            raise ValueError(f'Unexpected rejoin timer owner: {path}')
+        if path.name not in ('app_main.h', 'app_main.c') and re.search(r'g_sensorAppCtx(?!\s*\.)', raw):
+            raise ValueError(f'Unexpected whole-context access: {path}')
+        if path.name == 'app_main.c':
+            accesses = re.findall(r'[^\n]*\bg_sensorAppCtx(?!\w|\s*\.)[^\n]*', raw)
+            if [x.strip() for x in accesses] != ['app_ctx_t g_sensorAppCtx;']:
+                raise ValueError('Unexpected complete context access in app_main.c')
     transforms = {
         'parent_policy.h': policy_source,
         'link_policy.h': shared_policy_source,

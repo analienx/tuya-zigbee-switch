@@ -553,7 +553,7 @@ jobs:
           size['combined_new_ram_bytes'] = ram
           (base / 'size.json').write_text(json.dumps(size, indent=2) + '\n')
           (base / 'RELEASE-NOTE.md').write_text(
-              '# ZG-204ZL v0161 development kit\n\n'
+              '# ZG-204ZL v0161 aligned timer experiment - DO NOT DEPLOY\n\n'
               'Hardware-unqualified: proactive secure parent recovery with cooldown. '
               'Require weak-parent canary, OTA exclusion, lighting and battery qualification.\n'
               f"Source {manifest['sourceCommit']}; native {size['native_bytes']} B; RAM {ram}/512 B.\n"
@@ -561,7 +561,7 @@ jobs:
           PY
       - uses: actions/upload-artifact@v4
         with:
-          name: zg204zl-v0161-development-kit-${{ env.CANDIDATE }}
+          name: zg204zl-v0161-EXPERIMENT-NOT-FOR-DEPLOYMENT-${{ env.CANDIDATE }}
           path: |
             v0161/ZG204ZL_v0161.bin
             v0161/1141-0232-01613001-ZG204ZL.zigbee

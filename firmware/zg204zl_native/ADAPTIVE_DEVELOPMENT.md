@@ -371,3 +371,16 @@ once in the ordinary retry callback. The harness models the real joined
 predicate and verifies a detached refusal owns a retry before fallback
 starts. No cooldown or packed SDK structure layout changes are included.
 The exact hosted image is the authoritative size measurement.
+
+### Aligned timer experiment (not a deployable revision)
+
+The passing 47d5585d image is 130804 bytes with 12 usable bytes beyond
+the mandatory reserve; combined incremental RAM is 429/512 bytes.
+This separate branch measures a standalone aligned rejoin timer handle.
+The original packed app_ctx_t ABI remains unchanged. The pinned upstream
+reference audit shows the handle is used only in zb_appCb.c; no complete
+context copy or memset is present. The overlay checks for ownership drift
+before rewriting. Hosted scheduler scenarios exercise the new handle.
+The target image retains v0161 identity for A/B measurement only: do not
+deploy it. Compare exact size, combined RAM and generated instructions;
+if accepted for release, assign a distinct firmware version first.
