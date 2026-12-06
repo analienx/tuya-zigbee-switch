@@ -327,6 +327,9 @@ int main(int argc, char **argv) {
                requests, full_scans, secure_full_scans, insecure_full_scans);
         return 0;
     }
+#if RECOVERY_LIVENESS
+    assert(!"unknown v0162 scenario");
+#else
 #if !BASELINE
     if (!strcmp(scenario, "schedule")) {
         start();
@@ -844,6 +847,7 @@ int main(int argc, char **argv) {
         app_rejoinNow();
         assert(rj_step == 1); /* Cannot reset an active SDK attempt. */
     } else assert(!"unknown scenario");
+#endif
 #endif
     puts("ok");
     return 0;
