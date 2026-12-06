@@ -53,10 +53,11 @@ if __name__ == '__main__':
     diagnostics['v0158'] = (0x01583001, 'disable_broken_tc32_jump_tables')
     diagnostics['v0159'] = (0x01593001, 'disable_broken_tc32_jump_tables')
     diagnostics['v0160'] = (0x01603001, 'disable_broken_tc32_jump_tables')
+    diagnostics['v0161'] = (0x01613001, 'disable_broken_tc32_jump_tables')
     p.add_argument('--variant', choices=['v0149', *diagnostics], default='v0149')
     args = p.parse_args()
     version, mode = diagnostics.get(args.variant, (0x01493001, None))
-    tx = ('RF_POWER_INDEX_P3p01dBm', 3.01) if args.variant in ('v0157', 'v0158', 'v0159', 'v0160') else ('RF_POWER_INDEX_P2p61dBm', 2.61)
+    tx = ('RF_POWER_INDEX_P3p01dBm', 3.01) if args.variant in ('v0157', 'v0158', 'v0159', 'v0160', 'v0161') else ('RF_POWER_INDEX_P2p61dBm', 2.61)
     baseline.VARIANTS[args.variant] = baseline.Variant(version, *tx)
     result = verify_image.verify(args.directory / f'ZG204ZL_{args.variant}.bin',
                                  args.directory / f'1141-0232-{version:08X}-ZG204ZL.zigbee', args.variant)
@@ -65,6 +66,8 @@ if __name__ == '__main__':
     if args.variant == 'v0159' and result['native']['bytes'] > 0x20000 - 256 - 200:
         raise SystemExit('v0159 must retain 200 usable flash bytes beyond the 256-byte reserve')
     sealed = {
+        'v0160': ('dcd71987ab166ec85f128c44165ec83425e142421c97da92eb5f40f569c26f22',
+                  '9be1a06feae61b615362774862fe869d11e7ed063057a2ed3c4dabb7ab357cf9'),
         'v0158': ('6047d8bff6f3d817a62b10df626e1c9aadb943b998c7048c9a26b82d3b404bb3',
                   'def6b212eeb5e9a05738cd2adbca4c5986dccf8e328e404d34cf5ee4afe80bd5'),
         'v0159': ('863db6f8be8abf477900c311483256c34fea7ac092c061ef36702f4f92eb0fc5',
@@ -75,7 +78,7 @@ if __name__ == '__main__':
     result.update(sourceCommit=args.source_commit, upstreamCommit=baseline.UPSTREAM_COMMIT,
                   feature='native conditional binding', deployment='HARDWARE_UNQUALIFIED')
     overlays = {'v0158': 'release-overlay.json', 'v0159': 'parent-overlay.json',
-                'v0160': 'next-overlay.json'}
+                'v0160': 'next-overlay.json', 'v0161': 'degraded-parent-overlay.json'}
     if args.variant in overlays:
         result['patchedSourcesManifestSha256'] = verify_image.sha256(
             (args.directory / overlays[args.variant]).read_bytes())
@@ -85,7 +88,7 @@ if __name__ == '__main__':
     if mode == 'disable_broken_tc32_jump_tables':
         listing = (args.directory / 'ZG204ZL.lst').read_text()
         result['checkedSwitchFunctions'] = verify_switch_dispatch(listing)
-        if args.variant in ('v0159', 'v0160'):
+        if args.variant in ('v0159', 'v0160', 'v0161'):
             verify_parent_receive_hook(listing)
     (args.directory / 'manifest.json').write_text(json.dumps(result, indent=2) + '\n')
     print(json.dumps(result, indent=2))

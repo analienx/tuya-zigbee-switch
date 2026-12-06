@@ -35,7 +35,7 @@ const profiles = ['legacy', 'battery_saver', 'balanced', 'responsive'];
 const conditionModes = ['all', 'any'];
 const ruleProperties = ['condition_mode', 'lux_qualified'];
 const pirOnly = (device) => device?.modelID === 'ZG-204Z-z';
-const hasLuxRules = (device) => device?.modelID === 'ZG-204ZL-z' && device.softwareBuildID === '3001-0160';
+const hasLuxRules = (device) => device?.modelID === 'ZG-204ZL-z' && ['3001-0160', '3001-0161'].includes(device.softwareBuildID);
 const adaptive = (device) => hasLuxRules(device) || ['3001-0157', '3001-0158', '3001-0159'].includes(device?.softwareBuildID);
 const hasParentLink = (device) => hasLuxRules(device) || device?.softwareBuildID === '3001-0159';
 const candidateOptions = {...options, timeout: 8000};
@@ -190,18 +190,18 @@ function configStatus(raw) {
         brightness_mode:modes[b[12]] ?? 'unknown', previous_target_owned:b[12] === 1, last_sdk_nv_status:b[13]};
 }
 
-function parentLink(raw) {
+function parentLink(raw, noAckOnly = false) {
     const b = Buffer.from(raw?.data ?? raw);
     if (b.length !== 16 || b[0] !== 1) throw new Error('Unsupported parent link record');
     const address = b.readUInt16LE(2);
     const changeAge = b.readUInt16LE(13);
-    const results = ['none', 'moved', 'no_better_parent', 'refused_or_busy', 'fallback_rejoin'];
+    const results = ['none', 'moved', 'same_parent', 'refused_or_busy', 'recovery_underway', 'fallback_rejoin', 'disconnected'];
     return {
         version: b[0], rescan_mode: !!(b[1] & 1), poor_link: !!(b[1] & 2),
         preferred_previous_parent: !!(b[1] & 4), lqi_fresh: !!(b[1] & 8), battery_blocked: !!(b[1] & 16),
         parent_short_address: address === 0xffff ? null : address,
         parent_average_lqi: b[5] ? b[4] : null, parent_cost: b[5] || null,
-        poll_failures_60m: b[6], lighting_first_hop_failures_24h: b[7], parent_losses_60m: b[8],
+        poll_failures_60m: b[6], ...(noAckOnly ? {poll_no_ack_60m: b[6]} : {}), lighting_first_hop_failures_24h: b[7], parent_losses_60m: b[8],
         parent_changes: b[9], phase_two_attempts: b[10], last_phase_two_result: results[b[11]] ?? 'unknown',
         last_lqi_floor: b[12], minutes_since_parent_change: changeAge === 0xffff ? null : changeAge,
     };
@@ -363,6 +363,7 @@ return {
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0158'},
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0159'},
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0160'},
+        {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0161'},
     ],
     model: pir ? 'ZG-204Z-z' : 'ZG-204ZL-z', vendor: 'Custom devices (DiY)',
     description: pir ? 'PIR-only motion sensor with native time rules and fades' : 'Luminance motion sensor with native conditional binding and fades',
@@ -422,7 +423,7 @@ return {
             if (msg.data.configStatus !== undefined) result.native_config_status = JSON.stringify(configStatus(msg.data.configStatus));
             if (msg.data.diagnostics !== undefined) result.native_diagnostics = JSON.stringify(diagnostics(msg.data.diagnostics));
             if (hasParentLink(msg.device) && msg.data.parentLink !== undefined)
-                result.parent_link = JSON.stringify(parentLink(msg.data.parentLink));
+                result.parent_link = JSON.stringify(parentLink(msg.data.parentLink, msg.device?.softwareBuildID === '3001-0161'));
             if (hasLuxRules(msg.device) && msg.data.luxDiagnostics !== undefined)
                 result.lux_diagnostics = JSON.stringify(luxDiagnostics(msg.data.luxDiagnostics));
             return result;
