@@ -8,6 +8,8 @@ on:
       - 'helper_scripts/zg204zl_targeted_ota.py'
       - 'helper_scripts/zg204zl_ota_retry.py'
       - 'helper_scripts/zg204zl_ota_recovery.py'
+      - 'helper_scripts/z2m_ota_waiter_hotfix.cjs'
+      - 'tests/test_z2m_ota_waiter_hotfix.cjs'
       - 'tests/test_zg204zl_*ota*.py'
       - 'tests/test_zg204zl_launcher.py'
       - 'tests/test_zg204zl_z2m_refresh.py'
@@ -40,3 +42,15 @@ jobs:
           if len(data) != f.IMAGE_BYTES or f.digest(data) != f.IMAGE_SHA:
               raise SystemExit('ZG-204ZL upstream image differs from the pin')
           print('Original pinned sensor firmware matches; no hardware accessed')
+  herdsman-waiter:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: |
+          cd "$RUNNER_TEMP"
+          npm pack zigbee-herdsman@10.10.0 --ignore-scripts
+          tar -xzf zigbee-herdsman-10.10.0.tgz package/dist/controller/model/device.js
+          node --unhandled-rejections=strict "$GITHUB_WORKSPACE/tests/test_z2m_ota_waiter_hotfix.cjs" package/dist/controller/model/device.js
