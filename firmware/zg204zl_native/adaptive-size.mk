@@ -20,11 +20,6 @@ $(OUT_PATH)/zigbee/af/%.o: GCC_FLAGS += -fno-inline-functions-called-once
 $(OUT_PATH)/zigbee/zdo/%.o: GCC_FLAGS += -fno-inline-functions-called-once
 endif
 
-ifeq ($(ADAPTIVE_SIZE_PROFILE),v0162-storage)
-$(OUT_PATH)/src/patch_z_sdk/drv_nv.o: GCC_FLAGS += -Os -fno-inline-small-functions -fno-jump-tables
-$(OUT_PATH)/src/app_ui.o: GCC_FLAGS += -Os -fno-inline-small-functions -fno-jump-tables
-endif
-
 # Separate, non-promoted exploration: measure full non-mandatory inlining cost.
 ifeq ($(ADAPTIVE_SIZE_PROFILE),aggressive)
 $(OUT_PATH)/src/nc_all.o: GCC_FLAGS += -fno-inline

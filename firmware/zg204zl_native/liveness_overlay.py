@@ -68,14 +68,16 @@ def parent_header(s):
 
 
 def time_source(s):
-    return once(s, '    if (nc.clock.sending == 1 && nc_due(nc_port_now(), nc.clock.tx_deadline))\n'
-                   '        nc.clock.sending = 2;',
-                """    /* A MAC-idle stack can still be waiting for an APS ACK.
-     * Keep ownership until the correlated SDK cache entry is gone. */
+    s = once(s, '    if (nc.clock.sending == 1 && nc_due(nc_port_now(), nc.clock.tx_deadline))\n'
+                 '        nc.clock.sending = 2;',
+             """    /* Once the app deadline passes, let lighting resume. The SDK
+     * still owns any cached request and can confirm it asynchronously. */
     if (nc.clock.sending && (nc_port_link_down() || nc_due(nc_port_now(), nc.clock.tx_deadline))) {
-        nc.clock.sending = nc_port_time_inflight(nc.clock.aps) ? 2 : 0;
+        nc.clock.sending = 0;
         if (nc.clock.pending) failed();
     }""")
+    return once(s, '        !nc_port_joined() || nc_tx_inflight())',
+                '        !nc_port_joined() || nc_tx_inflight() || nc_port_time_inflight(nc.clock.aps))')
 
 
 def time_header(s):

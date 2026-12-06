@@ -63,7 +63,7 @@ jobs:
           python firmware/zg204zl_native/adaptive_overlay.py --native-only --source "$RUNNER_TEMP/zg-candidate/native"
           python -m unittest discover -s "$RUNNER_TEMP/zg-candidate" -p 'test_native.py' -v
           ZG204ZL_TEST_RELEASE=1 python -m unittest discover -s firmware/zg204zl_native -p 'test_native.py' -v
-          (cd firmware/zg204zl_native && ZG204ZL_TEST_RELEASE=1 ZG204ZL_TEST_LIVENESS=1 python -m unittest -v test_native.Native.test_time_latch_retires_when_the_sdk_attempt_is_gone)
+          (cd firmware/zg204zl_native && ZG204ZL_TEST_RELEASE=1 ZG204ZL_TEST_LIVENESS=1 python -m unittest -v test_native.Native.test_time_latch_retires_without_duplicating_an_sdk_attempt)
           (cd firmware/zg204zl_native && ZG204ZL_TEST_RELEASE=1 python -m unittest -v test_adaptive.Adaptive)
           unzip -q "$ZG204ZL_SOURCE/tools/SDK_z.zip" -d "$RUNNER_TEMP/zg-sdk"
           python firmware/zg204zl_native/test_sdk_protocol.py "$RUNNER_TEMP/zg-sdk"
@@ -165,16 +165,10 @@ jobs:
             file-version: '01613001'
           - variant: v0162
             file-version: '01623001'
-          - variant: v0162
-            file-version: '01623001'
-            suffix: ' storage measurement'
-            artifact-suffix: '-storage'
-            profile: v0162-storage
     env:
       CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
       VARIANT: ${{ matrix.variant }}
       FILE_VERSION: ${{ matrix.file-version }}
-      SIZE_PROFILE: ${{ matrix.profile || 'reference' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -231,7 +225,7 @@ jobs:
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/unity.mk" \
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/safe-switches.mk" \
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/adaptive-size.mk" \
-            ADAPTIVE_SIZE_PROFILE="$SIZE_PROFILE" \
+            ADAPTIVE_SIZE_PROFILE=reference \
             -j2 PROJECT_NAME=ZG204ZL POJECT_DEF="-DBOARD=BOARD_ZG204ZL" \
             VERSION_BIN="_$VARIANT" ZNAME="Sonoff:ZG-204ZL-z" \
             LNK_FLAGS="$link_flags" > evidence/build.log 2>&1 || { tail -100 evidence/build.log; exit 1; }
@@ -614,9 +608,9 @@ jobs:
           size = json.loads((base / 'size.json').read_text())
           previous = json.loads(Path('v0158/size.json').read_text())
           app_delta = size['rejoin_application_bss_bytes'] - previous['rejoin_application_bss_bytes']
-          # The initialized 4-byte liveness deadline is in .data, outside
-          # scheduler BSS. All other liveness state is linked into that BSS.
-          ram = size['new_ram_budgeted_bytes'] + app_delta + sum(size['lux_state_symbols_bytes'].values()) + 4
+          # Budget the 4-byte initialized deadline, 1-byte initialized floor,
+          # and 1-byte boot reason in main.c outside scheduler BSS.
+          ram = size['new_ram_budgeted_bytes'] + app_delta + sum(size['lux_state_symbols_bytes'].values()) + 6
           digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
           if (manifest['sourceCommit'] != os.environ['CANDIDATE'] or manifest['variant'] != 'v0162'
               or digest(base / 'liveness-overlay.json') != manifest['patchedSourcesManifestSha256']
