@@ -163,8 +163,8 @@ jobs:
             file-version: '01603001'
           - variant: v0161
             file-version: '01613001'
-          - variant: v0162
-            file-version: '01623001'
+          - variant: v0163
+            file-version: '01633001'
     env:
       CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
       VARIANT: ${{ matrix.variant }}
@@ -198,22 +198,22 @@ jobs:
           if [ "$VARIANT" != v0157 ]; then
             python control/firmware/zg204zl_native/release_overlay.py --source upstream > evidence/release-overlay.json
           fi
-          if [ "$VARIANT" = v0159 ] || [ "$VARIANT" = v0160 ] || [ "$VARIANT" = v0161 ] || [ "$VARIANT" = v0162 ]; then
+          if [ "$VARIANT" = v0159 ] || [ "$VARIANT" = v0160 ] || [ "$VARIANT" = v0161 ] || [ "$VARIANT" = v0163 ]; then
             python control/firmware/zg204zl_native/parent_overlay.py --source upstream --base-manifest evidence/release-overlay.json > evidence/parent-overlay.json
           fi
-          if [ "$VARIANT" = v0160 ] || [ "$VARIANT" = v0161 ] || [ "$VARIANT" = v0162 ]; then
+          if [ "$VARIANT" = v0160 ] || [ "$VARIANT" = v0161 ] || [ "$VARIANT" = v0163 ]; then
             python control/firmware/zg204zl_native/next_candidate_overlay.py --source upstream --base-manifest evidence/parent-overlay.json > evidence/next-overlay.json
           fi
           if [ "$VARIANT" = v0161 ]; then
             python control/firmware/zg204zl_native/degraded_parent_overlay.py --source upstream --base-manifest evidence/next-overlay.json > evidence/degraded-parent-overlay.json
           fi
-          if [ "$VARIANT" = v0162 ]; then
+          if [ "$VARIANT" = v0163 ]; then
             python control/firmware/zg204zl_native/liveness_overlay.py --source upstream --base-manifest evidence/next-overlay.json > evidence/liveness-overlay.json
           fi
       - name: Compile adaptive candidate
         run: |
           link_flags="--gc-sections -nostartfiles -Map=build/ZG204ZL.map"
-          if [ "$VARIANT" = v0159 ] || [ "$VARIANT" = v0160 ] || [ "$VARIANT" = v0161 ] || [ "$VARIANT" = v0162 ]; then
+          if [ "$VARIANT" = v0159 ] || [ "$VARIANT" = v0160 ] || [ "$VARIANT" = v0161 ] || [ "$VARIANT" = v0163 ]; then
             link_flags="$link_flags --wrap=af_aps_data_entry"
           fi
           make -C upstream -f makefile \
@@ -288,12 +288,12 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
-        if: success() && matrix.variant == 'v0162' && !matrix.artifact-suffix
+        if: success() && matrix.variant == 'v0163' && !matrix.artifact-suffix
         with:
-          name: zg204zl-v0162-build-input-${{ env.CANDIDATE }}
+          name: zg204zl-v0163-build-input-${{ env.CANDIDATE }}
           path: |
-            evidence/ZG204ZL_v0162.bin
-            evidence/1141-0232-01623001-ZG204ZL.zigbee
+            evidence/ZG204ZL_v0163.bin
+            evidence/1141-0232-01633001-ZG204ZL.zigbee
           retention-days: 7
           if-no-files-found: error
       - name: Match the wired launcher pin and assemble the canary kit
@@ -378,12 +378,12 @@ jobs:
           path: v0161
       - uses: actions/download-artifact@v4
         with:
-          name: zg204zl-v0162-development-evidence-${{ env.CANDIDATE }}
-          path: v0162
+          name: zg204zl-v0163-development-evidence-${{ env.CANDIDATE }}
+          path: v0163
       - uses: actions/download-artifact@v4
         with:
-          name: zg204zl-v0162-build-input-${{ env.CANDIDATE }}
-          path: v0162
+          name: zg204zl-v0163-build-input-${{ env.CANDIDATE }}
+          path: v0163
       - name: Compare linked application scheduler BSS
         run: |
           python - <<'PY'
@@ -595,7 +595,7 @@ jobs:
             control/zigbee2mqtt/converters/zg204zl_native.mjs
           if-no-files-found: error
           retention-days: 7
-      - name: Seal the hardware-unqualified v0162 liveness kit
+      - name: Seal the hardware-unqualified v0163 liveness kit
         run: |
           python - <<'PY'
           import hashlib
@@ -603,7 +603,7 @@ jobs:
           import os
           from pathlib import Path
 
-          base = Path('v0162')
+          base = Path('v0163')
           manifest = json.loads((base / 'manifest.json').read_text())
           size = json.loads((base / 'size.json').read_text())
           previous = json.loads(Path('v0158/size.json').read_text())
@@ -612,15 +612,17 @@ jobs:
           # and 1-byte boot reason in main.c outside scheduler BSS.
           ram = size['new_ram_budgeted_bytes'] + app_delta + sum(size['lux_state_symbols_bytes'].values()) + 6
           digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
-          if (manifest['sourceCommit'] != os.environ['CANDIDATE'] or manifest['variant'] != 'v0162'
+          if (manifest['sourceCommit'] != os.environ['CANDIDATE'] or manifest['variant'] != 'v0163'
               or digest(base / 'liveness-overlay.json') != manifest['patchedSourcesManifestSha256']
               or any(digest(base / manifest[k]['file']) != manifest[k]['sha256'] for k in ('native', 'ota'))
               or app_delta < 0 or ram > 512 or size['usable_flash_bytes'] < 0):
-              raise SystemExit('v0162 packaging or measured size gates failed')
+              raise SystemExit('v0163 packaging or measured size gates failed')
           size['combined_new_ram_bytes'] = ram
           (base / 'size.json').write_text(json.dumps(size, indent=2) + '\n')
           (base / 'RELEASE-NOTE.md').write_text(
-              '# ZG-204ZL v0162 development kit\n\n'
+              '# ZG-204ZL v0163 development kit\n\n'
+              'Adds five-minute liveness checks and separate retry backoffs for parent loss '
+              'and coordinator silence with a responsive parent.\n\n'
               'Hardware-unqualified. Coordinator and parent ZDO responses, watchdog after retention, '
               'OTA/NV behavior, outage recovery and current must be measured on the hardware.\n\n'
               f"Source {manifest['sourceCommit']}; native {size['native_bytes']} B; RAM {ram}/512 B.\n"
@@ -628,14 +630,14 @@ jobs:
           PY
       - uses: actions/upload-artifact@v4
         with:
-          name: zg204zl-v0162-development-kit-${{ env.CANDIDATE }}
+          name: zg204zl-v0163-development-kit-${{ env.CANDIDATE }}
           path: |
-            v0162/ZG204ZL_v0162.bin
-            v0162/1141-0232-01623001-ZG204ZL.zigbee
-            v0162/manifest.json
-            v0162/liveness-overlay.json
-            v0162/size.json
-            v0162/RELEASE-NOTE.md
+            v0163/ZG204ZL_v0163.bin
+            v0163/1141-0232-01633001-ZG204ZL.zigbee
+            v0163/manifest.json
+            v0163/liveness-overlay.json
+            v0163/size.json
+            v0163/RELEASE-NOTE.md
             control/zigbee2mqtt/converters/zg204zl_native.mjs
           if-no-files-found: error
           retention-days: 7

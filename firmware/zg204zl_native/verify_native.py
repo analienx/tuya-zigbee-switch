@@ -55,10 +55,12 @@ if __name__ == '__main__':
     diagnostics['v0160'] = (0x01603001, 'disable_broken_tc32_jump_tables')
     diagnostics['v0161'] = (0x01613001, 'disable_broken_tc32_jump_tables')
     diagnostics['v0162'] = (0x01623001, 'disable_broken_tc32_jump_tables')
+    diagnostics['v0163'] = (0x01633001, 'disable_broken_tc32_jump_tables')
     p.add_argument('--variant', choices=['v0149', *diagnostics], default='v0149')
     args = p.parse_args()
     version, mode = diagnostics.get(args.variant, (0x01493001, None))
-    tx = ('RF_POWER_INDEX_P3p01dBm', 3.01) if args.variant in ('v0157', 'v0158', 'v0159', 'v0160', 'v0161', 'v0162') else ('RF_POWER_INDEX_P2p61dBm', 2.61)
+    adaptive = ('v0157', 'v0158', 'v0159', 'v0160', 'v0161', 'v0162', 'v0163')
+    tx = ('RF_POWER_INDEX_P3p01dBm', 3.01) if args.variant in adaptive else ('RF_POWER_INDEX_P2p61dBm', 2.61)
     baseline.VARIANTS[args.variant] = baseline.Variant(version, *tx)
     result = verify_image.verify(args.directory / f'ZG204ZL_{args.variant}.bin',
                                  args.directory / f'1141-0232-{version:08X}-ZG204ZL.zigbee', args.variant)
@@ -80,7 +82,7 @@ if __name__ == '__main__':
                   feature='native conditional binding', deployment='HARDWARE_UNQUALIFIED')
     overlays = {'v0158': 'release-overlay.json', 'v0159': 'parent-overlay.json',
                 'v0160': 'next-overlay.json', 'v0161': 'degraded-parent-overlay.json',
-                'v0162': 'liveness-overlay.json'}
+                'v0162': 'liveness-overlay.json', 'v0163': 'liveness-overlay.json'}
     if args.variant in overlays:
         result['patchedSourcesManifestSha256'] = verify_image.sha256(
             (args.directory / overlays[args.variant]).read_bytes())
@@ -90,11 +92,11 @@ if __name__ == '__main__':
     if mode == 'disable_broken_tc32_jump_tables':
         listing = (args.directory / 'ZG204ZL.lst').read_text()
         result['checkedSwitchFunctions'] = verify_switch_dispatch(listing)
-        if args.variant in ('v0159', 'v0160', 'v0161', 'v0162'):
+        if args.variant in ('v0159', 'v0160', 'v0161', 'v0162', 'v0163'):
             verify_parent_receive_hook(listing)
-        if args.variant == 'v0162':
+        if args.variant in ('v0162', 'v0163'):
             for symbol in ('drv_wd_start', 'drv_wd_clear', 'zb_zdoNodeDescReq', 'liveness_response'):
                 if f'<{symbol}>:' not in listing:
-                    raise SystemExit(f'v0162 is missing linked {symbol}')
+                    raise SystemExit(f'{args.variant} is missing linked {symbol}')
     (args.directory / 'manifest.json').write_text(json.dumps(result, indent=2) + '\n')
     print(json.dumps(result, indent=2))

@@ -35,7 +35,7 @@ const profiles = ['legacy', 'battery_saver', 'balanced', 'responsive'];
 const conditionModes = ['all', 'any'];
 const ruleProperties = ['condition_mode', 'lux_qualified'];
 const pirOnly = (device) => device?.modelID === 'ZG-204Z-z';
-const hasLuxRules = (device) => device?.modelID === 'ZG-204ZL-z' && ['3001-0160', '3001-0161', '3001-0162'].includes(device.softwareBuildID);
+const hasLuxRules = (device) => device?.modelID === 'ZG-204ZL-z' && ['3001-0160', '3001-0161', '3001-0162', '3001-0163'].includes(device.softwareBuildID);
 const adaptive = (device) => hasLuxRules(device) || ['3001-0157', '3001-0158', '3001-0159'].includes(device?.softwareBuildID);
 const hasParentLink = (device) => hasLuxRules(device) || device?.softwareBuildID === '3001-0159';
 const candidateOptions = {...options, timeout: 8000};
@@ -206,7 +206,7 @@ function parentLink(raw, noAckOnly = false) {
         lighting_first_hop_failures_24h: b[7], parent_losses_60m: b[8], parent_changes: b[9],
         ...(liveness ? {
             rejoin_in_progress: !!(b[1] & 1), battery_ok: !(b[1] & 16),
-            last_recovery_trigger: ['none', 'sdk_parent_lost', 'parent_probe', 'last_resort_reset'][b[10]] ?? 'unknown',
+            last_recovery_trigger: ['none', 'sdk_parent_lost', 'parent_probe', 'last_resort_reset', 'coordinator_route_repair'][b[10]] ?? 'unknown',
             last_rejoin_result: ['none', 'pending', 'failed', 'joined'][b[11]] ?? 'unknown',
             last_parent_probe: ['untested', 'answered', 'unreachable'][b[15]] ?? 'unknown',
             consecutive_coordinator_failures: b[16],
@@ -379,6 +379,7 @@ return {
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0160'},
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0161'},
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0162'},
+        {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0163'},
     ],
     model: pir ? 'ZG-204Z-z' : 'ZG-204ZL-z', vendor: 'Custom devices (DiY)',
     description: pir ? 'PIR-only motion sensor with native time rules and fades' : 'Luminance motion sensor with native conditional binding and fades',

@@ -212,11 +212,11 @@ class SchedulerBehavior(unittest.TestCase):
             with self.subTest(scenario=scenario):
                 subprocess.run([str(self.binaries['degraded']), scenario], check=True, timeout=10)
 
-    @unittest.skipUnless(os.environ.get('ZG204ZL_TEST_PARENT_POLICY'), 'v0162 hosted gate')
+    @unittest.skipUnless(os.environ.get('ZG204ZL_TEST_PARENT_POLICY'), 'liveness hosted gate')
     def test_liveness_recovery(self):
-        for scenario in ('live_parent', 'lost_child', 'sdk_floor_ladder', 'coordinator_frame',
+        for scenario in ('live_parent', 'lost_child', 'parent_retry_success', 'sdk_floor_ladder', 'coordinator_frame',
                          'probe_refusal', 'correlate_response', 'long_outage', 'last_resort_reset',
-                         'direct_coordinator_parent', 'motion_deadline'):
+                         'direct_coordinator_parent', 'motion_deadline', 'route_repair', 'route_repair_cancel'):
             with self.subTest(scenario=scenario):
                 subprocess.run([str(self.binaries['liveness']), scenario], check=True, timeout=10)
 

@@ -203,57 +203,130 @@ static void respond(u16 source, u8 sequence) {
 }
 
 static void first_coordinator_failures(void) {
-    app_pass_after(ZG_PROBE_IDLE);
+    app_pass_after(299999u);
+    assert(!coordinator_requests);
+    app_pass_after(1);
     app_pass_after(ZG_PROBE_WINDOW);
-    app_pass_after(120000u);
+    app_pass_after(30000u);
     app_pass_after(ZG_PROBE_WINDOW);
-    app_pass_after(600000u);
+    app_pass_after(60000u);
     app_pass_after(ZG_PROBE_WINDOW);
     assert(coordinator_requests == 3 && coordinatorFailures == 3);
+}
+
+static void check_live_parent(u32 delay) {
+    unsigned previous = coordinator_requests;
+    app_pass_after(delay - 1);
+    assert(coordinator_requests == previous);
+    app_pass_after(1);
+    assert(coordinator_requests == previous + 1);
+    app_pass_after(ZG_PROBE_WINDOW);
+    respond(parent_address, tx_seq);
+}
+
+static void reach_overnight_limit(void) {
+    const u32 delays[] = {120000, 240000, 480000, 900000, 1800000};
+    for (unsigned i = 0; i < sizeof(delays) / sizeof(delays[0]); ++i)
+        check_live_parent(delays[i]);
+    while (rtcMs + 1800000u < ZG_ROUTE_SILENCE)
+        check_live_parent(1800000u);
+    assert(coordinator_requests == 21 && parent_requests == 19);
+    assert(!g_sensorAppCtx.linkDown && !requests && !reset_count);
 }
 
 static bool liveness_scenario(const char *scenario) {
     parent_joined();
     liveness_joined();
-    if (!strcmp(scenario, "live_parent") || !strcmp(scenario, "long_outage")) {
+    if (!strcmp(scenario, "live_parent") || !strcmp(scenario, "long_outage") ||
+        !strcmp(scenario, "parent_retry_success")) {
         first_coordinator_failures();
         assert(parent_requests == 1);
+        if (!strcmp(scenario, "parent_retry_success")) {
+            app_pass_after(ZG_PROBE_WINDOW);
+            assert(parent_requests == 1 && !g_sensorAppCtx.linkDown);
+            app_pass_after(10000u);
+            assert(parent_requests == 2);
+            respond(parent_address, tx_seq - 1);
+            assert(probeState == ZG_PARENT_WAIT);
+        }
         respond(parent_address, tx_seq);
         assert(parentProbeResult == ZG_PARENT_RESPONDED);
         if (!strcmp(scenario, "long_outage")) {
-            for (unsigned i = 0; i < 5; ++i) {
-                app_pass_after(ZG_PROBE_BACKOFF);
-                app_pass_after(ZG_PROBE_WINDOW);
-                respond(parent_address, tx_seq);
-            }
-            assert(coordinator_requests == 8 && parent_requests == 6);
-            app_pass_after(ZG_PROBE_BACKOFF);
+            reach_overnight_limit();
+            app_pass_after(1800000u);
             respond(0, tx_seq);
             assert(!coordinatorFailures && coordinatorSeen);
+            assert(livenessDue == rtcMs + 300000u && coordinatorBackoff == 0);
         }
         assert(!g_sensorAppCtx.linkDown && !requests && !reset_count);
+    } else if (!strcmp(scenario, "route_repair") ||
+               !strcmp(scenario, "route_repair_cancel")) {
+        first_coordinator_failures();
+        respond(parent_address, tx_seq);
+        reach_overnight_limit();
+        check_live_parent(1800000u);
+        assert(probeState == ZG_ROUTE_DUE && !requests && !reset_count);
+        if (!strcmp(scenario, "route_repair_cancel")) {
+            liveness_received();
+            app_rejoinService();
+            assert(!g_sensorAppCtx.linkDown && !requests && !routeRepairAt);
+        } else {
+            app_rejoinService();
+            assert(g_sensorAppCtx.linkDown && recoveryTrigger == ZG_TRIGGER_ROUTE);
+            assert(routeRepairAt == rtcMs && !reset_count);
+            app_pass_after(100);
+            assert(requests == 1 && last_floor == 118);
+            /* Rejoin success does not prove a coordinator route. Cooldown
+             * remains owned across joins, even after three failed probes. */
+            g_sensorAppCtx.linkDown = false;
+            app_rejoinReset();
+            if (g_sensorAppCtx.timerRejoinBackoffEvt)
+                TL_ZB_TIMER_CANCEL(&g_sensorAppCtx.timerRejoinBackoffEvt);
+            zg_parent_restore();
+            inflight_until = 0;
+            liveness_joined();
+            parent_joined();
+            app_pass_after(120000u);  /* First check after successful rejoin. */
+            app_pass_after(ZG_PROBE_WINDOW);
+            app_pass_after(30000u);
+            app_pass_after(ZG_PROBE_WINDOW);
+            app_pass_after(60000u);
+            app_pass_after(ZG_PROBE_WINDOW);
+            respond(parent_address, tx_seq);
+            assert(probeState == ZG_IDLE && !g_sensorAppCtx.linkDown && requests == 1);
+        }
     } else if (!strcmp(scenario, "lost_child")) {
         first_coordinator_failures();
         nlme_sync_cnf_t poll = {MAC_STA_NO_DATA};
         zg_parent_poll(&poll);
         app_pass_after(ZG_PROBE_WINDOW);
+        assert(parent_requests == 1 && !g_sensorAppCtx.linkDown);
+        app_pass_after(10000u);
+        assert(parent_requests == 2);
+        app_pass_after(ZG_PROBE_WINDOW);
         assert(g_sensorAppCtx.linkDown && recoveryTrigger == ZG_TRIGGER_PROBE);
         assert(parentProbeResult == ZG_PARENT_UNREACHABLE);
         app_pass_after(100);
-        assert(requests == 1 && last_floor == 118 && selected_security);
+        assert(requests == 1 && last_floor == 118 && selected_security && rtcMs < 450000u);
     } else if (!strcmp(scenario, "sdk_floor_ladder")) {
         liveness_outage(ZG_TRIGGER_SDK);
         g_sensorAppCtx.linkDown = true;
         app_rejoinSchedule(100);
-        const u32 delays[] = {100, 2000, 3000, 5000, 10000, 20000};
-        const u8 floors[] = {118, 94, 69, 0, 69, 0};
+        const u32 delays[] = {100, 2000, 3000, 5000, 60000, 120000, 240000,
+                             480000, 480000};
+        const u8 floors[] = {118, 94, 69, 0, 69, 0, 69, 0, 69};
+        const u32 known_mask = 1UL << 11;
+        app_saveNwkChannel();
         for (unsigned i = 0; i < sizeof(floors); ++i) {
             inflight_until = 0;
             zg_parent_restore();
             app_pass_after(delays[i]);
+            assert(requests == i + 1);
             assert(last_floor == floors[i] && last_prefer == !floors[i]);
+            assert(last_mask == (i == 5 || i == 6 ? zb_apsChannelMaskGet() : known_mask));
         }
-        assert(requests == 6);
+        assert(secure_full_scans == 1 && insecure_full_scans == 1);
+        assert(g_sensorAppCtx.timerRejoinBackoffEvt->timeout == 480000u);
     } else if (!strcmp(scenario, "coordinator_frame")) {
         app_pass_after(ZG_PROBE_IDLE - 1000);
         apsdeDataInd_t frame = {.indInfo = {.srcMacAddr = parent_address, .profile_id = 0x104,
@@ -343,7 +416,7 @@ int main(int argc, char **argv) {
         return 0;
     }
 #if RECOVERY_LIVENESS
-    assert(!"unknown v0162 scenario");
+    assert(!"unknown liveness scenario");
 #else
 #if !BASELINE
     if (!strcmp(scenario, "schedule")) {
