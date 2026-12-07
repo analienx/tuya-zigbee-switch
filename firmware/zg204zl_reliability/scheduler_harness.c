@@ -232,6 +232,45 @@ static bool liveness_scenario(const char *scenario) {
             assert(!coordinatorFailures && coordinatorSeen);
         }
         assert(!g_sensorAppCtx.linkDown && !requests && !reset_count);
+    } else if (!strcmp(scenario, "route_repair") ||
+               !strcmp(scenario, "route_repair_cancel")) {
+        first_coordinator_failures();
+        respond(parent_address, tx_seq);
+        for (unsigned i = 0; i < 6; ++i) {
+            app_pass_after(ZG_PROBE_BACKOFF);
+            app_pass_after(ZG_PROBE_WINDOW);
+            respond(parent_address, tx_seq);
+        }
+        assert(probeState == ZG_ROUTE_DUE && !requests && !reset_count);
+        if (!strcmp(scenario, "route_repair_cancel")) {
+            liveness_received();
+            app_rejoinService();
+            assert(!g_sensorAppCtx.linkDown && !requests && !routeRepairAt);
+        } else {
+            app_rejoinService();
+            assert(g_sensorAppCtx.linkDown && recoveryTrigger == ZG_TRIGGER_ROUTE);
+            assert(routeRepairAt == rtcMs && !reset_count);
+            app_pass_after(100);
+            assert(requests == 1 && last_floor == 118);
+            /* Rejoin success does not prove a coordinator route. Cooldown
+             * remains owned across joins, even after three failed probes. */
+            g_sensorAppCtx.linkDown = false;
+            app_rejoinReset();
+            if (g_sensorAppCtx.timerRejoinBackoffEvt)
+                TL_ZB_TIMER_CANCEL(&g_sensorAppCtx.timerRejoinBackoffEvt);
+            zg_parent_restore();
+            inflight_until = 0;
+            liveness_joined();
+            parent_joined();
+            app_pass_after(120000u);
+            app_pass_after(ZG_PROBE_WINDOW);
+            app_pass_after(120000u);
+            app_pass_after(ZG_PROBE_WINDOW);
+            app_pass_after(600000u);
+            app_pass_after(ZG_PROBE_WINDOW);
+            respond(parent_address, tx_seq);
+            assert(probeState == ZG_IDLE && !g_sensorAppCtx.linkDown && requests == 1);
+        }
     } else if (!strcmp(scenario, "lost_child")) {
         first_coordinator_failures();
         nlme_sync_cnf_t poll = {MAC_STA_NO_DATA};

@@ -4,15 +4,18 @@
 #define ZG_PROBE_IDLE 3600000u
 #define ZG_PROBE_BACKOFF 4800000u
 #define ZG_RESET_DAY 86400000u
+#define ZG_ROUTE_SILENCE 28800000u
+#define ZG_ROUTE_COOLDOWN 21600000u
 
-enum { ZG_IDLE, ZG_COORD_WAIT, ZG_PARENT_DUE, ZG_PARENT_WAIT };
-enum { ZG_TRIGGER_NONE, ZG_TRIGGER_SDK, ZG_TRIGGER_PROBE, ZG_TRIGGER_RESET };
+enum { ZG_IDLE, ZG_COORD_WAIT, ZG_PARENT_DUE, ZG_PARENT_WAIT, ZG_ROUTE_DUE };
+enum { ZG_TRIGGER_NONE, ZG_TRIGGER_SDK, ZG_TRIGGER_PROBE, ZG_TRIGGER_RESET, ZG_TRIGGER_ROUTE };
 enum { ZG_PARENT_UNTESTED, ZG_PARENT_RESPONDED, ZG_PARENT_UNREACHABLE };
 enum { ZG_REJOIN_NONE, ZG_REJOIN_PENDING, ZG_REJOIN_FAILED, ZG_REJOIN_JOINED };
 
 static u32 livenessDue = ZG_PROBE_IDLE;
 static u32 coordinatorSeenAt;
 static u32 outageStartedAt;
+static u32 routeRepairAt;
 static u16 probeAddress;
 static u8 probeState, probeSequence, coordinatorFailures, parentProbeResult;
 static u8 recoveryTrigger, rejoinResult;
@@ -39,8 +42,17 @@ static void liveness_response(void *value) {
         liveness_received();
     } else {
         parentProbeResult = ZG_PARENT_RESPONDED;
-        probeState = ZG_IDLE;
-        livenessDue = rtcMs + ZG_PROBE_BACKOFF;
+        /* Parent responds: normally preserve a functioning child link.
+         * Very long coordinator silence may instead be a broken route.
+         * Allow a single owned recovery episode, not repeated scans. */
+        if (rtcMs - coordinatorSeenAt >= ZG_ROUTE_SILENCE &&
+            rtcMs - routeRepairAt >= ZG_ROUTE_COOLDOWN) {
+            probeState = ZG_ROUTE_DUE;
+            livenessDue = rtcMs;
+        } else {
+            probeState = ZG_IDLE;
+            livenessDue = rtcMs + ZG_PROBE_BACKOFF;
+        }
     }
 }
 
@@ -125,7 +137,15 @@ static void liveness_service(void) {
         return;
     }
 
-    if (app_rejoinBusy() || !liveness_fast_poll()) return;
+    if (app_rejoinBusy()) return;
+    if (probeState == ZG_ROUTE_DUE) {
+        routeRepairAt = rtcMs;
+        liveness_outage(ZG_TRIGGER_ROUTE);
+        g_sensorAppCtx.linkDown = true;
+        app_rejoinSchedule(100);
+        return;
+    }
+    if (!liveness_fast_poll()) return;
     probeAddress = probeState == ZG_PARENT_DUE ? parentAddress : 0;
     zdo_node_descriptor_req_t request = {probeAddress};
     if (zb_zdoNodeDescReq(probeAddress, &request, &probeSequence, liveness_response) != ZDO_SUCCESS) {

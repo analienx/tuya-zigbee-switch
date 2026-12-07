@@ -216,7 +216,7 @@ class SchedulerBehavior(unittest.TestCase):
     def test_liveness_recovery(self):
         for scenario in ('live_parent', 'lost_child', 'sdk_floor_ladder', 'coordinator_frame',
                          'probe_refusal', 'correlate_response', 'long_outage', 'last_resort_reset',
-                         'direct_coordinator_parent', 'motion_deadline'):
+                         'direct_coordinator_parent', 'motion_deadline', 'route_repair', 'route_repair_cancel'):
             with self.subTest(scenario=scenario):
                 subprocess.run([str(self.binaries['liveness']), scenario], check=True, timeout=10)
 

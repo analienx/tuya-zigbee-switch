@@ -385,8 +385,12 @@ parent loss still drives recovery in that topology.
 
 After both initial retries, the coordinator path is checked every 80 minutes.
 Each failed check revalidates the parent. This sets an eight-hour bound of eight
-coordinator probes and six parent probes, with zero rejoin attempts while the
-parent answers. The shorter interval protects the 90-minute recovery target
+coordinator probes and six parent probes, with zero rejoin attempts during the first eight hours while the
+parent answers. After eight hours without coordinator contact, a responding
+parent permits one route-repair recovery episode per six hours. This is a
+conservative interpretation of the prolonged route-outage exception in #164:
+normal overnight shutdown does not trigger a scan. A fresh coordinator frame
+cancels a pending route repair; successful rejoin does not clear the cooldown. The shorter interval protects the 90-minute recovery target
 for silent restoration. The six-probe budget in #164 would require a slower
 detection target or an independent restoration signal.
 

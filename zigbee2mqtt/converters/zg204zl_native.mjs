@@ -206,7 +206,7 @@ function parentLink(raw, noAckOnly = false) {
         lighting_first_hop_failures_24h: b[7], parent_losses_60m: b[8], parent_changes: b[9],
         ...(liveness ? {
             rejoin_in_progress: !!(b[1] & 1), battery_ok: !(b[1] & 16),
-            last_recovery_trigger: ['none', 'sdk_parent_lost', 'parent_probe', 'last_resort_reset'][b[10]] ?? 'unknown',
+            last_recovery_trigger: ['none', 'sdk_parent_lost', 'parent_probe', 'last_resort_reset', 'coordinator_route_repair'][b[10]] ?? 'unknown',
             last_rejoin_result: ['none', 'pending', 'failed', 'joined'][b[11]] ?? 'unknown',
             last_parent_probe: ['untested', 'answered', 'unreachable'][b[15]] ?? 'unknown',
             consecutive_coordinator_failures: b[16],
