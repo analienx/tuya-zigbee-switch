@@ -289,7 +289,7 @@ try {
     await assert.rejects(() => pirSetter.convertSet({},'native_lighting_schedule',{lux_enabled:true},{device:noLux}), /no illuminance sensor/);
     const stockPIR = await findByDevice({...noLux, modelID:'ZG-204Z', softwareBuildID:'0102012026'});
     assert.notEqual(stockPIR?.externalConverterName,converterName);
-    for (const softwareBuildID of ['3001-0148', '3001-0163', undefined]) {
+    for (const softwareBuildID of ['3001-0148', '3001-0164', undefined]) {
         const fallback = await findByDevice({...sensor, softwareBuildID});
         assert.ok(fallback);
         assert.notEqual(fallback.externalConverterName, converterName);
