@@ -1,4 +1,4 @@
-"""Apply the v0162 liveness candidate over verified v0160 sources."""
+"""Apply the v0163 liveness candidate over verified v0160 sources."""
 import argparse
 import hashlib
 import json
@@ -15,6 +15,16 @@ MAIN_SHA256 = 'eedf7149a483d7dcb6946e4348e97a269ed3ac468b5c5671f68feb2f587d7515'
 
 
 def scheduler_source(s):
+    s = once(s, '2000, 3000, 5000, 10000, 20000, 40000, 80000, 300000, 900000, 1800000',
+             '2000, 3000, 5000, 60000, 120000, 240000, 480000')
+    s = once(s, '''    /* Pair known-channel attempts, then full-channel attempts. Alternating
+     * security can now cover BOTH modes on each mask, including early recovery. */
+    if (rj_chan && (rj_step & 3) < 2)''',
+             '''    /* Try all four LQI floors on the known channel first. Then give both
+     * security modes a full scan in each eight-attempt cycle. */
+    u8 phase = rj_step & 7;
+    if (rj_chan && (phase < 5 || phase > 6))''')
+    s = once(s, 'rj_step = 0xfc;', 'rj_step = 0xf8;')
     s = once(s, 'static ev_timer_event_t *timerMotionCooldownEvt;\nstatic bool motionRetryReady;',
              'static u32 motionRetryAt;\nstatic bool motionRetryReady;')
     start = s.index('static s32 app_motionCooldownDone(')
@@ -125,7 +135,7 @@ def apply(source, base_manifest):
         'src/nc.h': time_header,
         'src/nc_time.c': time_source,
         'src/version_cfg.h': lambda s: once(s, '#define APP_BUILD\t\t\t\t0x60',
-                                           '#define APP_BUILD\t\t\t\t0x62'),
+                                           '#define APP_BUILD\t\t\t\t0x63'),
         MAIN: boot_source,
         APP_CFG: lambda s: once(s, '#define MODULE_WATCHDOG_ENABLE' + '\t' * 6 + '0',
                                 '#define MODULE_WATCHDOG_ENABLE' + '\t' * 6 + '1'),
@@ -152,7 +162,7 @@ int nc_port_time_inflight(uint8_t aps) {
         data = content.encode()
         hashes[name] = hashlib.sha256(data).hexdigest()
         (source / name).write_bytes(data)
-    print(json.dumps({'build_id': '3001-0162', 'file_version': '0x01623001',
+    print(json.dumps({'build_id': '3001-0163', 'file_version': '0x01633001',
                       'base_manifest_sha256': hashlib.sha256(base_manifest.read_bytes()).hexdigest(),
                       'patched_source_sha256': hashes}, sort_keys=True, indent=2))
 

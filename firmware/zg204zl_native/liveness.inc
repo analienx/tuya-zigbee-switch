@@ -1,8 +1,7 @@
-/* ZG-204ZL v0162 liveness. The regular app pass owns these deadlines.
+/* ZG-204ZL liveness. The regular app pass owns these deadlines.
  * Each accepted request borrows the existing fast-poll window. */
 #define ZG_PROBE_WINDOW 5000u
-#define ZG_PROBE_IDLE 3600000u
-#define ZG_PROBE_BACKOFF 4800000u
+#define ZG_PROBE_IDLE 300000u
 #define ZG_RESET_DAY 86400000u
 #define ZG_ROUTE_SILENCE 28800000u
 #define ZG_ROUTE_COOLDOWN 21600000u
@@ -18,15 +17,23 @@ static u32 outageStartedAt;
 static u32 routeRepairAt;
 static u16 probeAddress;
 static u8 probeState, probeSequence, coordinatorFailures, parentProbeResult;
-static u8 recoveryTrigger, rejoinResult;
+static u8 recoveryTrigger, rejoinResult, coordinatorBackoff;
+static bool parentMissed;
 static bool coordinatorSeen, resetUptimeReached;
 u8 zg_boot_reason = 0;
 static bool liveness_fast_poll(void);
 
+static __attribute__((noinline)) void liveness_backoff(void) {
+    static const u8 minutes[] = {2, 4, 8, 15, 30};
+    livenessDue = rtcMs + 60000u * minutes[coordinatorBackoff];
+    if (coordinatorBackoff < sizeof(minutes) - 1) ++coordinatorBackoff;
+}
+
 static void liveness_received(void) {
     coordinatorSeen = true;
     coordinatorSeenAt = rtcMs;
-    coordinatorFailures = 0;
+    coordinatorFailures = coordinatorBackoff = 0;
+    parentMissed = false;
     probeState = ZG_IDLE;
     livenessDue = rtcMs + ZG_PROBE_IDLE;
 }
@@ -41,6 +48,7 @@ static void liveness_response(void *value) {
     if (probeState == ZG_COORD_WAIT) {
         liveness_received();
     } else {
+        parentMissed = false;
         parentProbeResult = ZG_PARENT_RESPONDED;
         /* Parent responds: normally preserve a functioning child link.
          * Very long coordinator silence may instead be a broken route.
@@ -51,7 +59,7 @@ static void liveness_response(void *value) {
             livenessDue = rtcMs;
         } else {
             probeState = ZG_IDLE;
-            livenessDue = rtcMs + ZG_PROBE_BACKOFF;
+            liveness_backoff();
         }
     }
 }
@@ -72,13 +80,15 @@ static void liveness_outage(u8 trigger) {
 static void liveness_joined(void) {
     probeState = ZG_IDLE;
     livenessDue = rtcMs + (parentOutage ? 120000u : ZG_PROBE_IDLE);
-    coordinatorFailures = 0;
+    coordinatorFailures = coordinatorBackoff = 0;
+    parentMissed = false;
     if (parentOutage) rejoinResult = ZG_REJOIN_JOINED;
 }
 
 static void liveness_disconnected(void) {
     probeState = ZG_IDLE;
-    coordinatorFailures = 0;
+    coordinatorFailures = coordinatorBackoff = 0;
+    parentMissed = false;
     livenessDue = rtcMs + ZG_PROBE_IDLE;
 }
 
@@ -123,13 +133,22 @@ static void liveness_service(void) {
     if (probeState == ZG_COORD_WAIT) {
         probeState = ZG_IDLE;
         if (coordinatorFailures < 3) ++coordinatorFailures;
-        if (coordinatorFailures < 3 || !parentAddress || parentAddress == ZG_PARENT_UNKNOWN) {
-            livenessDue = rtcMs + (coordinatorFailures == 1 ? 120000u :
-                coordinatorFailures == 2 ? 600000u : ZG_PROBE_BACKOFF);
+        if (coordinatorFailures < 3) {
+            livenessDue = rtcMs + (coordinatorFailures == 1 ? 30000u : 60000u);
+            return;
+        }
+        if (!parentAddress || parentAddress == ZG_PARENT_UNKNOWN) {
+            liveness_backoff();
             return;
         }
         probeState = ZG_PARENT_DUE;
     } else if (probeState == ZG_PARENT_WAIT) {
+        if (!parentMissed) {
+            parentMissed = true;
+            probeState = ZG_PARENT_DUE;
+            livenessDue = rtcMs + 10000u;
+            return;
+        }
         parentProbeResult = ZG_PARENT_UNREACHABLE;
         liveness_outage(ZG_TRIGGER_PROBE);
         g_sensorAppCtx.linkDown = true;

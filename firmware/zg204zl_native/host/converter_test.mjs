@@ -257,17 +257,17 @@ try {
             assert.ok(supported.some(expose => expose.property === property), property);
         }
     }
-    for (const softwareBuildID of ['3001-0157', '3001-0158', '3001-0159', '3001-0160', '3001-0161', '3001-0162']) {
+    for (const softwareBuildID of ['3001-0157', '3001-0158', '3001-0159', '3001-0160', '3001-0161', '3001-0162', '3001-0163']) {
         const candidateSensor = {...sensor, softwareBuildID};
         const selected = await findByDevice(candidateSensor);
         assert.equal(selected?.externalConverterName, converterName);
         for (const key of ['brightness_mode','responsiveness_mode','native_config_status'])
             assert.ok(properties(selected, candidateSensor).some(expose => expose.property === key), key);
         assert.equal(properties(selected, candidateSensor).some(expose => expose.property === 'parent_link'),
-            ['3001-0159', '3001-0160', '3001-0161', '3001-0162'].includes(softwareBuildID));
+            ['3001-0159', '3001-0160', '3001-0161', '3001-0162', '3001-0163'].includes(softwareBuildID));
         for (const key of ['condition_mode', 'lux_qualified', 'lux_diagnostics'])
             assert.equal(properties(selected, candidateSensor).some(expose => expose.property === key),
-                ['3001-0160', '3001-0161', '3001-0162'].includes(softwareBuildID));
+                ['3001-0160', '3001-0161', '3001-0162', '3001-0163'].includes(softwareBuildID));
         const diagnosticsConverter = selected.fromZigbee.find(c => c.cluster === 'nativeControl');
         const diagnostics = Buffer.from([1, 9 << 2, 0, 0, 0, 0xff, 0xff, 0x10, 0, 0, 6, 0]);
         const decode = () => JSON.parse(diagnosticsConverter.convert(null, {data: {diagnostics}}).native_diagnostics);

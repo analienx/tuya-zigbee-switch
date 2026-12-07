@@ -35,7 +35,7 @@ const profiles = ['legacy', 'battery_saver', 'balanced', 'responsive'];
 const conditionModes = ['all', 'any'];
 const ruleProperties = ['condition_mode', 'lux_qualified'];
 const pirOnly = (device) => device?.modelID === 'ZG-204Z-z';
-const hasLuxRules = (device) => device?.modelID === 'ZG-204ZL-z' && ['3001-0160', '3001-0161', '3001-0162'].includes(device.softwareBuildID);
+const hasLuxRules = (device) => device?.modelID === 'ZG-204ZL-z' && ['3001-0160', '3001-0161', '3001-0162', '3001-0163'].includes(device.softwareBuildID);
 const adaptive = (device) => hasLuxRules(device) || ['3001-0157', '3001-0158', '3001-0159'].includes(device?.softwareBuildID);
 const hasParentLink = (device) => hasLuxRules(device) || device?.softwareBuildID === '3001-0159';
 const candidateOptions = {...options, timeout: 8000};
@@ -379,6 +379,7 @@ return {
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0160'},
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0161'},
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0162'},
+        {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0163'},
     ],
     model: pir ? 'ZG-204Z-z' : 'ZG-204ZL-z', vendor: 'Custom devices (DiY)',
     description: pir ? 'PIR-only motion sensor with native time rules and fades' : 'Luminance motion sensor with native conditional binding and fades',

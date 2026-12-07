@@ -402,3 +402,34 @@ normal sleep and OTA/NV writes, then confirm a deliberate awake stall after a
 retention wake produces a watchdog reset. The parent-link converter reads the
 v0162 diagnostic record alongside older firmware records.
 
+## Faster recovery in v0163
+
+Build `3001-0163`, OTA `0x1141 / 0x0232 / 0x01633001`. The higher OTA
+version lets sensors running v0162 take this update through the normal forward
+path. The diagnostics format is compatible with v0162.
+
+The sensor checks the coordinator after five minutes without secured inbound
+coordinator traffic. Two retries follow at 30 and 60 seconds. If all three
+checks miss, two parent probes confirm loss before starting the rejoin
+scheduler. In the host harness, a quiet child whose polls still receive ACKs
+starts a rejoin just over seven minutes after the last coordinator contact.
+
+The first four rejoin attempts try floors 118, 94, 69 and 0 in quick succession
+on the saved channel. Subsequent waits grow through 1, 2, 4 and 8 minutes.
+Once the network channel is known, two attempts out of every eight scan the
+full channel mask, one in each security mode. An unknown channel uses the
+full mask.
+
+A responding parent keeps the sensor joined. Coordinator retries are spaced
+2, 4, 8, 15 and then 30 minutes apart. Eight hours of silence with a responsive
+parent uses 21 coordinator probes and 19 parent probes in the host harness.
+This exceeds the original six-probe budget. A fresh coordinator response
+resets the cadence. The eight-hour route-repair threshold and six-hour
+cooldown apply to the responsive-parent case.
+
+Hardware acceptance targets recovery within ten minutes of a usable path
+returning after a parent power cycle or dropped child link. Test without a
+button press or motion. A quiet coordinator return with a responsive parent
+can take up to 30 minutes to reach the next scheduled check. Measure charge
+per successful probe, failed probe and rejoin scan, and verify watchdog
+behavior through sleep, OTA and NV writes.
