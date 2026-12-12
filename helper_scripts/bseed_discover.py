@@ -3,6 +3,9 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import os
+import re
+import threading
 from pathlib import Path
 import subprocess
 import sys
@@ -118,14 +121,96 @@ def match_target(rows, name, pin):
     return row, boards[0]
 
 
+def scan_prior_locks(site, pins):
+    """Scan each configured root once; report unresolved locks conservatively."""
+    roots = [Path(site['campaign_root']), *map(Path, site.get('lock_search_roots', []))]
+    roots += [Path(root) for name in pins
+              for root in site['devices'][name].get('prior_workdirs', [])]
+    roots = sorted({canary.outside_repo(p, 'lock root') for p in roots},
+                   key=lambda p: len(p.parts))
+    if not roots or any(not p.is_dir() for p in roots):
+        raise ValueError('One or more configured campaign lock roots are missing')
+    selected = []
+    for root in roots:
+        if not any(root.is_relative_to(parent) for parent in selected):
+            selected.append(root)
+    result = {name: [] for name in pins}
+
+    def fail(error):
+        raise error
+
+    for root in selected:
+        for directory, _, files in os.walk(root, onerror=fail, followlinks=False):
+            if 'ACTIVE_LOCK.json' not in files:
+                continue
+            path = Path(directory) / 'ACTIVE_LOCK.json'
+            record = json.loads(path.read_text(encoding='utf8'))
+            for name, pin in pins.items():
+                if (record.get('device') == name or
+                        str(record.get('ieee', '')).lower() == pin.lower()):
+                    result[name].append({'path': str(path), 'phase': record.get('phase'),
+                                         'clean': record.get('phase') in canary.CLEAN_LOCK_PHASES})
+    return result
+
+
+def observe_ota(site, rows, seconds=5):
+    """Passive MQTT observation only; absent retained state is not idle proof."""
+    import paho.mqtt.client as mqtt
+    import yaml
+    cfg = yaml.safe_load(Path(site['mqtt_config']).read_text(encoding='utf8'))['mqtt']
+    base = cfg.get('base_topic', 'zigbee2mqtt')
+    names = {r['friendly_name'] for r in rows if r.get('friendly_name') and r.get('type') != 'Coordinator'}
+    states, connected, bridge_state = {}, threading.Event(), {}
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+    client.username_pw_set(cfg.get('user', ''), cfg.get('password', ''))
+
+    def on_connect(c, _u, _flags, reason, _props):
+        if not reason.is_failure:
+            c.subscribe([(base + '/+', 0), (base + '/bridge/state', 0)])
+            connected.set()
+
+    def on_message(_c, _u, m):
+        try:
+            value = json.loads(m.payload)
+            if m.topic == base + '/bridge/state':
+                bridge_state['state'] = value.get('state') if isinstance(value, dict) else value
+                return
+            name = m.topic.removeprefix(base + '/')
+            if name in names and isinstance(value, dict) and isinstance(value.get('update'), dict):
+                update = value['update']
+                if update.get('state'):
+                    states[name] = {'state': update['state'], 'progress': update.get('progress'),
+                                    'retained': bool(m.retain)}
+        except (ValueError, TypeError):
+            return
+
+    client.on_connect, client.on_message = on_connect, on_message
+    client.connect(site['broker'], 1883, 10)
+    client.loop_start()
+    try:
+        if not connected.wait(5):
+            raise ValueError('MQTT observation connection was not established')
+        threading.Event().wait(seconds)
+    finally:
+        client.loop_stop()
+        client.disconnect()
+    return {'bridge_state': bridge_state.get('state'),
+            'observed_updating': {k: v for k, v in states.items() if v['state'] == 'updating'},
+            'devices_with_ota_state': len(states), 'inventory_devices': len(names),
+            'absence_proves_idle': False}
+
+
 def network_leases(site):
     root = Path(site['network_lock_dir'])
     if not root.is_dir():
         raise ValueError('Network lock authority directory missing')
     base = authority_path(root, site['network_id'])
     paths = [base, *sorted(root.glob(base.stem + '.slot-*.json'))]
-    return [dict(ieee=record.get('ieee'), phase=record.get('phase'))
-            for p in paths if (record := read_lock(p)) is not None]
+    leases = [dict(ieee=record.get('ieee'), phase=record.get('phase'))
+              for p in paths if (record := read_lock(p)) is not None]
+    if base.with_suffix('.role-recovery-lock').exists():
+        leases.append({'phase': 'role_recovery_window'})
+    return leases
 
 
 def discover(site, group, main):
@@ -133,6 +218,8 @@ def discover(site, group, main):
     if not isinstance(names, list) or not names or len(set(names)) != len(names):
         raise ValueError('Missing, empty or duplicate group in private site')
     pins = {name: site['devices'][name]['ieee'] for name in names}
+    if any(not isinstance(p, str) or not re.fullmatch(r'0x[0-9a-fA-F]{16}', p) for p in pins.values()):
+        raise ValueError('Invalid private IEEE pin')
     if len({p.lower() for p in pins.values()}) != len(pins):
         raise ValueError('Duplicate IEEE pins in private roster')
     rows = inventory(site)  # coordinator identity checked by existing migration helper
@@ -148,7 +235,8 @@ def discover(site, group, main):
             row, board = match_target(rows, name, pin)
             role = row['type']
             out.update(board=board, role=role, installed=row['software_build_id'],
-                       candidate=canary.candidate(board, role)['build'])
+                       candidate=canary.candidate(board, role)['build'],
+                       last_seen=row.get('last_seen'))
             variants.add((board, role))
         except ValueError as exc:
             out['blockers'].append(str(exc))
@@ -161,6 +249,14 @@ def discover(site, group, main):
         report['network_leases'] = network_leases(site)
     except (ValueError, OSError) as exc:
         report['network_lease_error'] = str(exc)
+    try:
+        report['ota_observation'] = observe_ota(site, rows)
+    except (ValueError, OSError, RuntimeError) as exc:
+        report['ota_observation_error'] = type(exc).__name__
+    try:
+        prior_locks = scan_prior_locks(site, pins)
+    except (ValueError, OSError, canary.CanaryError):
+        prior_locks = None
     converter = None
     if any(d.get('board') == 'pm' for d in report['devices']):
         try:
@@ -174,17 +270,17 @@ def discover(site, group, main):
             out['status'] = 'BLOCKED'
             continue
         name, board, role = out['device'], out['board'], out['role']
-        # Use the established lock reader without copying historic overrides or
-        # inventing a relay observation. The temporary roster exists only in RAM.
-        entry = dict(ieee=out['ieee'], board=board, role=role, expect_relay='unknown')
-        entry['prior_workdirs'] = site['devices'][name].get('prior_workdirs', [])
-        scoped = dict(site, devices={name: entry})
-        try:
-            out['locks'] = canary.find_campaign_locks(scoped, name)
-            if any(not lock['clean'] for lock in out['locks']):
-                out['blockers'].append('Unresolved prior campaign')
-        except (ValueError, OSError, canary.CanaryError):
+        if prior_locks is None:
             out['blockers'].append('Prior campaign lock scan failed')
+        else:
+            out['locks'] = prior_locks[name]
+            if any(not lock['clean'] for lock in out['locks']):
+                out['blockers'].append('Unresolved prior campaign; review canonical reconciliation')
+        observation = report.get('ota_observation', {})
+        if observation.get('bridge_state') != 'online':
+            out['blockers'].append('Bridge state unknown or offline')
+        if observation.get('observed_updating'):
+            out['blockers'].append('OTA activity observed; reconcile before starting')
         if 'package' not in report:
             out['blockers'].append('No verified matching package')
         if report.get('network_leases') or 'network_leases' not in report:
@@ -213,9 +309,12 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('command', choices=['discover'])
     p.add_argument('--group', required=True)
-    p.add_argument('--site', required=True, help='Permanent private site JSON outside git')
+    p.add_argument('--site', default=os.environ.get('BSEED_SITE'),
+                   help='Permanent private site JSON outside git (or BSEED_SITE)')
     args = p.parse_args(argv)
     try:
+        if not args.site:
+            raise ValueError('Set BSEED_SITE or pass --site')
         main_sha = current_main()
         site = canary.load_site(args.site)
         report = discover(site, args.group, main_sha)
