@@ -1,4 +1,4 @@
-/* v0162 parent policy and the parentLink fields shared with v1. Keep the
+/* v0164 parent policy and the parentLink fields shared with v1. Keep the
  * RTC counters in naturally aligned arrays instead of packed SDK structs. */
 enum { PARENT_POLL, PARENT_LIGHT, PARENT_LOSS, PARENT_WINDOWS };
 static u32 parentWindowStart[PARENT_WINDOWS];
@@ -60,9 +60,13 @@ static s32 parent_watchdog(void *arg) {
     return -1;
 }
 
+/* Keep the strong-parent opening. The eight repeating entries cover both
+ * security modes at floor zero on the saved channel and on full scans.
+ * Alternating just two floors locked every secured retry to floor 69. */
+static const u8 parentFloors[] = {118, 94, 69, 0, 69, 0, 0, 69, 0, 69, 69};
+
 static bool parent_select(void) {
-    static const u8 floors[] = {118, 94, 69, 0, 69};
-    u8 floor = floors[parentAttempts];
+    u8 floor = parentFloors[parentAttempts];
     if (parentWatchdog) TL_ZB_TIMER_CANCEL(&parentWatchdog);
     if (ev_timer_enough())
         parentWatchdog = TL_ZB_TIMER_SCHEDULE(parent_watchdog, NULL, 15000);
@@ -74,7 +78,7 @@ static bool parent_select(void) {
 
 static void parent_accepted(void) {
     parentLastFloor = NWK_NEIGHBORTBL_ADD_LQITHRESHOLD;
-    parentAttempts = parentAttempts == 4 ? 3 : parentAttempts + 1;
+    if (++parentAttempts == sizeof(parentFloors)) parentAttempts = 3;
 }
 
 static void parent_lost(void) {

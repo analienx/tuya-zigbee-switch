@@ -38,6 +38,19 @@ static void liveness_received(void) {
     livenessDue = rtcMs + ZG_PROBE_IDLE;
 }
 
+static void liveness_route_check(void) {
+    /* A direct child has no separate router to probe. Apply the same
+     * prolonged-silence limit even when the parent address is unknown. */
+    if (rtcMs - coordinatorSeenAt >= ZG_ROUTE_SILENCE &&
+        rtcMs - routeRepairAt >= ZG_ROUTE_COOLDOWN) {
+        probeState = ZG_ROUTE_DUE;
+        livenessDue = rtcMs;
+    } else {
+        probeState = ZG_IDLE;
+        liveness_backoff();
+    }
+}
+
 static void liveness_response(void *value) {
     const zdo_zdpDataInd_t *response = value;
     if (!response || (probeState != ZG_COORD_WAIT && probeState != ZG_PARENT_WAIT) ||
@@ -50,31 +63,32 @@ static void liveness_response(void *value) {
     } else {
         parentMissed = false;
         parentProbeResult = ZG_PARENT_RESPONDED;
-        /* Parent responds: normally preserve a functioning child link.
-         * Very long coordinator silence may instead be a broken route.
-         * Allow a single owned recovery episode, not repeated scans. */
-        if (rtcMs - coordinatorSeenAt >= ZG_ROUTE_SILENCE &&
-            rtcMs - routeRepairAt >= ZG_ROUTE_COOLDOWN) {
-            probeState = ZG_ROUTE_DUE;
-            livenessDue = rtcMs;
-        } else {
-            probeState = ZG_IDLE;
-            liveness_backoff();
-        }
+        liveness_route_check();
     }
 }
 
-static void liveness_outage(u8 trigger) {
+static void liveness_track_outage(u8 trigger) {
     if (parentOutage) return;
     parent_lost();
     outageStartedAt = rtcMs;
     recoveryTrigger = trigger;
     rejoinResult = ZG_REJOIN_PENDING;
     probeState = ZG_IDLE;
+}
+
+static void liveness_outage(u8 trigger) {
+    if (parentOutage) return;
+    liveness_track_outage(trigger);
     parentAttempts = rj_step = 0;
 #if !USE_BLE
     rj_secMode = REJOIN_SECURITY;
 #endif
+}
+
+static void liveness_recover(u8 trigger) {
+    liveness_outage(trigger);
+    g_sensorAppCtx.linkDown = true;
+    app_rejoinSchedule(100);
 }
 
 static void liveness_joined(void) {
@@ -120,6 +134,10 @@ static void liveness_service(void) {
 #endif
     if (zb_isDeviceFactoryNew()) return;
     if (g_sensorAppCtx.linkDown) {
+        /* A failed startup or commissioning callback can leave the app
+         * down without a parent-loss indication or an owned retry. */
+        liveness_track_outage(ZG_TRIGGER_SDK);
+        app_rejoinSchedule(100);
         if (parentOutage && resetUptimeReached &&
             rtcMs - coordinatorSeenAt >= 21600000u &&
             rtcMs - outageStartedAt >= 7200000u && !app_rejoinBusy()) {
@@ -138,7 +156,7 @@ static void liveness_service(void) {
             return;
         }
         if (!parentAddress || parentAddress == ZG_PARENT_UNKNOWN) {
-            liveness_backoff();
+            liveness_route_check();
             return;
         }
         probeState = ZG_PARENT_DUE;
@@ -150,18 +168,20 @@ static void liveness_service(void) {
             return;
         }
         parentProbeResult = ZG_PARENT_UNREACHABLE;
-        liveness_outage(ZG_TRIGGER_PROBE);
-        g_sensorAppCtx.linkDown = true;
-        app_rejoinSchedule(100);
+        liveness_recover(ZG_TRIGGER_PROBE);
         return;
     }
 
     if (app_rejoinBusy()) return;
+    /* A missed loss indication makes app_fastPollWindow silently refuse.
+     * Reconcile with the SDK before trying to open a receive window. */
+    if (!zb_isDeviceJoinedNwk()) {
+        liveness_recover(ZG_TRIGGER_SDK);
+        return;
+    }
     if (probeState == ZG_ROUTE_DUE) {
         routeRepairAt = rtcMs;
-        liveness_outage(ZG_TRIGGER_ROUTE);
-        g_sensorAppCtx.linkDown = true;
-        app_rejoinSchedule(100);
+        liveness_recover(ZG_TRIGGER_ROUTE);
         return;
     }
     if (!liveness_fast_poll()) return;

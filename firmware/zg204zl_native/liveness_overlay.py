@@ -1,4 +1,4 @@
-"""Apply the v0163 liveness candidate over verified v0160 sources."""
+"""Apply the v0164 liveness candidate over verified v0160 sources."""
 import argparse
 import hashlib
 import json
@@ -135,7 +135,7 @@ def apply(source, base_manifest):
         'src/nc.h': time_header,
         'src/nc_time.c': time_source,
         'src/version_cfg.h': lambda s: once(s, '#define APP_BUILD\t\t\t\t0x60',
-                                           '#define APP_BUILD\t\t\t\t0x63'),
+                                           '#define APP_BUILD\t\t\t\t0x64'),
         MAIN: boot_source,
         APP_CFG: lambda s: once(s, '#define MODULE_WATCHDOG_ENABLE' + '\t' * 6 + '0',
                                 '#define MODULE_WATCHDOG_ENABLE' + '\t' * 6 + '1'),
@@ -162,7 +162,7 @@ int nc_port_time_inflight(uint8_t aps) {
         data = content.encode()
         hashes[name] = hashlib.sha256(data).hexdigest()
         (source / name).write_bytes(data)
-    print(json.dumps({'build_id': '3001-0163', 'file_version': '0x01633001',
+    print(json.dumps({'build_id': '3001-0164', 'file_version': '0x01643001',
                       'base_manifest_sha256': hashlib.sha256(base_manifest.read_bytes()).hexdigest(),
                       'patched_source_sha256': hashes}, sort_keys=True, indent=2))
 

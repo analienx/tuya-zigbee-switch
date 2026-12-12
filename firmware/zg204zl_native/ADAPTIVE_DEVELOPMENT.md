@@ -433,3 +433,30 @@ button press or motion. A quiet coordinator return with a responsive parent
 can take up to 30 minutes to reach the next scheduled check. Measure charge
 per successful probe, failed probe and rejoin scan, and verify watchdog
 behavior through sleep, OTA and NV writes.
+
+## v0164 recovery candidate
+
+Build `3001-0164`, OTA `0x1141 / 0x0232 / 0x01643001`. The app checks
+the SDK join state at the next due probe when the stack is idle. If a
+non-factory-new sensor has lost its network without a loss callback, the app
+starts the existing retry scheduler. A link-down state with no retry owner
+also gets a timer or a pending allocation. An existing retry keeps its
+deadline and security mode. Tracking starts once per outage, including a
+failed restored-network startup, so the existing last-resort reset can
+evaluate the elapsed outage.
+
+After the opening 118, 94 and 69 LQI thresholds, each eight-request cycle
+uses 0, 69, 0, 0, 69, 0, 69 and 69. The previous two-entry alternation
+paired every relaxed attempt with the same security mode. The new cycle
+permits weak parents with either mode on both masks, including secured
+rejoins on the saved channel. The request times and scan count are unchanged.
+Direct coordinator children and devices missing a parent address now use
+the same eight-hour route repair threshold and six-hour cooldown as devices
+with a responding router.
+
+On hardware, capture fresh parentLink v2, coordinator contact and outbound
+sensor reports before and after a parent outage and overnight coordinator
+shutdown. Check recovery without motion, with the old parent absent, and
+with only a weak parent accepting secured rejoins. Measure current and
+verify native OFF delivery, retention wake and OTA behavior. A cached
+occupancy event after bridge restart cannot establish device recovery.
