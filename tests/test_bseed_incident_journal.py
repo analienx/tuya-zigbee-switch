@@ -92,8 +92,8 @@ int main(void) {
     incident_journal_init(now, 1u, 0u, 0u, 0u, 0u, rs_off);
     incident_journal_set_context(1u, 1u, 0u, 0u, 23050u, 1200u, 276);
 
-    /* Day 0..6: 7 full days with daily UTC anchor, 12h summaries, 3 crit events/day,
-     * and 25 ordinary relay transitions/day + one rapid toggle storm on day 3. */
+    /* Day 0..6: 7 full days with daily UTC anchor, 12h summaries, 4 crit records/day,
+     * and 24 ordinary relay transitions/day + one rapid toggle storm on day 3. */
     uint32_t utc_base = 820540800u; /* 2026-01-01T00:00:00Z in Zigbee epoch */
     for (unsigned day = 0; day < 7; day++) {
         incident_journal_set_time_anchor(now, utc_base + day * 86400u, 60, rs_on);
@@ -111,7 +111,7 @@ int main(void) {
             now += 11000u;
             incident_journal_tick(now, (h & 1u) ? rs_on : rs_off);
 
-            /* 3 critical events per day (total 21 + 14 summaries + 7 anchors + 1 boot = 43 <= 54!). */
+            /* 28 critical records + 14 summaries + 7 anchors + 1 boot + 4 extra = 54. */
             if (h == 4u) {
                 incident_journal_record(now, INCIDENT_TYPE_VOLTAGE_ANOMALY,
                     INCIDENT_ORIGIN_PROTECTION, rs_on,
@@ -121,6 +121,12 @@ int main(void) {
                     INCIDENT_ORIGIN_PROTECTION,
                     incident_pack_relay_state(0, 0, 1, 0, 0),
                     (uint32_t)3u | (1u << 8) | (2500u << 16));
+            } else if (h == 11u) {
+                incident_journal_record(now, INCIDENT_TYPE_PROTECTION_REARM,
+                    INCIDENT_ORIGIN_PROTECTION, rs_on, 1u);
+            } else if (h == 20u && day < 4u) {
+                incident_journal_record(now, INCIDENT_TYPE_CONFIG_CHANGED,
+                    INCIDENT_ORIGIN_ZIGBEE_ATTR, rs_on, day);
             } else if (h == 18u) {
                 incident_journal_record(now, INCIDENT_TYPE_CONFIG_CHANGED,
                     INCIDENT_ORIGIN_ZIGBEE_ATTR, rs_on,
@@ -154,7 +160,7 @@ int main(void) {
                          ((uint16_t)incident_journal_meta_attr[24] << 8);
     assert(!(meta_flags & INCIDENT_META_FLAG_CRIT_WRAPPED));
     assert(crit_over == 0u);
-    assert(crit_cnt >= 42u && crit_cnt <= 60u);
+    assert(crit_cnt == 54u);
     /* TRANS wrapped and coalesced during the 7-day + storm workload without harming CRIT! */
     assert(meta_flags & INCIDENT_META_FLAG_TRANS_WRAPPED);
     assert(trans_over > 0u && trans_cnt >= 18u && trans_cnt <= 24u);
@@ -208,7 +214,7 @@ int main(void) {
     assert meta['schema'] == 1
     assert meta['boot_epoch'] == 1
     assert meta['crit_overwritten'] == 0
-    assert meta['crit_count'] >= 42
+    assert meta['crit_count'] == 54
     assert meta['trans_overwritten'] > 0
     assert meta['flags']['clock_valid'] is True
 
@@ -224,6 +230,8 @@ int main(void) {
     types = {r['type'] for r in records}
     assert {'boot', 'time_anchor', 'summary_12h', 'protection_trip',
             'voltage_anomaly', 'config_changed', 'relay_transition'} <= types
+    assert sum(r['type'] == 'summary_12h' for r in records) == 14
+    assert sum(r['type'] == 'time_anchor' for r in records) == 7
     enriched = collector.apply_time_anchors(records)
     assert all(r['utc_iso'] is not None for r in enriched)
 

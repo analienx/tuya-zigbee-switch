@@ -335,12 +335,12 @@ static bool flush_pool(pool_state_t *pool, uint32_t now_ms) {
     if (hal_nvm_write(item_id, INCIDENT_PAGE_SIZE, pool->active_buf) !=
         HAL_NVM_SUCCESS) {
         pool->write_failed = 1u;
-        g_j.meta_flags |= INCIDENT_META_FLAG_NV_FAULT;
+        g_j.meta_flags    |= INCIDENT_META_FLAG_NV_FAULT;
         refresh_meta_attr();
         return false;
     }
     pool->write_failed = 0u;
-    pool->dirty = 0u;
+    pool->dirty        = 0u;
     update_dir_from_page(&pool_dir(pool->pool_id)[pool->active_slot],
                          pool->active_buf);
     refresh_meta_attr();
@@ -387,14 +387,15 @@ static void scan_pool_on_boot(pool_state_t *pool, uint32_t *max_seq_out) {
         update_dir_from_page(&dir[i], buf);
         if (dir[i].max_seq > *max_seq_out) {
             *max_seq_out = dir[i].max_seq;
+
             /* The page can commit before META, including the first boot
-             * after a controlled reboot. Do not replay an old intent. */
+            * after a controlled reboot. Do not replay an old intent. */
             if (*max_seq_out >= g_j.next_seq) {
                 incident_record_t latest;
                 decode_record(buf + INCIDENT_PAGE_HEADER_SIZE +
                               (uint16_t)(dir[i].count - 1u) * INCIDENT_RECORD_SIZE,
                               &latest);
-                g_j.boot_epoch = latest.boot_id;
+                g_j.boot_epoch       = latest.boot_id;
                 g_j.last_reboot_code = latest.type == INCIDENT_TYPE_CONTROLLED_REBOOT
                                        ? (uint16_t)((latest.aux << 8) |
                                                     ((latest.aux >> 8) & 0xFFu))
@@ -534,7 +535,7 @@ static void build_page_response(uint8_t ver, uint8_t pool_filter,
 
     incident_record_t best[INCIDENT_PAGE_MAX_RECORDS];
     uint8_t           found = 0u;
-    bool    read_error = false;
+    bool    read_error      = false;
     bool    have_third      = false;
     uint8_t page_buf[INCIDENT_PAGE_SIZE];
 
@@ -810,7 +811,7 @@ void incident_journal_record(uint32_t now_ms, incident_type_t type,
                 repeats = 1u;
             }
             repeats         = sat_inc16(repeats);
-            prev.flags = flags | INCIDENT_FLAG_COALESCED;
+            prev.flags      = flags | INCIDENT_FLAG_COALESCED;
             prev.uptime_ds  = g_j.uptime_ds;
             prev.voltage_cv = g_j.voltage_cv;
             prev.current_ma = g_j.current_ma;
@@ -843,9 +844,9 @@ void incident_journal_record(uint32_t now_ms, incident_type_t type,
         uint16_t repeats = (prev.flags & INCIDENT_FLAG_COALESCED)
                            ? (uint16_t)(prev.aux & 0xFFFFu) : 1u;
         repeats          = sat_inc16(repeats);
-        prev.flags = flags | INCIDENT_FLAG_COALESCED;
-        prev.type = pool->last_type = (uint8_t)type;
-        prev.origin = pool->last_origin = (uint8_t)origin;
+        prev.flags       = flags | INCIDENT_FLAG_COALESCED;
+        prev.type        = pool->last_type = (uint8_t)type;
+        prev.origin      = pool->last_origin = (uint8_t)origin;
         pool->last_relay = relay_state_byte;
         prev.uptime_ds   = g_j.uptime_ds;
         prev.relay_state = relay_state_byte;

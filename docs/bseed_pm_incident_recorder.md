@@ -1,57 +1,32 @@
-# BSEED PM 7-Day Autonomous Incident Recorder (`TS011F-BS-PM`)
+# BSEED PM autonomous incident recorder
 
-> [!IMPORTANT]
-> This design applies exclusively to `OUTLET_BSEED_PM_TS011F` (`b28wrpvx / TS011F-BS-PM`, Router `1.2.5-bseedr27` and mains Client `1.2.5-bseedcli30`, `FILEVER 0x12053029`, built with `BSEED_PM_B28WRPVX=1` and `BSEED_INCIDENT_JOURNAL=1`). Non-PM `TS011F-BS` builds (`1.1.3-bseedr22` / `1.1.3-bseedc20`) and `TS0726` wall switches are completely excluded and remain byte-identical. Offline CI verification is **not** hardware acceptance or public release approval.
+The reviewed candidates for `b28wrpvx / TS011F-BS-PM` are Router `1.2.5-bseedr28` and mains Client `1.2.5-bseedcli31`, both at `0x1205302A`. They remain private candidates pending hardware acceptance. The recorder requires both `BSEED_PM_B28WRPVX` and `BSEED_INCIDENT_JOURNAL`. Non-PM sockets and wall switches are outside its scope.
 
-## Purpose & Design Goals
+## What seven days means
 
-The onboard incident journal gives every PM socket a self-contained, power-cut-resilient 7-day black box so intermittent trips, voltage anomalies, unexpected currents, configuration edits, command denials, and controlled vs. unscheduled reboots can be reconstructed even when Zigbee, Home Assistant, or Zigbee2MQTT was offline during the event.
+Critical records and 12-hour summaries take priority over individual relay transitions. The socket records locally while Zigbee or the coordinator is unavailable. A hard trip drives the relay GPIO off before diagnostic writes, including when a CF1 rejection occurs in the same sample. GPIO state describes the commanded drive. Contact position and the electrical cause require independent evidence.
 
-Core guarantees:
-
-1. **Protection safety first:** On an overload or peak trip, physical relay de-energization (`relay_cluster_protection_trip`) executes **before** any incident journal or NVM flash write.
-2. **Dual-pool isolation:** High-value critical/electrical events (`CRIT`, 60 records / 54 guaranteed across wrap) live in an isolated ring that routine relay toggles or button/automation toggle storms (`TRANS`, 24 records / 18 guaranteed across wrap, rate-limited & coalesced) can **never** evict.
-3. **Power-cut resilient storage:** Paired with a PM-scoped fix to Telink SDK V3.7.2.0 `drv_nv.c` (`nv_sector_read()` torn sector promotion recovery), the journal survives sudden power loss during page writes, metadata updates, and `NV_MODULE_APP` flash compaction without losing unrelated NVM items (configuration, calibration, energy counters, relay state, or schedules).
-4. **Honest time and causality:** Timestamps are stored as monotonic deciseconds (`uptime_ds`) per persisted `boot_epoch`, immune to 49.71-day `uint32_t hal_millis()` rollover. Optional ZCL Time sync anchors (`TIME_ANCHOR`) allow same-boot UTC reconstruction offline, without ever fabricating wall-clock times when no clock sync existed in that boot.
-5. **Zero-write Zigbee retrieval:** Reading Basic `0xFF14` (48-byte live summary) and paginating Basic `0xFF15` (idempotent cursor write + 58-byte CRC-16 page read) performs **zero flash writes** and does not alter relay or protection state.
-
----
-
-## Flash Headroom & Telink SDK `NV_MODULE_APP` Compaction Fix
-
-### Why the SDK Fix Was Required
-
-In stock Telink Zigbee SDK V3.7.2.0 (`proj/drivers/drv_nv.c`), `nv_sector_read()` scans the two 4 KiB sectors of a module (`NV_MODULE_APP`, 2 sectors × 4,096 B) and accepts only sectors whose 2-byte `usedFlag` equals `0x7A7A` (`NV_SECTOR_VALID_READY_CHECK`). During sector compaction (`nv_index_update`), the destination sector header transitions from `0xFAFA` (`NV_SECTOR_VALID_CHECK_STATUS`) to `0x7A7A` by clearing bit 15 of two bytes in NOR flash. A power cut between those two bytes leaves `0xFA7A` or `0x7AFA`, which stock `nv_sector_read()` rejected—causing the newly compacted sector to be ignored and risking loss of newly compacted application items.
-
-`helper_scripts/patch_telink_router_runtime.py` (`patch_nv_sector_recovery`, guarded under `#ifdef BSEED_PM_B28WRPVX`) validates both `s.idName == id` and `sectNo == i`, recognizes torn `0xFA7A`/`0x7AFA` promotion headers alongside `0x7A7A`, and deterministically selects the valid sector. Both the unpatched failure and the patched recovery across every compaction phase and prefix cut are verified on CI by `tests/test_bseed_incident_storage.py` and `tests/incident_storage/compaction.c`.
-
-### `NV_MODULE_APP` Capacity Budget
-
-Each 4 KiB sector holds `NV_MAX_ITEM_NUM = 63` index entries (504 B header/index table) and `3,584 B` of payload data. Worst-case PM `NV_MODULE_APP` footprint with all existing items + 4 future reserve items + the full incident journal:
-
-| Item Group | NVM IDs | Items | Approx. Payload |
+| Pool | APP items | Capacity | Records retained across whole-page rotation |
 | --- | --- | ---: | ---: |
-| Existing PM app items (config, basic, relay, schedule, calibration, energy, overload, recovery) | `1..18` | 18 | ~588 B |
-| Future reserve margin (tested in compaction suite) | synthetic reserve | 4 | 256 B |
-| `NV_ITEM_INCIDENT_META` | `80` | 1 | 64 B |
-| `NV_ITEM_INCIDENT_CRIT_PAGE(0..9)` | `81..90` | 10 | 1,520 B (10 × 152 B) |
-| `NV_ITEM_INCIDENT_TRANS_PAGE(0..3)` | `91..94` | 4 | 608 B (4 × 152 B) |
-| **Total worst-case footprint** | — | **37–42 / 63 slots** | **~3,040 / 3,584 B** |
+| Critical, including summaries and clock anchors | 81–90 | 60 | at least 54 |
+| Relay transitions and denied commands | 91–94 | 24 | at least 18 |
 
-This leaves ~544 B of free payload space and >20 index slots in every compacted 4 KiB sector, with zero collision against Telink SDK internal IDs.
+These bounds assume successful storage and intact pages. One pool cannot evict the other. The [seven-day fixture](../tests/test_bseed_incident_journal.py) budgets 28 critical records, 14 summaries, seven anchors, one boot and four extra changes. It adds 24 hourly transitions per day and a burst of 50 toggles. Multiple records can describe one incident. Additional reboots, clock corrections or repeated faults can shorten coverage. Summary windows restart at boot.
 
-### Flash Endurance Envelope
+## Persistence and failure modes
 
-- `CRIT` pages flush immediately for safety/boot/time/fault records (`BOOT`, `CONTROLLED_REBOOT`, `TIME_ANCHOR`, `PROTECTION_TRIP`, `PROTECTION_LOCKOUT`, `PROTECTION_REARM`, `METER_SATURATED`, `UNEXPECTED_CURRENT`, `STORAGE_FAULT`) and defer non-urgent alerts (`PROTECTION_ALARM`, `VOLTAGE_ANOMALY`, `CONFIG_CHANGED`, `SUMMARY_12H`) up to 30 s.
-- `TRANS` pages rate-limit flushes to at most once every 10 s and coalesce identical rapid storms (such as button bounce or automation oscillation loops) within a 30 s window into a single record with `INCIDENT_FLAG_COALESCED`.
-- `META` writes are piggybacked on page flushes and throttled to at least 60 s intervals except on boot, controlled reboot preparation, or critical trips.
-- Under normal 7-day operation (~25 transitions/day, 14 twelve-hour summaries, daily time anchors, occasional alerts), total `NV_MODULE_APP` sector erases remain well under ~20/month—orders of magnitude below the 100,000-cycle NOR flash endurance rating.
+The 14 pages use 2,128 bytes of payload. A 64-byte metadata item at ID 80 brings the journal to 2,192 bytes before SDK overhead. The [compaction fixture](../tests/incident_storage/compaction.c) uses two 4 KiB sectors, including settings, energy, calibration, legacy items and four 16-byte reserves. Its seven-day simulation limits total erases across both sectors to 150 for that synthetic workload. It does not predict installed flash lifetime.
 
----
+The [PM SDK patch](../helper_scripts/patch_telink_router_runtime.py) checks module, sector number and header CRC before recovering interrupted promotion from `0xFAFA` to `0x7A7A`, including `0xFA7A` and `0x7AFA`. The [host harness](../tests/test_bseed_incident_storage.py) models selected cuts and a second interruption during recovery. Actual brownout behavior still needs hardware evidence.
+
+- Boot, reboot intent, time anchor, trip, lockout, rearm, config change and summary request immediate page writes. Other critical events flush on page fill or once two seconds have elapsed since the previous attempt. Boot, reboot intent, trip, lockout and anchor also checkpoint metadata after a successful page write.
+- Transition writes normally use a ten-second interval. Repeated matches within 30 seconds can coalesce. A rapid burst on a full page retains the latest event and combined count. A controlled reboot also requests a flush. Diagnostic failures do not override the energy checkpoint decision.
+- Dirty RAM can be lost on abrupt reset. A failed page write sets the fault flag and delays retries. If a full dirty page cannot advance, the skipped event leaves a sequence gap. Recovery uses the newest valid tail when metadata is missing or behind. Counters may lag. A 16-bit boot ID wraps to one.
+- Record timestamps use deciseconds per boot. Each valid clock anchor applies forward until the next correction. Events before the first anchor are estimated backward within the same boot. Unanchored boots retain relative time only.
 
 ## Binary Storage & Wire Schema (v1)
 
-All multi-byte integers are little-endian. Source of truth: [incident_journal.h](../src/base_components/incident_journal.h) and [incident_journal.c](../src/base_components/incident_journal.c).
+All multi-byte integers are little-endian. See [incident_journal.h](../src/base_components/incident_journal.h) and [incident_journal.c](../src/base_components/incident_journal.c).
 
 ### Record Format (24 bytes)
 
@@ -59,11 +34,11 @@ All multi-byte integers are little-endian. Source of truth: [incident_journal.h]
 | ---: | --- | --- | --- |
 | `0..3` | `uint32_t` | `seq` | Monotonic sequence number across boots (starts at 1) |
 | `4..7` | `uint32_t` | `uptime_ds` | Monotonic deciseconds since current boot (0.1 s resolution; rollover-safe across 49.71 days) |
-| `8..9` | `uint16_t` | `boot_id` | Persisted monotonic boot counter |
+| `8..9` | `uint16_t` | `boot_id` | Persisted boot counter, wrapping to one |
 | `10` | `uint8_t` | `type` | Event type (`1..31` = CRIT pool, `32..63` = TRANS pool) |
 | `11` | `uint8_t` | `flags` | Bit 0 `CLOCK_VALID`, 1 `METER_VALID`, 2 `V_STALE`, 3 `I_STALE`, 4 `COALESCED`, 5 `JOINED`, 6 `IS_ROUTER`, 7 `POOL_TRANS` |
-| `12` | `uint8_t` | `origin` | Cause/source (`local_button`, `zigbee_direct`, `zigbee_level`, `schedule`, `protection`, `boot_restore`, `zigbee_attr`, `meter`, `system`) |
-| `13` | `uint8_t` | `relay_state` | Bit 0 logical ON, 1 physical ON, 2 protection latched, 3 requested ON, 4..5 `physical_relay_mode` |
+| `12` | `uint8_t` | `origin` | Channel mask for type 10 (CF=1, CF1=2), otherwise source (`local_button`, `zigbee_direct`, `zigbee_level`, `schedule`, `protection`, `boot_restore`, `zigbee_attr`, `meter`, `system`) |
+| `13` | `uint8_t` | `relay_state` | Bit 0 logical ON, 1 relay drive ON, 2 protection latched, 3 requested ON, 4..5 `physical_relay_mode` |
 | `14..15` | `uint16_t` | `voltage_cv` | RMS voltage snapshot in centivolts (0.01 V) |
 | `16..17` | `uint16_t` | `current_ma` | RMS current snapshot in milliamps (1 mA) |
 | `18..19` | `int16_t` | `power_w` | Active power snapshot in watts (1 W) |
@@ -73,6 +48,8 @@ All multi-byte integers are little-endian. Source of truth: [incident_journal.h]
 
 - **CRIT pool (`1..14`):** `1=boot`, `2=controlled_reboot`, `3=time_anchor`, `4=protection_alarm`, `5=protection_trip`, `6=protection_rearm`, `7=protection_lockout`, `8=voltage_anomaly`, `9=meter_stall`, `10=meter_saturated`, `11=unexpected_current`, `12=config_changed`, `13=summary_12h`, `14=storage_fault`.
 - **TRANS pool (`32..33`):** `32=relay_transition`, `33=command_denied`.
+
+For a trip the low byte gives the alarm, followed by the retry count and a 16-bit threshold. Power limits use watts and current limits use milliamps. A peak uses the triggering hard limit, preferring power when both exceed their limits. Lockout has no distinct threshold and stores zero. Trip watts may reflect a partial sample window. For type 10 with both channels rejected, the count refers to CF. Summary voltage bytes use two-volt steps capped at 510 V. Event counts saturate at 255. Storage faults are reported through metadata.
 
 ### NVM Page & Metadata Layout
 
@@ -122,26 +99,23 @@ Older PM builds (`r26`/`cli29` and earlier) and all non-PM builds hide these pro
 
 ### Serial IEEE-Pinned Fleet Collector (`helper_scripts/bseed_incident_collect.py`)
 
-Collects full 7-day incident histories serially (one socket at a time, pinned by IEEE address, resumable across interruptions) without ever writing output inside this repository:
+Full collection requires the optional [incident extension](../zigbee2mqtt/extensions/bseed_incident.js) on Zigbee2MQTT with the default base topic. Installing the extension or converter is a separate live-service change. The converter alone supplies the exposed summary. No deployment is implied by a source merge.
+
+The collector serializes requests by IEEE. The extension checks model, manufacturer and the live endpoint-1 build, then awaits each ZCL transaction. Only a six-byte cursor may be written. Unique request IDs and nonretained responses bind each reply to its request. Run only one collector per network because other clients can overwrite a device’s volatile cursor.
+
+Use a new empty directory outside all Git checkouts. Pin each target with `--ieee` or omit the option to scan matching PM sockets. The following example assumes separately authorized diagnostics.
 
 ```bash
-python3 helper_scripts/bseed_incident_collect.py \
-  --ssh-host ha \
-  --output-dir /path/to/private-incident-dump \
-  --ieee 0xa4c1380000000001 --ieee 0xa4c1380000000002
+python3 helper_scripts/bseed_incident_collect.py --ieee "$SOCKET_IEEE" --output-dir "$PRIVATE_DUMP"
 ```
 
-Outputs written strictly outside the Git checkout:
-
-- `raw_replies.json` — raw `0xFF14` / `0xFF15` replies per IEEE for auditability and resume
-- `events.jsonl` — normalized, deduplicated records with same-boot UTC anchor enrichment
-- `incident_report.md` — cross-socket correlation separating local anomaly leads, shared supply disturbances, controlled vs. unscheduled reboots, command-driven transitions, and explicit coverage/clock gaps
-
----
+- `raw_replies.json` and `events.jsonl` are checkpointed after each decoded page. Resume into a new directory with `--resume /private/previous/events.jsonl` and the same pool. Keep the original raw replies. Start fresh after a reset of storage or a boot counter wrap.
+- `incident_report.md` summarizes available evidence and gaps. Collection stops at the initial metadata sequence boundary. Events can still be overwritten or coalesced during retrieval. Inspect gap and wrap flags even when the command succeeds.
+- `--metadata-only` avoids cursor writes. `--pool crit` and `--pool trans` intentionally omit the other pool. A missing, unsupported, unreachable or partial target produces a nonzero exit after the remaining targets are processed.
 
 ## Honest Attribution Boundaries
 
 - **Sampled BL0937/HLW8012 telemetry cannot prove a sub-cycle short circuit.** The meter counts pulses over 5 s windows (with 1 s partial CF active-power checks). `METER_SATURATED` logs raw pulse counts above `30,000`, and `PROTECTION_TRIP` logs overload/peak trips, but neither proves an instantaneous dead short or a specific downstream appliance fault without electrical inspection.
 - **Unanchored boots remain unanchored.** If a boot never received a valid ZCL Time sync (`TIME_ANCHOR`), its records retain `uptime_ds` relative to that boot and `utc_iso: null`; neither firmware nor the collector fabricates wall-clock timestamps across reboot boundaries.
-- **Unscheduled reset != proven mains outage.** Without a `CONTROLLED_REBOOT` marker on the prior boot, a new `BOOT` record is classified honestly as `unscheduled_power_or_watchdog_reset`—a single socket could be a watchdog or brownout, whereas multiple sockets resetting together within a tight UTC window is reported as a shared supply disturbance lead.
+- A controlled marker or the current boot’s controlled flag supports software reboot attribution. Otherwise the collector reports `boot_cause_unconfirmed`. A cluster of anchored boots or voltage alarm onsets within 120 seconds across distinct sockets is a lead only.
 - **Unreachable sockets are coverage gaps, never culprits.** Offline or unsupported sockets are listed explicitly in the report's coverage gaps section.

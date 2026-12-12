@@ -663,7 +663,7 @@ Changing this setting can immediately switch mains power. The setting is stored 
         };
         const decode = value => {
             const bytes = Buffer.isBuffer(value) ? value : Array.isArray(value) ? Buffer.from(value) : null;
-            if (!bytes || bytes.length < 48 || bytes[0] !== 1) return {};
+            if (!bytes || bytes.length !== 48 || bytes[0] !== 1) return {};
             const flags = bytes[1];
             const bootEpoch = bytes.readUInt16LE(2);
             const critCount = bytes[12];
@@ -693,7 +693,7 @@ Changing this setting can immediately switch mains power. The setting is stored 
                 const iMa = bytes.readUInt16LE(40);
                 const pW = bytes.readInt16LE(42);
                 const tName = typeNames[rType] || `type_${rType}`;
-                const oName = originNames[rOrigin] || `origin_${rOrigin}`;
+                const oName = rType === 10 ? "meter" : originNames[rOrigin] || `origin_${rOrigin}`;
                 const clk = (rFlags & 0x01) ? "clock_ok" : "no_clock";
                 lastCritical = `#${seq} boot=${recBoot} ${tName}(${oName}) ${(vCv / 100).toFixed(1)}V ${(iMa / 1000).toFixed(2)}A ${pW}W @+${(uptimeDs / 10).toFixed(1)}s [${clk}]`;
             }

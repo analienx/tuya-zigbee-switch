@@ -13,11 +13,12 @@ import datetime as dt
 import json
 from pathlib import Path
 import re
+import secrets
 import shlex
 import struct
 import sys
 import time
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "helper_scripts") not in sys.path:
@@ -111,9 +112,11 @@ def _coerce_bytes(raw: Any) -> bytes:
     if isinstance(raw, (bytes, bytearray)):
         return bytes(raw)
     if isinstance(raw, dict) and raw.get("type") == "Buffer" and isinstance(raw.get("data"), list):
-        return bytes(int(x) & 0xFF for x in raw["data"])
+        raw = raw["data"]
     if isinstance(raw, list):
-        return bytes(int(x) & 0xFF for x in raw)
+        if any(type(x) is not int or not 0 <= x <= 255 for x in raw):
+            raise ProtocolError("Invalid octet")
+        return bytes(raw)
     if isinstance(raw, str):
         cleaned = raw.strip().replace(" ", "")
         if cleaned.startswith(("0x", "0X")):
@@ -196,7 +199,7 @@ def decode_record(raw: bytes) -> Dict[str, Any]:
         "<IIHBBBBHHhI", raw
     )
     type_name = TYPE_NAMES.get(rtype, f"type_{rtype}")
-    origin_name = ORIGIN_NAMES.get(origin, f"origin_{origin}")
+    origin_name = "meter" if type_name == "meter_saturated" else ORIGIN_NAMES.get(origin, f"origin_{origin}")
     return {
         "seq": seq,
         "uptime_ds": uptime_ds,
@@ -235,13 +238,15 @@ def decode_record(raw: bytes) -> Dict[str, Any]:
 
 def decode_meta_0xff14(raw: Any) -> Dict[str, Any]:
     buf = _coerce_bytes(raw)
-    if len(buf) < 48:
-        raise ProtocolError(f"0xFF14 payload too short: {len(buf)} < 48")
+    if len(buf) != 48:
+        raise ProtocolError(f"0xFF14 length mismatch: {len(buf)} != 48")
     schema, flags, boot_epoch, next_seq, oldest_seq = struct.unpack_from("<BBHII", buf, 0)
     if schema != SCHEMA_VERSION:
         raise ProtocolError(f"Unsupported 0xFF14 schema: {schema}")
     crit_cnt, crit_cap, trans_cnt, trans_cap = struct.unpack_from("<BBBB", buf, 12)
     crit_over, trans_over, torn_cnt, coalesced = struct.unpack_from("<HHHH", buf, 16)
+    if (crit_cap, trans_cap) != (60, 24) or crit_cnt > crit_cap or trans_cnt > trans_cap or not next_seq:
+        raise ProtocolError("Invalid journal bounds")
     has_last = bool(flags & 0x80)
     return {
         "schema": schema,
@@ -327,8 +332,9 @@ def apply_time_anchors(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         item = dict(rec)
         boot_anchors = anchors_by_boot.get(rec["boot_id"])
         if boot_anchors:
-            # Pick the nearest anchor in the same boot without extrapolating across reboots.
-            anchor_ds, anchor_utc = min(boot_anchors, key=lambda a: abs(a[0] - rec["uptime_ds"]))
+            # A later clock correction must not move earlier events.
+            anchor_ds, anchor_utc = next(
+                (a for a in reversed(boot_anchors) if a[0] <= rec["uptime_ds"]), boot_anchors[0])
             delta_s = (rec["uptime_ds"] - anchor_ds) / 10.0
             unix_ts = ZIGBEE_EPOCH_UNIX + anchor_utc + delta_s
             item["utc_unix"] = round(unix_ts, 1)
@@ -348,17 +354,19 @@ def collect_device_pages(
     friendly_name: str,
     build_id: str,
     read_meta_fn: Callable[[], Any],
-    write_cursor_fn: Callable[[bytes], None],
-    read_page_fn: Callable[[], Any],
+    read_page_fn: Callable[[bytes], Any],
     metadata_only: bool = False,
     pool: str = "all",
     start_seq: int = 0,
     max_pages: int = 50,
     retries: int = 2,
+    checkpoint: Optional[Callable[[Dict[str, Any]], None]] = None,
     existing_records: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Run bounded, resumable, idempotent collection for a single pinned socket."""
-    if not IEEE_RE.match(ieee):
+    if pool not in POOL_IDS or not 0 <= start_seq <= 0xFFFFFFFF or not 1 <= max_pages <= 100 or not 0 <= retries <= 5:
+        raise ValueError("Invalid collection bounds")
+    if not IEEE_RE.fullmatch(ieee):
         raise ValueError(f"Exact 64-bit IEEE required, got: {ieee}")
     result: Dict[str, Any] = {
         "ieee": ieee.lower(),
@@ -366,6 +374,9 @@ def collect_device_pages(
         "software_build_id": build_id,
         "collected_at": dt.datetime.now(dt.timezone.utc).isoformat(),
         "status": "ok",
+        "metadata_only": metadata_only,
+        "pool": pool,
+        "start_seq": start_seq,
         "meta": None,
         "raw_meta_hex": None,
         "raw_pages": [],
@@ -383,7 +394,7 @@ def collect_device_pages(
             try:
                 return fn()
             except Exception as err:  # noqa: BLE001
-                last_err = err
+                last_err = type(err).__name__
                 if attempt < retries:
                     time.sleep(0.1)
         raise RuntimeError(f"{label} failed after {retries + 1} attempts: {last_err}")
@@ -398,24 +409,30 @@ def collect_device_pages(
         result["errors"].append(str(err))
         return result
 
-    by_seq: Dict[int, Dict[str, Any]] = {}
-    for rec in existing_records or ():
-        if isinstance(rec, dict) and "seq" in rec:
-            by_seq[int(rec["seq"])] = rec
-
     if metadata_only:
-        result["records"] = apply_time_anchors([by_seq[k] for k in sorted(by_seq)])
         return result
 
-    cursor_seq = start_seq
-    if cursor_seq == 0 and by_seq:
-        cursor_seq = max(by_seq) + 1
+    horizon = result["meta"]["next_seq"]
+    by_seq: Dict[int, Dict[str, Any]] = {}
+    for rec in existing_records or ():
+        if (rec.get("ieee") != ieee.lower() or rec.get("collection_pool", "all") != pool
+                or not 0 < rec["seq"] < horizon or rec["boot_id"] > result["meta"]["boot_epoch"]):
+            result["status"] = "partial"
+            result["errors"].append("Resume identity or sequence changed. Start a fresh collection.")
+            return result
+        by_seq[rec["seq"]] = rec
 
+    cursor_seq = start_seq or (max(by_seq) + 1 if by_seq else 0)
+    if cursor_seq > horizon:
+        result["status"] = "partial"
+        result["errors"].append("Cursor beyond initial journal horizon")
+    expected = cursor_seq or result["meta"]["oldest_seq"] or 1
     for page_idx in range(max_pages):
+        if cursor_seq >= horizon:
+            break
         cursor_bytes = encode_cursor_0xff15(cursor_seq, pool=pool)
         try:
-            _retry(lambda cb=cursor_bytes: write_cursor_fn(cb), f"write 0xFF15 cursor seq={cursor_seq}")
-            raw_page = _retry(read_page_fn, f"read 0xFF15 page seq={cursor_seq}")
+            raw_page = _retry(lambda: read_page_fn(cursor_bytes), f"read 0xFF15 page seq={cursor_seq}")
             page_bytes = _coerce_bytes(raw_page)
             page = decode_page_0xff15(page_bytes)
         except Exception as err:  # noqa: BLE001
@@ -429,30 +446,35 @@ def collect_device_pages(
             "pool": pool,
             "hex": page_bytes.hex(),
         })
-        if page["invalid_cursor"]:
+        seqs = [rec["seq"] for rec in page["records"]]
+        if (page["invalid_cursor"] or page["pool_filter"] != pool
+                or (pool != "all" and any(r["pool"] != pool for r in page["records"]))
+                or seqs != sorted(set(seqs)) or (seqs and seqs[0] < max(1, cursor_seq))
+                or (page["more"] and (len(seqs) != 2 or page["next_cursor_seq"] != seqs[-1] + 1))
+                or (not page["more"] and page["next_cursor_seq"])):
             result["status"] = "partial"
-            result["errors"].append(f"invalid_cursor at seq={cursor_seq}")
+            result["errors"].append(f"Inconsistent page at seq={cursor_seq}")
             break
-        if page["gap"]:
-            first_seq = page["records"][0]["seq"] if page["records"] else None
-            result["gaps_observed"].append({
-                "requested_seq": cursor_seq,
-                "first_returned_seq": first_seq,
-                "pool": pool,
-            })
+        previous_gaps = len(result["gaps_observed"])
         for rec in page["records"]:
-            rec_copy = dict(rec)
-            rec_copy["ieee"] = ieee.lower()
-            rec_copy["friendly_name"] = friendly_name
-            by_seq[rec["seq"]] = rec_copy
-        if not page["more"] or page["count"] == 0:
+            if rec["seq"] >= horizon:
+                break
+            if pool == "all" and rec["seq"] > expected:
+                result["gaps_observed"].append({
+                    "requested_seq": expected, "first_returned_seq": rec["seq"], "pool": pool})
+            expected = rec["seq"] + 1
+            by_seq[rec["seq"]] = dict(rec, ieee=ieee.lower(), friendly_name=friendly_name, collection_pool=pool)
+        if page["gap"] and len(result["gaps_observed"]) == previous_gaps:
+            result["gaps_observed"].append({
+                "requested_seq": cursor_seq, "first_returned_seq": seqs[0] if seqs else None, "pool": pool})
+        if checkpoint:
+            checkpoint(dict(result, records=list(by_seq.values())))
+        if not page["more"] or page["next_cursor_seq"] >= horizon:
+            if pool == "all" and expected < horizon:
+                result["status"] = "partial"
+                result["errors"].append(f"Missing journal tail from seq={expected}")
             break
-        next_seq = page["next_cursor_seq"]
-        if next_seq <= cursor_seq:
-            result["status"] = "partial"
-            result["errors"].append(f"non-advancing cursor {next_seq} <= {cursor_seq}")
-            break
-        cursor_seq = next_seq
+        cursor_seq = page["next_cursor_seq"]
     else:
         result["status"] = "partial"
         result["errors"].append(f"max_pages={max_pages} reached before end of log")
@@ -485,6 +507,12 @@ def correlate_fleet_records(
                 "kind": dev["status"],
                 "detail": "; ".join(dev.get("errors") or [dev["status"]]),
             })
+        if dev.get("metadata_only") or dev.get("pool", "all") != "all" or dev.get("start_seq"):
+            coverage_gaps.append({"device": name, "ieee": ieee, "kind": "limited_scope",
+                                  "detail": "Metadata only or restricted event range"})
+        if any(r.get("utc_unix") is None for r in dev.get("records", ())):
+            coverage_gaps.append({"device": name, "ieee": ieee, "kind": "unanchored_records",
+                                  "detail": "Some events have relative uptime only"})
         if meta:
             flags = meta["flags"]
             if flags["crit_wrapped"] or flags["trans_wrapped"] or flags["torn_seen"] or flags["nv_fault"]:
@@ -540,14 +568,15 @@ def correlate_fleet_records(
                 prev_ctrl = controlled_boots.get(rec["boot_id"] - 1)
                 entry["classification"] = (
                     "controlled_software_reboot"
-                    if prev_ctrl is not None or rec["aux_decoded"].get("reset_or_intent") != "unknown"
-                    else "unscheduled_power_or_watchdog_reset"
+                    if prev_ctrl is not None or (meta and rec["boot_id"] == meta["boot_epoch"]
+                                                 and meta["flags"]["last_boot_controlled"])
+                    else "boot_cause_unconfirmed"
                 )
                 boots.append(entry)
             elif rtype in ("protection_trip", "protection_lockout", "protection_alarm",
                            "meter_saturated", "unexpected_current"):
                 local_anomalies.append(entry)
-            elif rtype == "voltage_anomaly":
+            elif rtype == "voltage_anomaly" and rec["aux_decoded"]["alarm"] in ("voltage_high", "voltage_low"):
                 voltage_events.append(entry)
             elif rtype in ("relay_transition", "command_denied"):
                 command_transitions.append(entry)
@@ -555,7 +584,7 @@ def correlate_fleet_records(
     # Identify shared supply disturbances across >=2 devices with anchored UTC timestamps.
     shared_disturbances = []
     anchored_candidates = [
-        ev for ev in (voltage_events + [b for b in boots if b["classification"] == "unscheduled_power_or_watchdog_reset"])
+        ev for ev in (voltage_events + [b for b in boots if b["classification"] == "boot_cause_unconfirmed"])
         if ev["utc_unix"] is not None
     ]
     anchored_candidates.sort(key=lambda e: e["utc_unix"])
@@ -570,11 +599,10 @@ def correlate_fleet_records(
             if other["utc_unix"] - base["utc_unix"] <= shared_window_s:
                 cluster.append(other)
                 devices_in_cluster.add(other["ieee"])
-                used_indices.add(j)
             else:
                 break
         if len(devices_in_cluster) >= 2:
-            used_indices.add(i)
+            used_indices.update(range(i, i + len(cluster)))
             shared_disturbances.append({
                 "window_start_utc": cluster[0]["utc_iso"],
                 "window_end_utc": cluster[-1]["utc_iso"],
@@ -599,7 +627,7 @@ def render_markdown_report(
     lines = [
         "# BSEED PM Incident Journal Correlation Report",
         "",
-        "Generated from onboard 7-day journal records (`0xFF14`/`0xFF15`). "
+        "Generated from available journal data (`0xFF14`/`0xFF15`). "
         "Telemetry and software events do not prove physical fault physics without independent bench or breaker evidence.",
         "",
         "## Fleet collection coverage",
@@ -628,7 +656,7 @@ def render_markdown_report(
                 f"{ev['power_w']}W, detail={json.dumps(ev['aux_decoded'], sort_keys=True)}"
             )
     else:
-        lines.append("- None recorded across reachable devices.")
+        lines.append("- No local anomaly found in the records retrieved.")
 
     lines += ["", "## Shared supply / multi-socket disturbances", ""]
     if correlation["shared_disturbances"]:
@@ -643,7 +671,7 @@ def render_markdown_report(
     else:
         lines.append("- No anchored multi-socket disturbance cluster identified.")
 
-    lines += ["", "## Reboot attribution (controlled software vs unscheduled)", ""]
+    lines += ["", "## Reboot attribution", ""]
     if correlation["boots"]:
         for ev in correlation["boots"]:
             ts = ev["utc_iso"] or f"boot={ev['boot_id']} +{ev['uptime_s']}s (unanchored)"
@@ -654,13 +682,13 @@ def render_markdown_report(
     else:
         lines.append("- No boot records retrieved.")
 
-    lines += ["", "## Command-evidenced relay transitions", ""]
+    lines += ["", "## Relay commands and transitions", ""]
     if correlation["command_transitions"]:
         for ev in correlation["command_transitions"][-40:]:
             ts = ev["utc_iso"] or f"boot={ev['boot_id']} +{ev['uptime_s']}s (unanchored)"
             lines.append(
                 f"- **{ev['device']}** seq #{ev['seq']} at `{ts}`: `{ev['type']}` via `{ev['origin']}` "
-                f"(logical={ev['relay']['logical_on']}, physical={ev['relay']['physical_on']}, "
+                f"(logical={ev['relay']['logical_on']}, drive={ev['relay']['physical_on']}, "
                 f"latched={ev['relay']['protection_latched']})"
             )
     else:
@@ -675,85 +703,30 @@ def render_markdown_report(
     return "\n".join(lines) + "\n"
 
 
-READ_RESULT_RE = re.compile(r"Read result of 'genBasic':\s*(\{.*\})\s*$")
-
-
-def _extract_basic_read_attr_from_lines(lines: Iterable[str], attr_id: int) -> Any:
-    """Parse Basic read replies from Z2M bridge/logging or direct JSON lines."""
-    candidate_keys = (str(attr_id), f"0x{attr_id:04x}", f"0x{attr_id:04X}")
-    for line in reversed(list(lines)):
-        try:
-            msg = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(msg, dict):
-            continue
-        for key in candidate_keys:
-            if key in msg:
-                return msg[key]
-        text = msg.get("message")
-        if isinstance(text, str):
-            match = READ_RESULT_RE.search(text)
-            if match:
-                try:
-                    parsed = json.loads(match.group(1))
-                except ValueError:
-                    continue
-                if isinstance(parsed, dict):
-                    for key in candidate_keys:
-                        if key in parsed:
-                            return parsed[key]
-    return None
-
-
-def _mqtt_read_basic_attr(host: str, user: str, password: str, broker: str,
-                          friendly_name: str, attr_id: int, wait_s: int = 12) -> Any:
+def _mqtt_request(host, user, password, broker, ieee, build, cursor=None):
+    """Match one nonretained response from the transaction-aware Z2M extension."""
     import ha_mqtt
 
-    topic = f"zigbee2mqtt/{friendly_name}/set"
-    payload = json.dumps({"read": {"cluster": "genBasic", "attributes": [attr_id]}})
-    # Zigbee2MQTT publishes raw `read` results to zigbee2mqtt/bridge/logging.
-    # Capture matching lines cleanly and stop on the first matching attribute reply.
-    sub_cmd = (
-        f"mosquitto_sub -h {shlex.quote(broker)} -u {shlex.quote(user)} "
-        f"-P {shlex.quote(password)} -t zigbee2mqtt/bridge/logging -W {int(wait_s)} "
-        f"| grep --line-buffered -m 1 {shlex.quote(str(attr_id))}"
-    )
-    pub_cmd = (
-        f"mosquitto_pub -h {shlex.quote(broker)} -u {shlex.quote(user)} "
-        f"-P {shlex.quote(password)} -t {shlex.quote(topic)} "
-        f"-m {shlex.quote(payload)} -q 1"
-    )
-    cmd = f"({sub_cmd}) & BPID=$!; sleep 1; {pub_cmd}; wait $BPID"
-    out = ha_mqtt.ssh(host, cmd, timeout=wait_s + 20)
-    value = _extract_basic_read_attr_from_lines(out.strip().splitlines(), attr_id)
-    if value is not None:
-        return value
-    raise RuntimeError(f"No Basic 0x{attr_id:04x} reply from {friendly_name}")
-
-
-def _mqtt_write_cursor(host: str, user: str, password: str, broker: str,
-                       friendly_name: str, cursor_bytes: bytes) -> None:
-    import ha_mqtt
-
-    topic = f"zigbee2mqtt/{friendly_name}/set"
-    payload = json.dumps({
-        "write": {
-            "cluster": "genBasic",
-            "payload": {str(ATTR_PAGE): {"value": list(cursor_bytes), "type": 0x41}},
-        }
-    })
-    pub_cmd = (
-        f"mosquitto_pub -h {shlex.quote(broker)} -u {shlex.quote(user)} "
-        f"-P {shlex.quote(password)} -t {shlex.quote(topic)} "
-        f"-m {shlex.quote(payload)} -q 1"
-    )
-    ha_mqtt.ssh(host, pub_cmd, timeout=25)
+    request_id = secrets.token_hex(16)
+    expected = {"request_id": request_id, "ieee": ieee, "build": build,
+                "cursor": cursor.hex() if cursor is not None else None}
+    payload = json.dumps(dict(expected, issued_at=time.time()), separators=(",", ":"))
+    auth = ["-h", broker, "-u", user, "-P", password]
+    sub = shlex.join(["mosquitto_sub", *auth, "-R", "-C", "1", "-W", "30",
+                      "-t", "zigbee2mqtt/bridge/response/bseed/incident/" + request_id])
+    pub = shlex.join(["mosquitto_pub", *auth, "-q", "1",
+                      "-t", "zigbee2mqtt/bridge/request/bseed/incident", "-m", payload])
+    raw = ha_mqtt.ssh(host, f"{sub} & pid=$!; sleep 1; {pub}; wait $pid", timeout=40)
+    reply = json.loads(raw)
+    if (not isinstance(reply, dict) or reply.get("passed") is not True or reply.get("endpoint") != 1
+            or any(k not in reply or reply[k] != v for k, v in expected.items())):
+        raise ProtocolError("Unconfirmed incident transaction")
+    return bytes.fromhex(reply["hex"])
 
 
 def _validate_private_output_dir(path: Path) -> Path:
     resolved = path.expanduser().resolve()
-    if resolved.is_relative_to(ROOT):
+    if resolved.is_relative_to(ROOT) or any((d / ".git").exists() for d in (resolved, *resolved.parents)):
         raise ValueError("Refusing to write private fleet incident output inside the public repository")
     resolved.mkdir(parents=True, exist_ok=True)
     return resolved
@@ -802,8 +775,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if not IEEE_RE.match(ieee):
             raise ValueError(f"Invalid --ieee address: {ieee}")
 
-    user, password, broker = ha_mqtt.mqtt_credentials(args.ssh_host, args.config)
-    devices = ha_mqtt.bridge_devices(args.ssh_host, user, password, broker)
+    if args.ssh_host.startswith("-") or not 1 <= args.max_pages <= 100 or not 0 <= args.retries <= 5:
+        raise ValueError("Invalid host or retry bounds")
+    if not 0 <= args.start_seq <= 0xFFFFFFFF:
+        raise ValueError("Invalid start sequence")
+    if any(out_dir.iterdir()):
+        raise ValueError("Use a new empty private directory to preserve previous evidence")
+    if args.resume and not args.resume.is_file():
+        raise ValueError("Missing resume JSONL")
+    user, password, broker = ha_mqtt.mqtt_credentials(args.ssh_host, shlex.quote(args.config))
+    devices = ha_mqtt.bridge_devices(args.ssh_host, *map(shlex.quote, (user, password, broker)))
     pinned = {x.lower() for x in args.ieee}
     targets = []
     for dev in devices:
@@ -816,23 +797,44 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if pinned:
         missing = sorted(pinned - {str(d.get("ieee_address") or "").lower() for d in targets})
-        if missing:
-            raise RuntimeError(f"Pinned IEEE(s) not found in Z2M inventory: {', '.join(missing)}")
+        targets.extend({"ieee_address": ieee, "missing": True} for ieee in missing)
+    if not targets:
+        raise RuntimeError("No matching PM sockets in inventory")
 
     resumed = _load_resume_jsonl(args.resume)
     results = []
+    def save_snapshot(devices):
+        # Atomic per file. After an interruption resume from the last complete events.jsonl.
+        records = [rec for dev in devices for rec in dev.get("records", ())]
+        for name, content in (
+            ("raw_replies.json", json.dumps(devices, indent=2) + "\n"),
+            ("events.jsonl", "".join(json.dumps(rec, sort_keys=True) + "\n" for rec in records)),
+        ):
+            temporary = out_dir / (name + ".tmp")
+            with temporary.open("x", encoding="utf-8") as stream:
+                stream.write(content)
+            temporary.replace(out_dir / name)
+
     # Serial collection: one socket at a time to protect mesh bandwidth and Router queues.
     for dev in sorted(targets, key=lambda d: str(d.get("ieee_address") or "").lower()):
         ieee = str(dev["ieee_address"]).lower()
         name = str(dev.get("friendly_name") or ieee)
         build_id = str(dev.get("software_build_id") or "")
+        if dev.get("model_id") != "TS011F-BS-PM" or dev.get("manufacturer") != "b28wrpvx":
+            results.append({"ieee": ieee, "friendly_name": name, "software_build_id": build_id,
+                            "status": "missing" if dev.get("missing") else "wrong_model", "records": []})
+            save_snapshot(results)
+            continue
+        def request(cursor=None):
+            return _mqtt_request(args.ssh_host, user, password, broker, ieee, build_id, cursor)
+
         res = collect_device_pages(
             ieee=ieee,
             friendly_name=name,
             build_id=build_id,
-            read_meta_fn=lambda n=name: _mqtt_read_basic_attr(args.ssh_host, user, password, broker, n, ATTR_META),
-            write_cursor_fn=lambda cb, n=name: _mqtt_write_cursor(args.ssh_host, user, password, broker, n, cb),
-            read_page_fn=lambda n=name: _mqtt_read_basic_attr(args.ssh_host, user, password, broker, n, ATTR_PAGE),
+            read_meta_fn=request,
+            read_page_fn=request,
+            checkpoint=lambda current: save_snapshot([*results, dict(current, status="in_progress")]),
             metadata_only=args.metadata_only,
             pool=args.pool,
             start_seq=args.start_seq,
@@ -841,19 +843,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             existing_records=resumed.get(ieee),
         )
         results.append(res)
+        save_snapshot(results)
 
     correlation = correlate_fleet_records(results)
     report_md = render_markdown_report(results, correlation)
 
-    (out_dir / "raw_replies.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
     all_records = [rec for dev in results for rec in dev.get("records") or ()]
-    (out_dir / "events.jsonl").write_text(
-        "".join(json.dumps(rec, sort_keys=True) + "\n" for rec in all_records),
-        encoding="utf-8",
-    )
     (out_dir / "incident_report.md").write_text(report_md, encoding="utf-8")
     print(f"COLLECTED devices={len(results)} records={len(all_records)} output={out_dir}")
-    return 0
+    return int(any(dev["status"] != "ok" for dev in results))
 
 
 if __name__ == "__main__":
