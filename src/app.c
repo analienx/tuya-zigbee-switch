@@ -276,8 +276,9 @@ bool app_prepare_reboot(void) {
     energy_monitoring_tick();
     bool ok = metering_cluster_checkpoint();
 #ifdef BSEED_INCIDENT_JOURNAL
-    if (!incident_journal_prepare_reboot(hal_millis(), app_relay_state_byte())) {
-        ok = false;
+    /* A diagnostic write failure must not veto an otherwise ready reboot. */
+    if (ok) {
+        (void)incident_journal_prepare_reboot(hal_millis(), app_relay_state_byte());
     }
 #endif
     return ok;

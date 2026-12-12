@@ -238,6 +238,7 @@ def test_offline_seven_days_rollover_reboots_and_torn_recovery(tmp_path):
 
 typedef struct { uint8_t valid; uint16_t size; uint8_t bytes[260]; } nv_slot_t;
 static nv_slot_t nv[128];
+static unsigned fail_pages, failures;
 
 hal_nvm_status_t hal_nvm_read(uint8_t item, uint16_t size, uint8_t *data) {
     if (item >= 128 || !nv[item].valid || nv[item].size != size)
@@ -247,6 +248,10 @@ hal_nvm_status_t hal_nvm_read(uint8_t item, uint16_t size, uint8_t *data) {
 }
 hal_nvm_status_t hal_nvm_write(uint8_t item, uint16_t size, uint8_t *data) {
     assert(item < 128 && size <= sizeof(nv[item].bytes));
+    if (fail_pages && item != NV_ITEM_INCIDENT_META) {
+        failures++;
+        return HAL_NVM_ERROR;
+    }
     nv[item].valid = 1;
     nv[item].size = size;
     memcpy(nv[item].bytes, data, size);
@@ -283,6 +288,8 @@ int main(void) {
     assert(incident_journal_prepare_reboot(now + 500u, 0u));
     uint32_t seq_before_reboot = incident_journal_next_seq();
 
+    nv_slot_t stale_meta = nv[NV_ITEM_INCIDENT_META];
+
     /* Boot 2: controlled reboot flag MUST be set; dirty TRANS record survived! */
     incident_journal_init(500u, 0u, 0u, 4u, 0xFFu, 0u, 0u);
     assert(incident_journal_boot_epoch() == 2u);
@@ -311,6 +318,45 @@ int main(void) {
                     ((uint16_t)incident_journal_meta_attr[22] << 8);
     assert(torn >= 2u);
     assert(incident_journal_next_seq() >= seq_before_crash);
+    assert(incident_journal_boot_epoch() == 3u);
+    nv[NV_ITEM_INCIDENT_META] = stale_meta;
+    incident_journal_init(100u, 0u, 0u, 0u, 0u, 0u, 0u);
+    assert(incident_journal_boot_epoch() == 4u);
+    assert(!(incident_journal_meta_attr[2] & INCIDENT_META_FLAG_LAST_CONTROLLED));
+
+    /* Recovery and onset have different meanings even within one second. */
+    uint32_t first = g_j.next_seq;
+    incident_journal_record(200u, INCIDENT_TYPE_METER_STALL, INCIDENT_ORIGIN_METER, 0u, 0u);
+    incident_journal_record(300u, INCIDENT_TYPE_METER_STALL, INCIDENT_ORIGIN_METER, 0u, 1u);
+    assert(g_j.next_seq == first + 2u);
+
+    /* Fail a full-page commit. Do not retry per tick or lose the page. */
+    if (g_j.crit.active_buf[3] == INCIDENT_PAGE_RECORDS)
+        incident_journal_record(400u, INCIDENT_TYPE_CONFIG_CHANGED, INCIDENT_ORIGIN_SYSTEM, 0u, 0u);
+    while (g_j.crit.active_buf[3] < INCIDENT_PAGE_RECORDS - 1u)
+        incident_journal_record(500u, INCIDENT_TYPE_CONFIG_CHANGED, INCIDENT_ORIGIN_SYSTEM, 0u, 0u);
+    fail_pages = 1;
+    incident_journal_record(600u, INCIDENT_TYPE_CONFIG_CHANGED, INCIDENT_ORIGIN_SYSTEM, 0u, 0u);
+    uint8_t slot = g_j.crit.active_slot;
+    incident_journal_record(700u, INCIDENT_TYPE_CONFIG_CHANGED, INCIDENT_ORIGIN_SYSTEM, 0u, 0u);
+    for (unsigned t = 701; t < 2600; ++t) incident_journal_tick(t, 0u);
+    assert(failures == 1u && g_j.crit.active_slot == slot && g_j.crit.dirty);
+    assert(g_j.crit.active_buf[3] == INCIDENT_PAGE_RECORDS);
+    assert(g_j.meta_flags & INCIDENT_META_FLAG_NV_FAULT);
+    fail_pages = 0;
+    incident_journal_tick(2600u, 0u);
+    assert(!g_j.crit.dirty && g_j.crit.active_slot == slot);
+
+    /* Alternating storm ends in a denied command from a different source. */
+    for (unsigned k = 0; k < 6; k++)
+        incident_journal_record(2700u + k, INCIDENT_TYPE_RELAY_TRANSITION,
+                                INCIDENT_ORIGIN_LOCAL_BUTTON, k & 1u, 0u);
+    incident_journal_record(2800u, INCIDENT_TYPE_COMMAND_DENIED,
+                            INCIDENT_ORIGIN_SCHEDULE, 0u, 0u);
+    incident_record_t tail;
+    decode_record(g_j.trans.active_buf + INCIDENT_PAGE_HEADER_SIZE + 5 * INCIDENT_RECORD_SIZE, &tail);
+    assert(tail.type == INCIDENT_TYPE_COMMAND_DENIED && tail.origin == INCIDENT_ORIGIN_SCHEDULE);
+    assert(tail.flags & INCIDENT_FLAG_COALESCED);
     return 0;
 }
 '''
@@ -474,12 +520,18 @@ int main(void) {
     assert(g_j.last_critical.aux == 34567u);
 
     /* Hard power overload -> protection trip with GPIO OFF verified inside every NVM write! */
-    step_window(&meter, 16000u, 9335u); /* ~4147 W >= 3680 W */
+    uint32_t trip_seq = g_j.next_seq;
+    step_window(&meter, 16000u, 34567u); /* hard CF power + rejected CF1 */
     observing_trip = 1;
     electrical_measurement_cluster_update(&ecluster);
     observing_trip = 0;
     assert(gpio_level[RELAY_PIN] == 0 && rcluster.protection_tripped == 1);
-    assert(g_j.last_critical.type == INCIDENT_TYPE_PROTECTION_TRIP);
+    assert(g_j.last_critical.type == INCIDENT_TYPE_METER_SATURATED);
+    build_page_response(1u, INCIDENT_POOL_CRIT, trip_seq);
+    incident_record_t trip;
+    decode_record(incident_journal_page_attr + 9, &trip);
+    assert(trip.type == INCIDENT_TYPE_PROTECTION_TRIP);
+    assert((trip.aux >> 16) == OVERLOAD_HARD_POWER_W && trip.power_w >= OVERLOAD_HARD_POWER_W);
 
     /* Local button ON denied while latched -> COMMAND_DENIED with LOCAL_BUTTON origin. */
     incident_journal_set_pending_origin(INCIDENT_ORIGIN_LOCAL_BUTTON);

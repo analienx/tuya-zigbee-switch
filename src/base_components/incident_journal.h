@@ -128,6 +128,7 @@ void incident_journal_set_context(uint8_t joined, uint8_t meter_valid,
                                   uint16_t voltage_cv, uint16_t current_ma,
                                   int16_t power_w);
 
+void incident_journal_set_trip_power(int32_t power_w);
 void incident_journal_set_pending_origin(incident_origin_t origin);
 incident_origin_t incident_journal_take_origin(incident_origin_t fallback);
 

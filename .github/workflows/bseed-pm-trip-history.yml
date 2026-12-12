@@ -7,6 +7,8 @@ on:
   pull_request:
     paths:
       - 'src/zigbee/relay_cluster.c'
+      - 'src/zigbee/electrical_measurement_cluster.c'
+      - '.github/workflows/bseed-pm-trip-history.yml'
       - 'tests/test_bseed_overload_trip.py'
 
 permissions:

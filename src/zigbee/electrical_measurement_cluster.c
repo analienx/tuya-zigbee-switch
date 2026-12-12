@@ -499,6 +499,9 @@ void electrical_measurement_cluster_update(
                                      cluster->rms_voltage,
                                      cluster->rms_current,
                                      cluster->active_power);
+        /* Even a rejected CF1 sample can coincide with a hard power trip. */
+        elec_meas_run_overload_protection(cluster, &data);
+        now_ms = hal_millis();
         uint8_t rs = relay && relay->relay
                      ? incident_pack_relay_state(
             relay->relay->on,
@@ -556,9 +559,9 @@ void electrical_measurement_cluster_update(
         }
 #endif
     }
-#endif
-
+#else
     elec_meas_run_overload_protection(cluster, &data);
+#endif
 }
 
 static void elec_meas_run_overload_protection(
@@ -603,10 +606,27 @@ static void elec_meas_run_overload_protection(
         {
             uint8_t rs = incident_pack_relay_state(
                 relay->relay->on, 0u, 1u, 0u, relay->physical_relay_mode);
+            const overload_config_t *cfg = &cluster->overload.cfg;
+            uint16_t limit = 0u;
+            switch (cluster->overload.alarm) {
+            case OVERLOAD_ALARM_POWER:
+                limit = cfg->power_limit_w;
+                break;
+            case OVERLOAD_ALARM_CURRENT:
+                limit = cfg->current_limit_ma;
+                break;
+            case OVERLOAD_ALARM_PEAK:
+                limit = cfg->hard_power_w && power >= cfg->hard_power_w
+                        ? cfg->hard_power_w : cfg->hard_current_ma;
+                break;
+            default:
+                break;
+            }
             uint32_t trip_aux =
                 (uint32_t)cluster->overload.alarm |
                 ((uint32_t)cluster->overload.retry_count << 8) |
-                ((uint32_t)cluster->overload.cfg.power_limit_w << 16);
+                ((uint32_t)limit << 16);
+            incident_journal_set_trip_power(power);
             incident_journal_record(now_ms, INCIDENT_TYPE_PROTECTION_TRIP,
                                     INCIDENT_ORIGIN_PROTECTION, rs, trip_aux);
             if (cluster->overload.locked_out) {
@@ -651,7 +671,9 @@ static void elec_meas_run_overload_protection(
                 na == OVERLOAD_ALARM_VOLTAGE_LOW ||
                 prev_alarm == OVERLOAD_ALARM_VOLTAGE_HIGH ||
                 prev_alarm == OVERLOAD_ALARM_VOLTAGE_LOW) {
-                uint16_t thr = na == OVERLOAD_ALARM_VOLTAGE_HIGH
+                uint16_t thr = (na == OVERLOAD_ALARM_VOLTAGE_HIGH ||
+                                (na != OVERLOAD_ALARM_VOLTAGE_LOW &&
+                                 prev_alarm == OVERLOAD_ALARM_VOLTAGE_HIGH))
                                ? cluster->overload.cfg.overvoltage_cv
                                : cluster->overload.cfg.undervoltage_cv;
                 incident_journal_record(

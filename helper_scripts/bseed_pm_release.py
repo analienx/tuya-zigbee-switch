@@ -7,11 +7,11 @@ import struct
 from bseed_ota_identity import IdentityError, parse_ota_header, require_embedded_string
 
 # 7-day autonomous incident recorder + compaction recovery + protection audit candidate.
-CLIENT = {'role': 'EndDevice', 'build': '1.2.5-bseedcli30',
-          'version': 0x12053029, 'type': 65024, 'artifact': 'forward.ota',
+CLIENT = {'role': 'EndDevice', 'build': '1.2.5-bseedcli31',
+          'version': 0x1205302A, 'type': 65024, 'artifact': 'forward.ota',
           'date': '20261212'}
-ROUTER = {'role': 'Router', 'build': '1.2.5-bseedr27',
-          'version': 0x12053029, 'type': 43556, 'artifact': 'forward.ota',
+ROUTER = {'role': 'Router', 'build': '1.2.5-bseedr28',
+          'version': 0x1205302A, 'type': 43556, 'artifact': 'forward.ota',
           'date': '20261212'}
 CANDIDATES = {'client': CLIENT, 'router': ROUTER}
 RELEASE_DATE = '20261003'  # Immutable input for this candidate set, not wall-clock build time.

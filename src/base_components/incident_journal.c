@@ -25,6 +25,7 @@ typedef struct {
     uint8_t  active_slot;
     uint16_t active_gen;
     uint8_t  dirty;
+    uint8_t  write_failed;
     uint8_t  active_buf[INCIDENT_PAGE_SIZE];
     uint32_t last_flush_ms;
     uint32_t last_event_ms;
@@ -324,16 +325,22 @@ static bool flush_pool(pool_state_t *pool, uint32_t now_ms) {
     if (!pool->dirty || pool->active_buf[3] == 0u) {
         return true;
     }
+    if (pool->write_failed && (uint32_t)(now_ms - pool->last_flush_ms) < 2000u) {
+        refresh_meta_attr();
+        return false;
+    }
+    pool->last_flush_ms = now_ms;
     put16(pool->active_buf + 6, page_crc16(pool->active_buf));
     uint8_t item_id = (uint8_t)(pool->nv_base + pool->active_slot);
     if (hal_nvm_write(item_id, INCIDENT_PAGE_SIZE, pool->active_buf) !=
         HAL_NVM_SUCCESS) {
+        pool->write_failed = 1u;
         g_j.meta_flags |= INCIDENT_META_FLAG_NV_FAULT;
         refresh_meta_attr();
         return false;
     }
-    pool->dirty         = 0u;
-    pool->last_flush_ms = now_ms;
+    pool->write_failed = 0u;
+    pool->dirty = 0u;
     update_dir_from_page(&pool_dir(pool->pool_id)[pool->active_slot],
                          pool->active_buf);
     refresh_meta_attr();
@@ -380,6 +387,19 @@ static void scan_pool_on_boot(pool_state_t *pool, uint32_t *max_seq_out) {
         update_dir_from_page(&dir[i], buf);
         if (dir[i].max_seq > *max_seq_out) {
             *max_seq_out = dir[i].max_seq;
+            /* The page can commit before META, including the first boot
+             * after a controlled reboot. Do not replay an old intent. */
+            if (*max_seq_out >= g_j.next_seq) {
+                incident_record_t latest;
+                decode_record(buf + INCIDENT_PAGE_HEADER_SIZE +
+                              (uint16_t)(dir[i].count - 1u) * INCIDENT_RECORD_SIZE,
+                              &latest);
+                g_j.boot_epoch = latest.boot_id;
+                g_j.last_reboot_code = latest.type == INCIDENT_TYPE_CONTROLLED_REBOOT
+                                       ? (uint16_t)((latest.aux << 8) |
+                                                    ((latest.aux >> 8) & 0xFFu))
+                                       : 0u;
+            }
         }
         if (pool->pool_id == INCIDENT_POOL_CRIT) {
             incident_record_t tail;
@@ -514,6 +534,7 @@ static void build_page_response(uint8_t ver, uint8_t pool_filter,
 
     incident_record_t best[INCIDENT_PAGE_MAX_RECORDS];
     uint8_t           found = 0u;
+    bool    read_error = false;
     bool    have_third      = false;
     uint8_t page_buf[INCIDENT_PAGE_SIZE];
 
@@ -535,6 +556,7 @@ static void build_page_response(uint8_t ver, uint8_t pool_filter,
                 if (hal_nvm_read((uint8_t)(pool->nv_base + s), sizeof(page_buf),
                                  page_buf) != HAL_NVM_SUCCESS ||
                     !page_is_valid(page_buf, pid)) {
+                    read_error = true;
                     continue;
                 }
                 src = page_buf;
@@ -576,7 +598,7 @@ static void build_page_response(uint8_t ver, uint8_t pool_filter,
         }
     }
 
-    uint8_t flags = 0u;
+    uint8_t flags = read_error ? INCIDENT_PAGE_FLAG_GAP : 0u;
     if (have_third) {
         flags |= INCIDENT_PAGE_FLAG_MORE;
     }
@@ -650,7 +672,7 @@ void incident_journal_init(uint32_t now_ms, uint8_t is_router,
         g_j.next_seq = 1u;
     }
 
-    g_j.boot_epoch = sat_inc16(g_j.boot_epoch);
+    g_j.boot_epoch++;
     if (g_j.boot_epoch == 0u) {
         g_j.boot_epoch = 1u;
     }
@@ -692,13 +714,13 @@ void incident_journal_set_context(uint8_t joined, uint8_t meter_valid,
     g_j.current_ma  = current_ma;
     g_j.power_w     = power_w;
     if (meter_valid) {
-        if (voltage_cv > 0u && voltage_cv < g_j.win_min_v_cv) {
+        if (!v_stale && voltage_cv > 0u && voltage_cv < g_j.win_min_v_cv) {
             g_j.win_min_v_cv = voltage_cv;
         }
-        if (voltage_cv > g_j.win_max_v_cv) {
+        if (!v_stale && voltage_cv > g_j.win_max_v_cv) {
             g_j.win_max_v_cv = voltage_cv;
         }
-        if (current_ma > g_j.win_max_i_ma) {
+        if (!i_stale && current_ma > g_j.win_max_i_ma) {
             g_j.win_max_i_ma = current_ma;
         }
         if (power_w > g_j.win_max_p_w) {
@@ -707,6 +729,14 @@ void incident_journal_set_context(uint8_t joined, uint8_t meter_valid,
         if (g_j.win_samples < 255u) {
             g_j.win_samples++;
         }
+    }
+}
+
+/* The protection check can use a partial window ahead of the displayed watts. */
+void incident_journal_set_trip_power(int32_t power_w) {
+    g_j.power_w = power_w > INT16_MAX ? INT16_MAX : (int16_t)power_w;
+    if (g_j.power_w > g_j.win_max_p_w) {
+        g_j.win_max_p_w = g_j.power_w;
     }
 }
 
@@ -738,11 +768,35 @@ void incident_journal_record(uint32_t now_ms, incident_type_t type,
         g_j.win_trans_count++;
     }
 
+    uint8_t flags = 0u;
+    if (g_j.meta_flags & INCIDENT_META_FLAG_CLOCK_VALID) {
+        flags |= INCIDENT_FLAG_CLOCK_VALID;
+    }
+    if (g_j.meter_valid) {
+        flags |= INCIDENT_FLAG_METER_VALID;
+    }
+    if (g_j.v_stale) {
+        flags |= INCIDENT_FLAG_V_STALE;
+    }
+    if (g_j.i_stale) {
+        flags |= INCIDENT_FLAG_I_STALE;
+    }
+    if (g_j.joined) {
+        flags |= INCIDENT_FLAG_JOINED;
+    }
+    if (g_j.is_router) {
+        flags |= INCIDENT_FLAG_IS_ROUTER;
+    }
+    if (!crit) {
+        flags |= INCIDENT_FLAG_POOL_TRANS;
+    }
+
     /* Storm coalescing: fold identical back-to-back noisy events in RAM. */
     uint8_t count = pool->active_buf[3];
     if (count > 0u && pool->last_type == (uint8_t)type &&
         pool->last_origin == (uint8_t)origin &&
-        pool->last_relay == relay_state_byte) {
+        pool->last_relay == relay_state_byte &&
+        (!crit || g_j.last_critical.aux == aux)) {
         uint32_t window_ms = crit ? CRIT_STORM_COALESCE_MS
                                   : TRANS_COALESCE_WINDOW_MS;
         bool allow_coalesce = !crit || can_coalesce_crit(type);
@@ -756,7 +810,7 @@ void incident_journal_record(uint32_t now_ms, incident_type_t type,
                 repeats = 1u;
             }
             repeats         = sat_inc16(repeats);
-            prev.flags     |= INCIDENT_FLAG_COALESCED;
+            prev.flags = flags | INCIDENT_FLAG_COALESCED;
             prev.uptime_ds  = g_j.uptime_ds;
             prev.voltage_cv = g_j.voltage_cv;
             prev.current_ma = g_j.current_ma;
@@ -789,13 +843,16 @@ void incident_journal_record(uint32_t now_ms, incident_type_t type,
         uint16_t repeats = (prev.flags & INCIDENT_FLAG_COALESCED)
                            ? (uint16_t)(prev.aux & 0xFFFFu) : 1u;
         repeats          = sat_inc16(repeats);
-        prev.flags      |= INCIDENT_FLAG_COALESCED;
+        prev.flags = flags | INCIDENT_FLAG_COALESCED;
+        prev.type = pool->last_type = (uint8_t)type;
+        prev.origin = pool->last_origin = (uint8_t)origin;
+        pool->last_relay = relay_state_byte;
         prev.uptime_ds   = g_j.uptime_ds;
         prev.relay_state = relay_state_byte;
         prev.voltage_cv  = g_j.voltage_cv;
         prev.current_ma  = g_j.current_ma;
         prev.power_w     = g_j.power_w;
-        prev.aux         = (prev.aux & 0xFFFF0000u) | (uint32_t)repeats;
+        prev.aux         = (aux & 0xFFFF0000u) | (uint32_t)repeats;
         encode_record(slot_ptr, &prev);
         pool->dirty         = 1u;
         pool->last_event_ms = now_ms;
@@ -808,7 +865,14 @@ void incident_journal_record(uint32_t now_ms, incident_type_t type,
 
     /* If active page is full, flush it if dirty and advance to the next slot. */
     if (count >= INCIDENT_PAGE_RECORDS) {
-        (void)flush_pool(pool, now_ms);
+        if (!flush_pool(pool, now_ms)) {
+            /* Preserve the dirty page and make the dropped event a sequence gap. */
+            if (++g_j.next_seq == 0u) {
+                g_j.next_seq = 1u;
+            }
+            refresh_meta_attr();
+            return;
+        }
         advance_pool_slot(pool);
         count = 0u;
     } else if (count == 0u && pool_dir(pool->pool_id)[pool->active_slot].valid) {
@@ -822,29 +886,6 @@ void incident_journal_record(uint32_t now_ms, incident_type_t type,
             g_j.meta_flags       |= INCIDENT_META_FLAG_TRANS_WRAPPED;
         }
         memset(old, 0, sizeof(*old));
-    }
-
-    uint8_t flags = 0u;
-    if (g_j.meta_flags & INCIDENT_META_FLAG_CLOCK_VALID) {
-        flags |= INCIDENT_FLAG_CLOCK_VALID;
-    }
-    if (g_j.meter_valid) {
-        flags |= INCIDENT_FLAG_METER_VALID;
-    }
-    if (g_j.v_stale) {
-        flags |= INCIDENT_FLAG_V_STALE;
-    }
-    if (g_j.i_stale) {
-        flags |= INCIDENT_FLAG_I_STALE;
-    }
-    if (g_j.joined) {
-        flags |= INCIDENT_FLAG_JOINED;
-    }
-    if (g_j.is_router) {
-        flags |= INCIDENT_FLAG_IS_ROUTER;
-    }
-    if (!crit) {
-        flags |= INCIDENT_FLAG_POOL_TRANS;
     }
 
     incident_record_t rec;
@@ -881,7 +922,9 @@ void incident_journal_record(uint32_t now_ms, incident_type_t type,
         if (should_flush_crit_immediately(type) ||
             (uint32_t)(now_ms - pool->last_flush_ms) >= 2000u ||
             pool->active_buf[3] == INCIDENT_PAGE_RECORDS) {
-            (void)flush_pool(pool, now_ms);
+            if (!flush_pool(pool, now_ms)) {
+                return;
+            }
             if (type == INCIDENT_TYPE_BOOT ||
                 type == INCIDENT_TYPE_CONTROLLED_REBOOT ||
                 type == INCIDENT_TYPE_PROTECTION_TRIP ||
@@ -944,6 +987,10 @@ void incident_journal_set_time_anchor(uint32_t now_ms, uint32_t utc_zb2000,
     }
 }
 
+static uint8_t summary_voltage(uint16_t cv) {
+    return cv > 51000u ? 255u : (uint8_t)(cv / 200u);
+}
+
 void incident_journal_tick(uint32_t now_ms, uint8_t relay_state_byte) {
     if (!g_j.initialized) {
         return;
@@ -961,9 +1008,9 @@ void incident_journal_tick(uint32_t now_ms, uint8_t relay_state_byte) {
 
     if ((uint32_t)(g_j.uptime_ds - g_j.last_summary_ds) >= SUMMARY_INTERVAL_DS) {
         uint8_t min_v_2v = (g_j.win_samples && g_j.win_min_v_cv != 0xFFFFu)
-                           ? (uint8_t)(g_j.win_min_v_cv / 200u) : 0u;
+                           ? summary_voltage(g_j.win_min_v_cv) : 0u;
         uint8_t max_v_2v = g_j.win_samples
-                           ? (uint8_t)(g_j.win_max_v_cv / 200u) : 0u;
+                           ? summary_voltage(g_j.win_max_v_cv) : 0u;
         uint32_t aux = (uint32_t)min_v_2v |
                        ((uint32_t)max_v_2v << 8) |
                        ((uint32_t)g_j.win_crit_count << 16) |
@@ -976,9 +1023,9 @@ void incident_journal_tick(uint32_t now_ms, uint8_t relay_state_byte) {
             g_j.current_ma = g_j.win_max_i_ma;
             g_j.power_w    = g_j.win_max_p_w;
         }
-        reset_summary_window();
         incident_journal_record(now_ms, INCIDENT_TYPE_SUMMARY_12H,
                                 INCIDENT_ORIGIN_SYSTEM, relay_state_byte, aux);
+        reset_summary_window();
         g_j.voltage_cv = saved_v;
         g_j.current_ma = saved_i;
         g_j.power_w    = saved_p;
@@ -1010,7 +1057,7 @@ bool incident_journal_prepare_reboot(uint32_t now_ms,
     }
     bool ok_trans = flush_pool(&g_j.trans, now_ms);
     bool ok_crit  = flush_pool(&g_j.crit, now_ms);
-    bool ok_meta  = save_meta_nv();
+    bool ok_meta  = ok_crit && save_meta_nv();
     return ok_trans && ok_crit && ok_meta;
 }
 
