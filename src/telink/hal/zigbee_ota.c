@@ -55,9 +55,6 @@ bool telink_zigbee_hal_router_ota_in_progress(void) {
 
 static void ota_reboot_after_checkpoint(void *arg) {
     (void)arg;
-#ifdef BSEED_INCIDENT_JOURNAL
-    incident_journal_note_reboot_intent(INCIDENT_REBOOT_OTA_APPLY, 0);
-#endif
     if (!reboot_checkpoint_ready(&ota_reboot_deferrals)) {
         hal_tasks_schedule(&ota_checkpoint_reboot_task, 5000);
         return;
@@ -156,6 +153,9 @@ void ota_process_msg_callback(u8 evt, u8 status) {
 
     if (evt == OTA_EVT_COMPLETE) {
         if (status == ZCL_STA_SUCCESS) {
+#ifdef BSEED_INCIDENT_JOURNAL
+            incident_journal_note_reboot_intent(INCIDENT_REBOOT_OTA_APPLY, 0);
+#endif
             ota_reboot_after_checkpoint(NULL);
         } else {
 #ifdef BSEED_OTA_DEFERRED_REQUERY

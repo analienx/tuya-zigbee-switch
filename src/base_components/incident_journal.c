@@ -228,8 +228,8 @@ static uint32_t oldest_seq_in_pool(uint8_t pool_filter) {
         if (pool_filter != INCIDENT_POOL_ALL && pool_filter != pid) {
             continue;
         }
-        const page_slot_dir_t *dir   = pool_dir(pid);
-        uint8_t                slots = pid == INCIDENT_POOL_CRIT
+        const page_slot_dir_t *dir = pool_dir(pid);
+        uint8_t slots = pid == INCIDENT_POOL_CRIT
                                        ? INCIDENT_CRIT_PAGE_COUNT
                                        : INCIDENT_TRANS_PAGE_COUNT;
         for (uint8_t i = 0; i < slots; i++) {
@@ -244,7 +244,7 @@ static uint32_t oldest_seq_in_pool(uint8_t pool_filter) {
 }
 
 static void refresh_meta_attr(void) {
-    uint8_t *p = incident_journal_meta_attr + 1;
+    uint8_t *p     = incident_journal_meta_attr + 1;
     uint8_t  flags = (uint8_t)(g_j.meta_flags & 0x7Fu);
 
     if (g_j.has_last_crit) {
@@ -341,7 +341,7 @@ static bool flush_pool(pool_state_t *pool, uint32_t now_ms) {
 }
 
 static void advance_pool_slot(pool_state_t *pool) {
-    page_slot_dir_t *dir = pool_dir(pool->pool_id);
+    page_slot_dir_t *dir       = pool_dir(pool->pool_id);
     uint8_t          next_slot =
         (uint8_t)((pool->active_slot + 1u) % pool->slot_count);
 
@@ -360,7 +360,7 @@ static void advance_pool_slot(pool_state_t *pool) {
 }
 
 static void scan_pool_on_boot(pool_state_t *pool, uint32_t *max_seq_out) {
-    page_slot_dir_t *dir         = pool_dir(pool->pool_id);
+    page_slot_dir_t *dir = pool_dir(pool->pool_id);
     uint8_t          buf[INCIDENT_PAGE_SIZE];
     int8_t           newest_slot = -1;
     uint16_t         newest_gen  = 0u;
@@ -435,11 +435,11 @@ static void load_meta_on_boot(void) {
         return;
     }
     uint16_t stored_flags = get16(buf + 2);
-    g_j.meta_flags        = (uint16_t)(stored_flags &
-                                       (INCIDENT_META_FLAG_CRIT_WRAPPED |
-                                        INCIDENT_META_FLAG_TRANS_WRAPPED |
-                                        INCIDENT_META_FLAG_TORN_SEEN |
-                                        INCIDENT_META_FLAG_NV_FAULT));
+    g_j.meta_flags = (uint16_t)(stored_flags &
+                                (INCIDENT_META_FLAG_CRIT_WRAPPED |
+                                 INCIDENT_META_FLAG_TRANS_WRAPPED |
+                                 INCIDENT_META_FLAG_TORN_SEEN |
+                                 INCIDENT_META_FLAG_NV_FAULT));
     g_j.boot_epoch        = get16(buf + 4);
     g_j.torn_count        = get16(buf + 6);
     g_j.next_seq          = get32(buf + 8);
@@ -513,9 +513,9 @@ static void build_page_response(uint8_t ver, uint8_t pool_filter,
     }
 
     incident_record_t best[INCIDENT_PAGE_MAX_RECORDS];
-    uint8_t           found      = 0u;
-    bool              have_third = false;
-    uint8_t           page_buf[INCIDENT_PAGE_SIZE];
+    uint8_t           found = 0u;
+    bool    have_third      = false;
+    uint8_t page_buf[INCIDENT_PAGE_SIZE];
 
     for (uint8_t pass = 0; pass < 2u; pass++) {
         uint8_t pid = pass == 0u ? INCIDENT_POOL_CRIT : INCIDENT_POOL_TRANS;
@@ -660,21 +660,21 @@ void incident_journal_init(uint32_t now_ms, uint8_t is_router,
     if (prev_reboot != 0u) {
         g_j.meta_flags |= INCIDENT_META_FLAG_LAST_CONTROLLED;
     } else {
-        g_j.meta_flags &= (uint16_t)~INCIDENT_META_FLAG_LAST_CONTROLLED;
+        g_j.meta_flags &= (uint16_t) ~INCIDENT_META_FLAG_LAST_CONTROLLED;
     }
 
     reset_summary_window();
     g_j.initialized = 1u;
 
     /* Encode boot provenance: [reset_reason | rescue_or_intent | startup | phys]. */
-    uint8_t  boot_reason = prev_reboot != 0u ? (uint8_t)(prev_reboot >> 8)
+    uint8_t boot_reason = prev_reboot != 0u ? (uint8_t)(prev_reboot >> 8)
                                              : reset_reason;
-    uint8_t  boot_sub    = prev_reboot != 0u ? (uint8_t)(prev_reboot & 0xFFu)
+    uint8_t boot_sub = prev_reboot != 0u ? (uint8_t)(prev_reboot & 0xFFu)
                                              : rescue_reason;
-    uint32_t boot_aux    = (uint32_t)boot_reason |
-                           ((uint32_t)boot_sub << 8) |
-                           ((uint32_t)startup_mode << 16) |
-                           ((uint32_t)phys_mode << 24);
+    uint32_t boot_aux = (uint32_t)boot_reason |
+                        ((uint32_t)boot_sub << 8) |
+                        ((uint32_t)startup_mode << 16) |
+                        ((uint32_t)phys_mode << 24);
     incident_journal_record(now_ms, INCIDENT_TYPE_BOOT, INCIDENT_ORIGIN_SYSTEM,
                             relay_state_byte, boot_aux);
     build_page_response(INCIDENT_JOURNAL_SCHEMA, INCIDENT_POOL_ALL, 0u);
@@ -747,8 +747,8 @@ void incident_journal_record(uint32_t now_ms, incident_type_t type,
                                   : TRANS_COALESCE_WINDOW_MS;
         bool allow_coalesce = !crit || can_coalesce_crit(type);
         if (allow_coalesce && (uint32_t)(now_ms - pool->last_event_ms) < window_ms) {
-            uint8_t *         slot_ptr = pool->active_buf + INCIDENT_PAGE_HEADER_SIZE +
-                                         (uint16_t)(count - 1u) * INCIDENT_RECORD_SIZE;
+            uint8_t *slot_ptr = pool->active_buf + INCIDENT_PAGE_HEADER_SIZE +
+                                (uint16_t)(count - 1u) * INCIDENT_RECORD_SIZE;
             incident_record_t prev;
             decode_record(slot_ptr, &prev);
             uint16_t repeats = (uint16_t)(prev.aux & 0xFFFFu);
@@ -782,20 +782,20 @@ void incident_journal_record(uint32_t now_ms, incident_type_t type,
     /* Rate-limit full-page TRANS rollover during rapid alternating toggle storms. */
     if (!crit && count == INCIDENT_PAGE_RECORDS &&
         (uint32_t)(now_ms - pool->last_flush_ms) < TRANS_FLUSH_INTERVAL_MS) {
-        uint8_t *         slot_ptr = pool->active_buf + INCIDENT_PAGE_HEADER_SIZE +
-                                     (uint16_t)(count - 1u) * INCIDENT_RECORD_SIZE;
+        uint8_t *slot_ptr = pool->active_buf + INCIDENT_PAGE_HEADER_SIZE +
+                            (uint16_t)(count - 1u) * INCIDENT_RECORD_SIZE;
         incident_record_t prev;
         decode_record(slot_ptr, &prev);
         uint16_t repeats = (prev.flags & INCIDENT_FLAG_COALESCED)
                            ? (uint16_t)(prev.aux & 0xFFFFu) : 1u;
-        repeats             = sat_inc16(repeats);
-        prev.flags         |= INCIDENT_FLAG_COALESCED;
-        prev.uptime_ds      = g_j.uptime_ds;
-        prev.relay_state    = relay_state_byte;
-        prev.voltage_cv     = g_j.voltage_cv;
-        prev.current_ma     = g_j.current_ma;
-        prev.power_w        = g_j.power_w;
-        prev.aux            = (prev.aux & 0xFFFF0000u) | (uint32_t)repeats;
+        repeats          = sat_inc16(repeats);
+        prev.flags      |= INCIDENT_FLAG_COALESCED;
+        prev.uptime_ds   = g_j.uptime_ds;
+        prev.relay_state = relay_state_byte;
+        prev.voltage_cv  = g_j.voltage_cv;
+        prev.current_ma  = g_j.current_ma;
+        prev.power_w     = g_j.power_w;
+        prev.aux         = (prev.aux & 0xFFFF0000u) | (uint32_t)repeats;
         encode_record(slot_ptr, &prev);
         pool->dirty         = 1u;
         pool->last_event_ms = now_ms;
@@ -848,7 +848,7 @@ void incident_journal_record(uint32_t now_ms, incident_type_t type,
     }
 
     incident_record_t rec;
-    rec.seq         = g_j.next_seq++;
+    rec.seq = g_j.next_seq++;
     if (g_j.next_seq == 0u) {
         g_j.next_seq = 1u;
     }
@@ -999,7 +999,7 @@ bool incident_journal_prepare_reboot(uint32_t now_ms,
     advance_uptime(now_ms);
     uint8_t intent = g_j.reboot_intent != 0u ? g_j.reboot_intent
                                              : (uint8_t)INCIDENT_REBOOT_GENERIC;
-    uint8_t sub    = g_j.reboot_sub_reason;
+    uint8_t sub = g_j.reboot_sub_reason;
     g_j.last_reboot_code = ((uint16_t)intent << 8) | (uint16_t)sub;
 
     if (!g_j.reboot_logged) {

@@ -233,7 +233,7 @@ void app_init(void) {
 #endif
         uint8_t startup_mode = relay_clusters_cnt > 0
                                ? relay_clusters[0].startup_mode : 0u;
-        uint8_t phys_mode    = relay_clusters_cnt > 0
+        uint8_t phys_mode = relay_clusters_cnt > 0
                                ? relay_clusters[0].physical_relay_mode : 0u;
         incident_journal_init(
             hal_millis(),

@@ -71,12 +71,12 @@
 
 /* LED brightness (1-byte percent). Separate from NV_ITEM_BASIC_CLUSTER_DATA so
  * the legacy one-byte basic-cluster record keeps its ABI. */
-#define NV_ITEM_LED_BRIGHTNESS              53
+#define NV_ITEM_LED_BRIGHTNESS           53
 
 /* BSEED PM 7-day autonomous incident journal (IDs 80..94, inside NV_MODULE_APP).
  * Disjoint from Telink SDK nv_item_t (0..44, 0x80, 0xFF) and app IDs (1..73). */
-#define NV_ITEM_INCIDENT_META               80
-#define NV_ITEM_INCIDENT_CRIT_PAGE(slot)    (81 + (slot))
-#define NV_ITEM_INCIDENT_TRANS_PAGE(slot)   (91 + (slot))
+#define NV_ITEM_INCIDENT_META            80
+#define NV_ITEM_INCIDENT_CRIT_PAGE(slot)     (81 + (slot))
+#define NV_ITEM_INCIDENT_TRANS_PAGE(slot)    (91 + (slot))
 
 #endif /* DEVICE_CONFIG_NVM_ITEMS_H_ */

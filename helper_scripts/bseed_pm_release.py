@@ -6,12 +6,12 @@ import struct
 
 from bseed_ota_identity import IdentityError, parse_ota_header, require_embedded_string
 
-# Protection trip ordering candidate. Hosted allocation run 48965195105.
-CLIENT = {'role': 'EndDevice', 'build': '1.2.5-bseedcli29',
-          'version': 0x12053028, 'type': 65024, 'artifact': 'forward.ota',
+# 7-day autonomous incident recorder + compaction recovery + protection audit candidate.
+CLIENT = {'role': 'EndDevice', 'build': '1.2.5-bseedcli30',
+          'version': 0x12053029, 'type': 65024, 'artifact': 'forward.ota',
           'date': '20261212'}
-ROUTER = {'role': 'Router', 'build': '1.2.5-bseedr26',
-          'version': 0x12053028, 'type': 43556, 'artifact': 'forward.ota',
+ROUTER = {'role': 'Router', 'build': '1.2.5-bseedr27',
+          'version': 0x12053029, 'type': 43556, 'artifact': 'forward.ota',
           'date': '20261212'}
 CANDIDATES = {'client': CLIENT, 'router': ROUTER}
 RELEASE_DATE = '20261003'  # Immutable input for this candidate set, not wall-clock build time.

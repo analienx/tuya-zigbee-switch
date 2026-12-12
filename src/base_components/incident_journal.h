@@ -4,36 +4,37 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define INCIDENT_JOURNAL_MAGIC           0xB7u
-#define INCIDENT_JOURNAL_SCHEMA          1u
-#define INCIDENT_RECORD_SIZE             24u
-#define INCIDENT_PAGE_HEADER_SIZE        8u
-#define INCIDENT_PAGE_RECORDS            6u
-#define INCIDENT_PAGE_SIZE               (INCIDENT_PAGE_HEADER_SIZE + \
-                                          INCIDENT_PAGE_RECORDS * INCIDENT_RECORD_SIZE)
-#define INCIDENT_META_NV_SIZE            64u
-#define INCIDENT_CRIT_PAGE_COUNT         10u
-#define INCIDENT_TRANS_PAGE_COUNT        4u
-#define INCIDENT_CRIT_CAPACITY           (INCIDENT_CRIT_PAGE_COUNT * INCIDENT_PAGE_RECORDS)
-#define INCIDENT_TRANS_CAPACITY          (INCIDENT_TRANS_PAGE_COUNT * INCIDENT_PAGE_RECORDS)
-#define INCIDENT_META_ATTR_PAYLOAD_LEN   48u
-#define INCIDENT_PAGE_CURSOR_LEN         6u
-#define INCIDENT_PAGE_MAX_RECORDS        2u
-#define INCIDENT_PAGE_ATTR_MAX_LEN       (8u + INCIDENT_PAGE_MAX_RECORDS * INCIDENT_RECORD_SIZE + 2u)
+#define INCIDENT_JOURNAL_MAGIC                0xB7u
+#define INCIDENT_JOURNAL_SCHEMA               1u
+#define INCIDENT_RECORD_SIZE                  24u
+#define INCIDENT_PAGE_HEADER_SIZE             8u
+#define INCIDENT_PAGE_RECORDS                 6u
+#define INCIDENT_PAGE_SIZE                    (INCIDENT_PAGE_HEADER_SIZE + \
+                                               INCIDENT_PAGE_RECORDS * INCIDENT_RECORD_SIZE)
+#define INCIDENT_META_NV_SIZE                 64u
+#define INCIDENT_CRIT_PAGE_COUNT              10u
+#define INCIDENT_TRANS_PAGE_COUNT             4u
+#define INCIDENT_CRIT_CAPACITY                (INCIDENT_CRIT_PAGE_COUNT * INCIDENT_PAGE_RECORDS)
+#define INCIDENT_TRANS_CAPACITY               (INCIDENT_TRANS_PAGE_COUNT * INCIDENT_PAGE_RECORDS)
+#define INCIDENT_META_ATTR_PAYLOAD_LEN        48u
+#define INCIDENT_PAGE_CURSOR_LEN              6u
+#define INCIDENT_PAGE_MAX_RECORDS             2u
+#define INCIDENT_PAGE_ATTR_MAX_LEN            (8u + INCIDENT_PAGE_MAX_RECORDS * \
+                                               INCIDENT_RECORD_SIZE + 2u)
 
-#define INCIDENT_POOL_ALL                0u
-#define INCIDENT_POOL_CRIT               1u
-#define INCIDENT_POOL_TRANS              2u
+#define INCIDENT_POOL_ALL                     0u
+#define INCIDENT_POOL_CRIT                    1u
+#define INCIDENT_POOL_TRANS                   2u
 
 /* Record flags (uint8_t) */
-#define INCIDENT_FLAG_CLOCK_VALID        (1u << 0)
-#define INCIDENT_FLAG_METER_VALID        (1u << 1)
-#define INCIDENT_FLAG_V_STALE            (1u << 2)
-#define INCIDENT_FLAG_I_STALE            (1u << 3)
-#define INCIDENT_FLAG_COALESCED          (1u << 4)
-#define INCIDENT_FLAG_JOINED             (1u << 5)
-#define INCIDENT_FLAG_IS_ROUTER          (1u << 6)
-#define INCIDENT_FLAG_POOL_TRANS         (1u << 7)
+#define INCIDENT_FLAG_CLOCK_VALID             (1u << 0)
+#define INCIDENT_FLAG_METER_VALID             (1u << 1)
+#define INCIDENT_FLAG_V_STALE                 (1u << 2)
+#define INCIDENT_FLAG_I_STALE                 (1u << 3)
+#define INCIDENT_FLAG_COALESCED               (1u << 4)
+#define INCIDENT_FLAG_JOINED                  (1u << 5)
+#define INCIDENT_FLAG_IS_ROUTER               (1u << 6)
+#define INCIDENT_FLAG_POOL_TRANS              (1u << 7)
 
 /* Meta flags (uint8_t on wire 0xFF14, low byte of uint16_t in NV) */
 #define INCIDENT_META_FLAG_CLOCK_VALID        (1u << 0)
@@ -74,26 +75,26 @@ typedef enum {
 } incident_type_t;
 
 typedef enum {
-    INCIDENT_ORIGIN_UNKNOWN          = 0,
-    INCIDENT_ORIGIN_LOCAL_BUTTON     = 1,
-    INCIDENT_ORIGIN_ZIGBEE_DIRECT    = 2,
-    INCIDENT_ORIGIN_ZIGBEE_LEVEL     = 3,
-    INCIDENT_ORIGIN_SCHEDULE         = 4,
-    INCIDENT_ORIGIN_PROTECTION       = 5,
-    INCIDENT_ORIGIN_BOOT_RESTORE     = 6,
-    INCIDENT_ORIGIN_ZIGBEE_ATTR      = 7,
-    INCIDENT_ORIGIN_METER            = 8,
-    INCIDENT_ORIGIN_SYSTEM           = 9,
+    INCIDENT_ORIGIN_UNKNOWN       = 0,
+    INCIDENT_ORIGIN_LOCAL_BUTTON  = 1,
+    INCIDENT_ORIGIN_ZIGBEE_DIRECT = 2,
+    INCIDENT_ORIGIN_ZIGBEE_LEVEL  = 3,
+    INCIDENT_ORIGIN_SCHEDULE      = 4,
+    INCIDENT_ORIGIN_PROTECTION    = 5,
+    INCIDENT_ORIGIN_BOOT_RESTORE  = 6,
+    INCIDENT_ORIGIN_ZIGBEE_ATTR   = 7,
+    INCIDENT_ORIGIN_METER         = 8,
+    INCIDENT_ORIGIN_SYSTEM        = 9,
 } incident_origin_t;
 
 typedef enum {
-    INCIDENT_REBOOT_UNKNOWN          = 0,
-    INCIDENT_REBOOT_GENERIC          = 1,
-    INCIDENT_REBOOT_OTA_APPLY        = 2,
-    INCIDENT_REBOOT_RESCUE           = 3,
-    INCIDENT_REBOOT_ROLE_CHANGE      = 4,
-    INCIDENT_REBOOT_CONFIG_COMMIT    = 5,
-    INCIDENT_REBOOT_NETWORK_RESET    = 6,
+    INCIDENT_REBOOT_UNKNOWN       = 0,
+    INCIDENT_REBOOT_GENERIC       = 1,
+    INCIDENT_REBOOT_OTA_APPLY     = 2,
+    INCIDENT_REBOOT_RESCUE        = 3,
+    INCIDENT_REBOOT_ROLE_CHANGE   = 4,
+    INCIDENT_REBOOT_CONFIG_COMMIT = 5,
+    INCIDENT_REBOOT_NETWORK_RESET = 6,
 } incident_reboot_intent_t;
 
 typedef struct {

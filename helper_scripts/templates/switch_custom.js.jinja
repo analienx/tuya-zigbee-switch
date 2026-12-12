@@ -639,6 +639,123 @@ Changing this setting can immediately switch mains power. The setting is stored 
         }
         return result;
     },
+    incidentDiagnostics: () => {
+        // Basic 0xFF14 incident journal summary (layout: src/base_components/incident_journal.h,
+        // schema 1), present on BSEED PM builds from r27/cli30 on. Read-only diagnostics;
+        // full record pagination uses Basic 0xFF15 via helper_scripts/bseed_incident_collect.py.
+        const exposes = require("zigbee-herdsman-converters/lib/exposes");
+        const ea = exposes.access;
+        const ATTR = 0xff14;
+        const first = {r: 27, cli: 30};
+        const supported = device => {
+            if (!device) return true;
+            const match = /^1\.2\.5-bseed(r|cli)(\d+)$/.exec(device.softwareBuildID || "");
+            return Boolean(match) && Number(match[2]) >= first[match[1]];
+        };
+        const typeNames = {
+            1: "boot", 2: "controlled_reboot", 3: "time_anchor", 4: "protection_alarm",
+            5: "protection_trip", 6: "protection_rearm", 7: "protection_lockout",
+            8: "voltage_anomaly", 9: "meter_stall", 10: "meter_saturated",
+            11: "unexpected_current", 12: "config_changed", 13: "summary_12h",
+            14: "storage_fault", 32: "relay_transition", 33: "command_denied",
+        };
+        const originNames = {
+            0: "unknown", 1: "local_button", 2: "zigbee_direct", 3: "zigbee_level",
+            4: "schedule", 5: "protection", 6: "boot_restore", 7: "zigbee_attr",
+            8: "meter", 9: "system",
+        };
+        const decode = value => {
+            const bytes = Buffer.isBuffer(value) ? value : Array.isArray(value) ? Buffer.from(value) : null;
+            if (!bytes || bytes.length < 48 || bytes[0] !== 1) return {};
+            const flags = bytes[1];
+            const bootEpoch = bytes.readUInt16LE(2);
+            const critCount = bytes[12];
+            const transCount = bytes[14];
+            const critOver = bytes.readUInt16LE(16);
+            const transOver = bytes.readUInt16LE(18);
+            const tornCount = bytes.readUInt16LE(20);
+            const coalesced = bytes.readUInt16LE(22);
+            const status = [];
+            if ((flags & 0x01) === 0) status.push("clock_unsynced");
+            if (flags & 0x02) status.push(`crit_wrapped(${critOver})`);
+            if (flags & 0x04) status.push(`trans_wrapped(${transOver})`);
+            if (flags & 0x08) status.push(`torn(${tornCount})`);
+            if (flags & 0x10) status.push("time_jump");
+            if (flags & 0x20) status.push("nv_fault");
+            if (flags & 0x40) status.push("last_boot_controlled");
+            if (coalesced > 0) status.push(`coalesced(${coalesced})`);
+            let lastCritical = "none";
+            if ((flags & 0x80) !== 0) {
+                const seq = bytes.readUInt32LE(24);
+                const uptimeDs = bytes.readUInt32LE(28);
+                const recBoot = bytes.readUInt16LE(32);
+                const rType = bytes[34];
+                const rFlags = bytes[35];
+                const rOrigin = bytes[36];
+                const vCv = bytes.readUInt16LE(38);
+                const iMa = bytes.readUInt16LE(40);
+                const pW = bytes.readInt16LE(42);
+                const tName = typeNames[rType] || `type_${rType}`;
+                const oName = originNames[rOrigin] || `origin_${rOrigin}`;
+                const clk = (rFlags & 0x01) ? "clock_ok" : "no_clock";
+                lastCritical = `#${seq} boot=${recBoot} ${tName}(${oName}) ${(vCv / 100).toFixed(1)}V ${(iMa / 1000).toFixed(2)}A ${pW}W @+${(uptimeDs / 10).toFixed(1)}s [${clk}]`;
+            }
+            return {
+                incident_boot_epoch: bootEpoch,
+                incident_crit_count: critCount,
+                incident_trans_count: transCount,
+                incident_last_critical: lastCritical,
+                incident_status: status.length ? status.join(",") : "ok",
+            };
+        };
+        const keys = [
+            "incident_boot_epoch", "incident_crit_count", "incident_trans_count",
+            "incident_last_critical", "incident_status",
+        ];
+        const fromZigbee = [{
+            cluster: "genBasic",
+            type: ["attributeReport", "readResponse"],
+            convert: (model, msg) => {
+                if (!(ATTR in (msg.data || {})) || !supported(msg.device)) return;
+                return decode(msg.data[ATTR]);
+            },
+        }];
+        const toZigbee = [{
+            key: keys,
+            convertGet: async (entity, key, meta) => {
+                if (supported(meta.device)) await meta.device.getEndpoint(1)?.read("genBasic", [ATTR]);
+            },
+        }];
+        const list = [
+            new exposes.Numeric("incident_boot_epoch", ea.STATE_GET).withLabel("Incident boot epoch")
+                .withDescription("Monotonic persisted boot counter from the onboard 7-day incident journal.")
+                .withCategory("diagnostic"),
+            new exposes.Numeric("incident_crit_count", ea.STATE_GET).withLabel("Incident critical events")
+                .withDescription("Number of stored critical/electrical events in the reserved critical journal pool (max 60).")
+                .withCategory("diagnostic"),
+            new exposes.Numeric("incident_trans_count", ea.STATE_GET).withLabel("Incident transition events")
+                .withDescription("Number of stored relay transition events in the transition journal pool (max 24).")
+                .withCategory("diagnostic"),
+            new exposes.Text("incident_last_critical", ea.STATE_GET).withLabel("Last critical incident")
+                .withDescription("Most recent critical/electrical event recorded autonomously on the socket (read-only summary).")
+                .withCategory("diagnostic"),
+            new exposes.Text("incident_status", ea.STATE_GET).withLabel("Incident journal status")
+                .withDescription("Journal clock, rollover, coalescing, and storage integrity flags.")
+                .withCategory("diagnostic"),
+        ];
+        const result = {fromZigbee, toZigbee, isModernExtend: true,
+            exposes: [(device, options) => supported(device) ? list : []]};
+        if (typeof poll === "function") {
+            result.onEvent = poll({
+                key: "bseed_incident_diagnostics",
+                defaultIntervalSeconds: 300,
+                poll: async device => {
+                    if (supported(device)) await device.getEndpoint(1)?.read("genBasic", [ATTR]);
+                },
+            }).onEvent;
+        }
+        return result;
+    },
     deviceConfig: (name, endpointName) =>
         withExposeLabel(text({
             name,
@@ -891,6 +1008,9 @@ const definitions = [
             {% endif %}
             {% if device.link_diagnostics %}
             romasku.linkDiagnostics(),
+            {% endif %}
+            {% if device.incident_diagnostics %}
+            romasku.incidentDiagnostics(),
             {% endif %}
             {% if device.has_dedicated_net_led %}
             romasku.networkIndicator("network_led", "{{first_endpoint}}"),

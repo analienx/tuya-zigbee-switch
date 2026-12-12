@@ -189,10 +189,10 @@ void relay_schedule_attribute_written(void) {
 #ifdef BSEED_INCIDENT_JOURNAL
             uint8_t rs = target && target->relay
                          ? incident_pack_relay_state(
-                             target->relay->on,
-                             relay_cluster_is_physically_on(target),
-                             target->protection_tripped, 0u,
-                             target->physical_relay_mode)
+                target->relay->on,
+                relay_cluster_is_physically_on(target),
+                target->protection_tripped, 0u,
+                target->physical_relay_mode)
                          : 0u;
             incident_journal_record(
                 hal_millis(), INCIDENT_TYPE_CONFIG_CHANGED,
@@ -280,10 +280,10 @@ bool relay_schedule_accept_time(const uint8_t *payload, uint16_t length,
         }
         uint8_t rs = target && target->relay
                      ? incident_pack_relay_state(
-                         target->relay->on,
-                         relay_cluster_is_physically_on(target),
-                         target->protection_tripped, 0u,
-                         target->physical_relay_mode)
+            target->relay->on,
+            relay_cluster_is_physically_on(target),
+            target->protection_tripped, 0u,
+            target->physical_relay_mode)
                      : 0u;
         incident_journal_set_time_anchor(now, fields[0],
                                          (int16_t)(eff_zone / 60), rs);

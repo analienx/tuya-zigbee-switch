@@ -478,13 +478,13 @@ void electrical_measurement_cluster_update(
 
 #ifdef BSEED_INCIDENT_JOURNAL
     {
-        uint32_t              now_ms = hal_millis();
-        zigbee_relay_cluster *relay  =
+        uint32_t now_ms             = hal_millis();
+        zigbee_relay_cluster *relay =
             (zigbee_relay_cluster *)cluster->protected_relay;
-        uint8_t               joined =
+        uint8_t joined =
             hal_zigbee_get_network_status() == HAL_ZIGBEE_NETWORK_JOINED ? 1u : 0u;
-        uint8_t               v_stale = 1u;
-        uint8_t               i_stale = 1u;
+        uint8_t v_stale = 1u;
+        uint8_t i_stale = 1u;
 #ifdef BSEED_PM_B28WRPVX
         if (data.voltage_fresh &&
             (uint32_t)(now_ms - data.voltage_sample_ms) < 40000u) {
@@ -501,10 +501,10 @@ void electrical_measurement_cluster_update(
                                      cluster->active_power);
         uint8_t rs = relay && relay->relay
                      ? incident_pack_relay_state(
-                         relay->relay->on,
-                         relay_cluster_is_physically_on(relay),
-                         relay->protection_tripped, 0u,
-                         relay->physical_relay_mode)
+            relay->relay->on,
+            relay_cluster_is_physically_on(relay),
+            relay->protection_tripped, 0u,
+            relay->physical_relay_mode)
                      : 0u;
         if (data.valid) {
             if (cluster->meter_seen_valid && !cluster->prev_meter_valid) {
@@ -522,8 +522,8 @@ void electrical_measurement_cluster_update(
             (data.cf_rejected != 0u || data.cf1_rejected != 0u) &&
             data.power_sample_ms != cluster->last_rej_sample_ms) {
             cluster->last_rej_sample_ms = data.power_sample_ms;
-            uint8_t  ch_mask = (data.cf_rejected ? 1u : 0u) |
-                               (data.cf1_rejected ? 2u : 0u);
+            uint8_t ch_mask = (data.cf_rejected ? 1u : 0u) |
+                              (data.cf1_rejected ? 2u : 0u);
             uint32_t raw_cnt = data.cf_rejected ? data.cf_rejected
                                                 : data.cf1_rejected;
             incident_journal_record(now_ms, INCIDENT_TYPE_METER_SATURATED,
@@ -601,7 +601,7 @@ static void elec_meas_run_overload_protection(
 #endif
 #ifdef BSEED_INCIDENT_JOURNAL
         {
-            uint8_t  rs = incident_pack_relay_state(
+            uint8_t rs = incident_pack_relay_state(
                 relay->relay->on, 0u, 1u, 0u, relay->physical_relay_mode);
             uint32_t trip_aux =
                 (uint32_t)cluster->overload.alarm |
