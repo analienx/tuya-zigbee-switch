@@ -51,6 +51,10 @@ typedef struct {
     uint16_t              last_reported_voltage;
     uint16_t              last_reported_current;
     int16_t               last_reported_power;
+#ifdef BSEED_PM_B28WRPVX
+    uint8_t               current_dirty_from_trip;
+    uint32_t              last_trip_ms;
+#endif
 } electrical_measurement_cluster_t;
 
 void elec_meas_derive_power(uint16_t voltage_cv, uint16_t current_ma,

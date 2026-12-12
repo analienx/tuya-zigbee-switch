@@ -21,6 +21,15 @@ typedef struct {
     uint32_t freq_cf;
     uint32_t freq_cf1;
     uint8_t  sel_state;
+#ifdef BSEED_PM_B28WRPVX
+    uint32_t voltage_sample_ms;
+    uint32_t current_sample_ms;
+    uint32_t power_sample_ms;
+    uint8_t  voltage_fresh;
+    uint8_t  current_fresh;
+    uint32_t cf_rejected;
+    uint32_t cf1_rejected;
+#endif
 } energy_meter_data_t;
 
 typedef enum {

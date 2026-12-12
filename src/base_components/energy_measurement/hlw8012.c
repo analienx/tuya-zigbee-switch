@@ -31,6 +31,16 @@ static uint32_t pulses_to_frequency(uint32_t pulse_count) {
     return pulse_count * (1000000u / HLW8012_SAMPLE_INTERVAL_MS);
 }
 
+#ifdef BSEED_PM_B28WRPVX
+static uint32_t scale_pulses_q16(uint32_t pulses, uint32_t mult,
+                                 uint32_t round_half) {
+    uint64_t scaled =
+        ((uint64_t)pulses * (uint64_t)mult + (uint64_t)round_half) >> 16;
+
+    return scaled > UINT32_MAX ? UINT32_MAX : (uint32_t)scaled;
+}
+#endif
+
 /* Overload protection derives power and current from these multipliers, so
  * an implausible calibration (for example "W1A1") would read a real overload
  * as near zero and silently disable the hard trip. On the dedicated PM board
@@ -223,24 +233,52 @@ static void update_measurement_handler(void *arg) {
         hal_gpio_counter_read_and_reset(dev->cf1_counter);
         dev->data.last_sample_time = now;
         dev->data.valid            = 0;
-        dev->cycle_count           = 0;
+#ifdef BSEED_PM_B28WRPVX
+        dev->data.voltage_fresh = 0;
+        dev->data.current_fresh = 0;
+        dev->data.cf_rejected   = 0;
+        dev->data.cf1_rejected  = 0;
+#endif
+        dev->cycle_count = 0;
         hal_tasks_schedule(&dev->update_task, HLW8012_SAMPLE_INTERVAL_MS);
         return;
     }
     uint32_t cf_pulses  = hal_gpio_counter_read_and_reset(dev->cf_counter);
     uint32_t cf1_pulses = hal_gpio_counter_read_and_reset(dev->cf1_counter);
 
+#ifdef BSEED_PM_B28WRPVX
+    dev->data.cf_rejected  = 0;
+    dev->data.cf1_rejected = 0;
+    if (cf_pulses > HLW8012_MAX_SANE_PULSES) {
+        dev->data.cf_rejected = cf_pulses;
+        cf_pulses             = 0;
+    }
+    if (cf1_pulses > HLW8012_MAX_SANE_PULSES) {
+        dev->data.cf1_rejected = cf1_pulses;
+        cf1_pulses             = 0;
+    }
+#else
     if (cf_pulses > HLW8012_MAX_SANE_PULSES)
         cf_pulses = 0;
     if (cf1_pulses > HLW8012_MAX_SANE_PULSES)
         cf1_pulses = 0;
+#endif
 
     dev->data.freq_cf  = pulses_to_frequency(cf_pulses);
     dev->data.freq_cf1 = pulses_to_frequency(cf1_pulses);
-    dev->data.power    =
+#ifdef BSEED_PM_B28WRPVX
+    uint32_t scaled_power =
+        scale_pulses_q16(cf_pulses, dev->cal.power_multiplier,
+                         HLW8012_FIXED_POINT_SCALE / 2u);
+    dev->data.power           = scaled_power > INT16_MAX ? INT16_MAX
+                                                        : (int16_t)scaled_power;
+    dev->data.power_sample_ms = now;
+#else
+    dev->data.power =
         (int16_t)(((uint32_t)cf_pulses * dev->cal.power_multiplier +
                    HLW8012_FIXED_POINT_SCALE / 2) /
                   HLW8012_FIXED_POINT_SCALE);
+#endif
 
     /* Hardware-proven predecessor semantics: every valid CF sample contributes
      * to energy. PM fix1 intentionally contains no fundamental no-load
@@ -257,16 +295,36 @@ static void update_measurement_handler(void *arg) {
         uint8_t reading_voltage =
             dev->sel_inverted ? !dev->data.sel_state : dev->data.sel_state;
         if (reading_voltage) {
+#ifdef BSEED_PM_B28WRPVX
+            uint32_t scaled_voltage =
+                scale_pulses_q16(cf1_pulses, dev->cal.voltage_multiplier, 0u);
+            dev->data.voltage = scaled_voltage > UINT16_MAX
+                                ? UINT16_MAX
+                                : (uint16_t)scaled_voltage;
+            dev->data.voltage_sample_ms = now;
+            dev->data.voltage_fresh     = 1;
+#else
             dev->data.voltage =
                 (uint16_t)(((uint32_t)cf1_pulses *
                             dev->cal.voltage_multiplier) /
                            HLW8012_FIXED_POINT_SCALE);
+#endif
             dev->data.cal_pulses_voltage = cf1_pulses;
         } else {
+#ifdef BSEED_PM_B28WRPVX
+            uint32_t scaled_current =
+                scale_pulses_q16(cf1_pulses, dev->cal.current_multiplier, 0u);
+            dev->data.current = scaled_current > UINT16_MAX
+                                ? UINT16_MAX
+                                : (uint16_t)scaled_current;
+            dev->data.current_sample_ms = now;
+            dev->data.current_fresh     = 1;
+#else
             dev->data.current =
                 (uint16_t)(((uint32_t)cf1_pulses *
                             dev->cal.current_multiplier) /
                            HLW8012_FIXED_POINT_SCALE);
+#endif
             dev->data.cal_pulses_current = cf1_pulses;
         }
     }
@@ -317,7 +375,20 @@ static int32_t hlw8012_meter_get_instant_power(void *ctx) {
     if (elapsed < 1000u)
         return dev->data.power;
 
-    uint32_t partial     = hal_gpio_counter_read(dev->cf_counter);
+    uint32_t partial = hal_gpio_counter_read(dev->cf_counter);
+#ifdef BSEED_PM_B28WRPVX
+    uint32_t pulses_full =
+        partial > UINT32_MAX / HLW8012_SAMPLE_INTERVAL_MS
+        ? HLW8012_MAX_SANE_PULSES
+        : (partial * HLW8012_SAMPLE_INTERVAL_MS) / elapsed;
+    if (pulses_full > HLW8012_MAX_SANE_PULSES)
+        pulses_full = HLW8012_MAX_SANE_PULSES;
+
+    uint32_t scaled_power =
+        scale_pulses_q16(pulses_full, dev->cal.power_multiplier,
+                         HLW8012_FIXED_POINT_SCALE / 2u);
+    return scaled_power > INT16_MAX ? INT16_MAX : (int32_t)scaled_power;
+#else
     uint32_t pulses_full =
         (partial * HLW8012_SAMPLE_INTERVAL_MS) / elapsed;
     if (pulses_full > HLW8012_MAX_SANE_PULSES)
@@ -326,6 +397,7 @@ static int32_t hlw8012_meter_get_instant_power(void *ctx) {
     return (int32_t)((pulses_full * dev->cal.power_multiplier +
                       HLW8012_FIXED_POINT_SCALE / 2) /
                      HLW8012_FIXED_POINT_SCALE);
+#endif
 }
 
 static void hlw8012_meter_get_data(void *ctx, energy_meter_data_t *data) {
@@ -344,6 +416,15 @@ static void hlw8012_meter_get_data(void *ctx, energy_meter_data_t *data) {
     data->freq_cf1  = dev->data.freq_cf1;
     data->sel_state = dev->data.sel_state;
     data->valid     = dev->data.valid;
+#ifdef BSEED_PM_B28WRPVX
+    data->voltage_sample_ms = dev->data.voltage_sample_ms;
+    data->current_sample_ms = dev->data.current_sample_ms;
+    data->power_sample_ms   = dev->data.power_sample_ms;
+    data->voltage_fresh     = dev->data.voltage_fresh;
+    data->current_fresh     = dev->data.current_fresh;
+    data->cf_rejected       = dev->data.cf_rejected;
+    data->cf1_rejected      = dev->data.cf1_rejected;
+#endif
 }
 
 static void hlw8012_meter_reset_energy(void *ctx) {
@@ -370,6 +451,10 @@ void hlw8012_tick(hlw8012_t *dev) {
         return;
 
     dev->data.valid = 0;
+#ifdef BSEED_PM_B28WRPVX
+    dev->data.voltage_fresh = 0;
+    dev->data.current_fresh = 0;
+#endif
     if (!dev->sample_stale) {
         dev->sample_stale = 1;
         if (dev->sample_stalls != UINT32_MAX)
