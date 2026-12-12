@@ -12,7 +12,7 @@
 * ZCL short octet string length, followed by version, count and entries. */
 extern uint8_t  relay_schedule_attribute[RELAY_SCHEDULE_CAPACITY];
 extern uint32_t relay_schedule_holdover;
-#define RELAY_SCHEDULE_HOLDOVER_ATTR    0xff06
+#define RELAY_SCHEDULE_HOLDOVER_ATTR       0xff06
 #ifdef BSEED_INCIDENT_JOURNAL
 #define RELAY_SCHEDULE_TIME_SYNC_ALWAYS    1
 #else
