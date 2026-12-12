@@ -50,7 +50,18 @@ def test_candidate_package_preserves_verified_native_payloads(tmp_path, monkeypa
                      'sha256': hashlib.sha256(ota).hexdigest()})
     report = {'sourceCommit': 'a' * 40, 'artifacts': rows[:2],
               'nonpmArtifacts': rows[2:], 'publicActions': {}}
-    metadata = package_candidates(report, tmp_path)
+    matrix = tmp_path / 'ROLE_MATRIX.json'
+    matrix.write_text(json.dumps({'sourceCommit': report['sourceCommit']}))
+    metadata = package_candidates(report, tmp_path, matrix)
+    package = tmp_path / 'flash-candidates'
+    assert (package / 'pm-role-matrix.json').read_bytes() == matrix.read_bytes()
+    manifest = json.loads((package / 'zigbee2mqtt/converter-release.json').read_text())
+    assert manifest['source_commit'] == report['sourceCommit']
+    assert 'incident_last_critical' in manifest['capabilities']
+    assert manifest['sha256'] == metadata['companionSha256']['zigbee2mqtt/switch_custom.js']
+    assert 'zigbee2mqtt/bseed_incident.js' in metadata['companionSha256']
+    for name, digest in metadata['companionSha256'].items():
+        assert hashlib.sha256((package / name).read_bytes()).hexdigest() == digest
     assert len(metadata['entries']) == 4
     for entry, row in zip(metadata['entries'], rows):
         folder = tmp_path / 'flash-candidates' / entry['variant']

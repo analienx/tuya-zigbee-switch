@@ -141,11 +141,19 @@ def sealed_artifact(artifacts, board, role, cand, registry):
     if not package_path.is_file():
         raise CanaryError('Artifacts directory lacks CANDIDATE_PACKAGE.json')
     variant = '%s-%s' % (board, ROLE_KEYS[role])
-    entries = [e for e in json.loads(package_path.read_text(encoding='utf8')).get('entries', [])
+    package = json.loads(package_path.read_text(encoding='utf8'))
+    entries = [e for e in package.get('entries', [])
                if e.get('variant') == variant]
     if len(entries) != 1:
         raise CanaryError('Candidate package has no unique %s entry' % variant)
     entry = entries[0]
+    # CI stores provenance at the package root. Older private bundles may
+    # repeat it on each entry. Never mix two different release revisions.
+    source = package.get('sourceCommit', entry.get('sourceCommit'))
+    if (not isinstance(source, str) or not re.fullmatch('[a-f0-9]{40}', source)
+            or entry.get('sourceCommit', source) != source):
+        raise CanaryError('Missing or inconsistent candidate source commit')
+    entry = dict(entry, sourceCommit=source)
     if (entry.get('build'), entry.get('imageType'), entry.get('fileVersion')) != (
             cand['build'], cand['type'], cand['version']):
         raise CanaryError('Package %s is not the current release candidate %s' % (
@@ -158,10 +166,24 @@ def sealed_artifact(artifacts, board, role, cand, registry):
         raise CanaryError('Candidate %s is not sealed in the identity registry' % cand['build'])
     if sha512 != sealed[0]['sha512'] or sha512 != entry.get('otaSha512'):
         raise CanaryError('Artifact bytes differ from the sealed registry identity')
+    if hashlib.sha256(data).hexdigest() != entry.get('otaSha256'):
+        raise CanaryError('Candidate SHA-256 differs from verified OTA bytes')
     header = parse_ota_header(data)
     if (header['manufacturer_code'], header['image_type'], header['file_version']) != (
             4417, cand['type'], cand['version']):
         raise CanaryError('OTA header does not match the sealed identity')
+    matrix_path = Path(artifacts) / 'pm-role-matrix.json'
+    matrix_digest = package.get('companionSha256', {}).get(matrix_path.name)
+    if board == 'pm' and (matrix_digest or matrix_path.exists()):
+        if not matrix_path.is_file() or hashlib.sha256(matrix_path.read_bytes()).hexdigest() != matrix_digest:
+            raise CanaryError('Missing or changed packaged PM role matrix')
+        matrix = json.loads(matrix_path.read_text(encoding='utf8'))
+        matches = [row for row in matrix.get('artifacts', []) if row.get('role') == role]
+        if (matrix.get('sourceCommit') != source or matrix.get('compiledBothRoles') is not True
+                or matrix.get('reproducedBothRoles') is not True or matrix.get('hardwareAcceptance') is not False
+                or len(matches) != 1 or matches[0].get('sha256') != entry['otaSha256']
+                or matches[0].get('build') != cand['build'] or matches[0].get('imageType') != cand['type']):
+            raise CanaryError('Packaged PM role matrix differs from the verified candidate')
     return data, entry
 
 
@@ -477,16 +499,19 @@ def build_profile(site, name, artifacts, registry=None, live=None):
                 raise CanaryError('PM Router canary requires a pm_settings_baseline capture')
             profile['pm_settings_baseline'] = str(outside_repo(
                 device['pm_settings_baseline'], 'pm_settings_baseline'))
+            client = candidate('pm', 'EndDevice')
+            _, paired = sealed_artifact(artifacts, 'pm', 'EndDevice', client, registry)
+            if paired['sourceCommit'] != entry['sourceCommit']:
+                raise CanaryError('PM Router and Client have different source commits')
             matrix = {'hardwareAcceptance': False, 'compiledBothRoles': True,
-                      'sourceCommit': entry.get('sourceCommit'),
-                      'artifacts': [{'role': r, 'build': candidate('pm', r)['build'],
-                                     'imageType': candidate('pm', r)['type'],
-                                     'sha256': sealed_artifact(artifacts, 'pm', r,
-                                                               candidate('pm', r),
-                                                               registry)[1]['otaSha256']}
-                                    for r in ('Router', 'EndDevice')]}
+                      'sourceCommit': entry['sourceCommit'],
+                      'artifacts': [{'role': r, 'build': e['build'], 'imageType': e['imageType'],
+                                     'sha256': e['otaSha256']}
+                                    for r, e in (('Router', entry), ('EndDevice', paired))]}
             matrix_path = workdir / 'pm_router_matrix.json'
-            write_once(matrix_path, (json.dumps(matrix, indent=2) + '\n').encode('utf8'))
+            packaged = Path(artifacts) / 'pm-role-matrix.json'
+            write_once(matrix_path, packaged.read_bytes() if packaged.is_file() else
+                       (json.dumps(matrix, indent=2) + '\n').encode('utf8'))
             profile['pm_router_matrix_evidence'] = str(matrix_path)
     else:
         if not device.get('relay_physical_mode'):

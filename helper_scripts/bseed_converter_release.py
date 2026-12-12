@@ -12,11 +12,14 @@ from pathlib import Path
 import re
 
 SUPPORTED_Z2M_MAJOR_MINOR = "2.14"
+INCIDENT_MARKERS = ("romasku.incidentDiagnostics()", "incident_boot_epoch", "incident_last_critical",
+                    "incident_status", "const ATTR = 0xff14;")
 REQUIRED_MARKERS = (
     "bseed_pm_sample_time_ms",
     "bseed_pm_sample_power_w",
     "bseed_pm_telemetry_quarantine",
     "bseedSocketRelayOnOff",
+    *INCIDENT_MARKERS,
 )
 REQUIRED_PM_BUILDS = (
     "1.2.5-bseedcli15",
