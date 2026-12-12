@@ -375,9 +375,14 @@ void relay_cluster_toggle(zigbee_relay_cluster *cluster) {
 
 void relay_cluster_protection_trip(zigbee_relay_cluster *cluster) {
     cluster->protection_tripped = 1;
+#ifdef BSEED_PM_B28WRPVX
     relay_drive_physical(cluster->relay, 0);
     /* The state callback can report attributes and compact flash synchronously. */
     relay_cluster_set_virtual_state(cluster, 0);
+#else
+    relay_cluster_set_virtual_state(cluster, 0);
+    relay_drive_physical(cluster->relay, 0);
+#endif
     sync_indicator_led(cluster);
 }
 
