@@ -59,7 +59,9 @@ COMMON_TESTS = ('tests/test_unified_pm_v8.py', 'tests/test_pm_cluster_layout_gua
                 'tests/test_bseed_pm_role_audit.py', 'tests/test_bseed_pm_provision.py',
                 'tests/test_bseed_pm_fleet_audit.py', 'tests/test_live_bseed_pm_metering.py',
                 'tests/test_bseed_pm_ota_recovery_cross_role.py',
-                'tests/test_bseed_ota_abort_forensics.py')
+                'tests/test_bseed_ota_abort_forensics.py',
+                'tests/test_bseed_overload_trip.py',
+                'tests/test_bseed_pm_causality_audit.py')
 ROLE_TESTS = {'Router': ('tests/test_bseed_pm_v8_release.py',
                          'tests/test_bseed_golden_role_distribution.py'),
               'EndDevice': ('tests/test_bseed_mains_client.py',
