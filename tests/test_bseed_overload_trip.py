@@ -1,5 +1,6 @@
 """Overload trips physically de-energize in every relay mode; GPIO proves it."""
 from pathlib import Path
+import os
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,6 +18,12 @@ def test_protection_uses_physical_state_and_cuts_in_all_modes(tmp_path):
 uint8_t allow_simultaneous_latching_pulses;
 static uint8_t gpio_level[16];
 static unsigned gpio_writes;
+static unsigned trip_writes, trip_notifications;
+static int observing_trip;
+static void observe_trip_callback(void) {
+    if (observing_trip)
+        assert(gpio_level[RELAY_PIN] == EXPECTED_GPIO_DURING_CALLBACK);
+}
 void hal_gpio_init_output(hal_gpio_pin_t pin, hal_gpio_pull_t pull, uint8_t v) {
     (void)pull; gpio_level[pin & 15] = v ? 1 : 0; gpio_writes++;
 }
@@ -29,11 +36,22 @@ hal_nvm_status_t hal_nvm_read(uint8_t item, uint16_t size, uint8_t *data) {
     (void)item; (void)size; (void)data; return HAL_NVM_NOT_FOUND;
 }
 hal_nvm_status_t hal_nvm_write(uint8_t item, uint16_t size, uint8_t *data) {
-    (void)item; (void)size; (void)data; return HAL_NVM_SUCCESS;
+    (void)item; (void)size; (void)data;
+    if (observing_trip) {
+        observe_trip_callback();
+        trip_writes++;
+        /* Even a failed synchronous commit must follow the cut. */
+        return HAL_NVM_ERROR;
+    }
+    return HAL_NVM_SUCCESS;
 }
 hal_nvm_status_t hal_nvm_delete(uint8_t item) { (void)item; return HAL_NVM_SUCCESS; }
 void hal_zigbee_notify_attribute_changed(uint8_t ep, uint16_t cl, uint16_t at) {
     (void)ep; (void)cl; (void)at;
+    if (observing_trip) {
+        observe_trip_callback();
+        trip_notifications++;
+    }
 }
 void led_on(led_t *led) { (void)led; }
 void led_off(led_t *led) { (void)led; }
@@ -73,6 +91,19 @@ static overload_action_t monitor(uint32_t now_ms, int32_t power_w) {
 }
 
 int main(void) {
+    const uint8_t restore_modes[] = {ZCL_START_UP_ONOFF_SET_ONOFF_TOGGLE,
+        ZCL_START_UP_ONOFF_SET_ONOFF_TO_PREVIOUS};
+    for (unsigned i = 0; i < sizeof restore_modes; i++) {
+        setup(ZCL_ONOFF_PHYSICAL_RELAY_MODE_ATTACHED, 1, restore_modes[i]);
+        relay.on_change = (relay_callback_t)relay_cluster_on_relay_change;
+        relay.callback_param = &cluster;
+        trip_writes = trip_notifications = 0;
+        observing_trip = 1;
+        relay_cluster_protection_trip(&cluster);
+        observing_trip = 0;
+        assert(trip_writes == 1 && trip_notifications == 2);
+        assert(!gpio_level[RELAY_PIN] && !relay.on && cluster.protection_tripped);
+    }
     static const uint8_t modes[3] = {ZCL_ONOFF_PHYSICAL_RELAY_MODE_ATTACHED,
         ZCL_ONOFF_PHYSICAL_RELAY_MODE_DETACHED_ON,
         ZCL_ONOFF_PHYSICAL_RELAY_MODE_DETACHED_OFF};
@@ -214,9 +245,14 @@ int main(void) {
 }
 '''
     binary = tmp_path / 'overload-trip-test'
+    # The historical replay job supplies a separately checked-out sealed source.
+    # Ordinary test runs always require the candidate's output to be OFF.
+    baseline = os.environ.get('BSEED_TRIP_BASELINE')
+    source = Path(baseline) if baseline else ROOT
     subprocess.run(['cc', '-std=c99', '-DHAL_STUB', '-DBSEED_PM_B28WRPVX=1',
+                    f'-DEXPECTED_GPIO_DURING_CALLBACK={int(bool(baseline))}',
                     '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
-                    '-I', str(ROOT / 'src'), '-x', 'c', '-', '-o', str(binary)],
+                    '-I', str(source / 'src'), '-x', 'c', '-', '-o', str(binary)],
                    input=code, text=True, check=True)
     subprocess.run([str(binary)], check=True, timeout=5)
     elec = (ROOT / 'src/zigbee/electrical_measurement_cluster.c').read_text()

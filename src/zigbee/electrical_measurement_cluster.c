@@ -458,14 +458,35 @@ static void elec_meas_run_overload_protection(
     if (!relay || !data->valid)
         return;
 
-    int32_t           power     = energy_meter_get_instant_power(cluster->meter);
-    uint8_t           energized = relay_cluster_is_physically_on(relay);
-    overload_action_t action    = overload_protection_check(
-        &cluster->overload, hal_millis(), data->voltage, data->current,
+    int32_t  power      = energy_meter_get_instant_power(cluster->meter);
+    uint8_t  energized  = relay_cluster_is_physically_on(relay);
+    uint32_t now_ms     = hal_millis();
+    uint16_t current_ma = data->current;
+
+#ifdef BSEED_PM_B28WRPVX
+    if (cluster->current_dirty_from_trip) {
+        if (data->current_fresh &&
+            (int32_t)(data->current_sample_ms - cluster->last_trip_ms) >=
+            (int32_t)5000) {
+            cluster->current_dirty_from_trip = 0;
+        } else if (energized) {
+            current_ma = 0;
+        }
+    }
+#endif
+
+    overload_action_t action = overload_protection_check(
+        &cluster->overload, now_ms, data->voltage, current_ma,
         power, energized, relay->startup_mode);
 
     if (action == OVERLOAD_ACTION_TURN_OFF && energized) {
         relay_cluster_protection_trip(relay);
+#ifdef BSEED_PM_B28WRPVX
+        if (data->current_fresh) {
+            cluster->current_dirty_from_trip = 1;
+            cluster->last_trip_ms            = now_ms;
+        }
+#endif
     } else if (action == OVERLOAD_ACTION_TURN_ON && !energized) {
         relay_cluster_protection_rearm(relay);
     }
