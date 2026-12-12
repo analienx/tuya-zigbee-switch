@@ -6,13 +6,13 @@ import struct
 
 from bseed_ota_identity import IdentityError, parse_ota_header, require_embedded_string
 
-# Weekly relay schedule candidate set (2026-12-01).
-CLIENT = {'role': 'EndDevice', 'build': '1.2.5-bseedcli28',
-          'version': 0x12053027, 'type': 65024, 'artifact': 'forward.ota',
-          'date': '20261201'}
-ROUTER = {'role': 'Router', 'build': '1.2.5-bseedr25',
-          'version': 0x12053027, 'type': 43556, 'artifact': 'forward.ota',
-          'date': '20261201'}
+# Protection trip ordering candidate. Hosted allocation run 48965195105.
+CLIENT = {'role': 'EndDevice', 'build': '1.2.5-bseedcli29',
+          'version': 0x12053028, 'type': 65024, 'artifact': 'forward.ota',
+          'date': '20261212'}
+ROUTER = {'role': 'Router', 'build': '1.2.5-bseedr26',
+          'version': 0x12053028, 'type': 43556, 'artifact': 'forward.ota',
+          'date': '20261212'}
 CANDIDATES = {'client': CLIENT, 'router': ROUTER}
 RELEASE_DATE = '20261003'  # Immutable input for this candidate set, not wall-clock build time.
 PM_OTA_MAX_BYTES = 0x34000  # Telink V3.7.2.0, 512 KiB layout, no bootloader.

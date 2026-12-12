@@ -21,6 +21,8 @@ a local time and the relay action in Zigbee2MQTT.
 | Router `1.2.5-bseedr25` | Router `1.1.3-bseedr22` |
 | Mains Client `1.2.5-bseedcli28` | Mains Client `1.1.3-bseedc20` |
 
+The PM trip-ordering candidates `1.2.5-bseedr26` and `1.2.5-bseedcli29` await hardware acceptance.
+
 - **No Home Assistant automation required for execution:** after clock synchronization,
   the socket runs its saved schedule locally, with up to 18 hours of clock holdover
   if its network is unavailable.
