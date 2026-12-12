@@ -55,6 +55,14 @@ typedef struct {
     uint8_t               current_dirty_from_trip;
     uint32_t              last_trip_ms;
 #endif
+#ifdef BSEED_INCIDENT_JOURNAL
+    uint8_t               prev_meter_valid;
+    uint8_t               meter_seen_valid;
+    uint32_t              last_rej_sample_ms;
+    uint32_t              last_unexp_i_sample_ms;
+    uint8_t               unexp_i_streak;
+    uint8_t               unexp_i_logged;
+#endif
 } electrical_measurement_cluster_t;
 
 void elec_meas_derive_power(uint16_t voltage_cv, uint16_t current_ma,

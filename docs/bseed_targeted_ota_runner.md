@@ -66,6 +66,11 @@ only with `--flash` and the exact IEEE, `flash` (which re-interviews, provisions
 PM and runs the postflash checks) and `status`. It stops at the first failing
 stage and never retries; the network-wide OTA lock still applies.
 
+For the reviewed PM incident recorder, use the finalization artifact for the sealed PR head. Its `CANDIDATE_PACKAGE.json` identifies the source commit and hashes. The canary checks both OTA digests and the sealed registry identity. The package also carries `pm-role-matrix.json` and three files under `zigbee2mqtt/`. Keep these out of the OTA index.
+
+- `switch_custom.js` is the external converter. `converter-release.json` records its commit, checksum and capabilities. The deployed-converter check still requires the PM metering contract. An `INCIDENT_SUMMARY_UNAVAILABLE` warning means the deployed file lacks the new summary markers.
+- `bseed_incident.js` is an optional external extension for [journal collection](bseed_pm_incident_recorder.md). Firmware transfer does not require the extension. Installing either component or restarting Zigbee2MQTT is a separate live-service action.
+
 Copy `docs/bseed_canary_site.example.json` to a private path and list each
 socket once (IEEE, board `pm`/`nonpm`, current role and build, expected relay
 state; PM Routers need a settings baseline from `--mode audit-pm`, non-PM

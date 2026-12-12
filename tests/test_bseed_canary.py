@@ -28,13 +28,13 @@ def make_artifacts(tmp_path, board):
         (artifacts / variant).mkdir(parents=True)
         (artifacts / variant / 'firmware.ota').write_bytes(data)
         entries.append({'variant': variant, 'build': cand['build'], 'imageType': cand['type'],
-                        'fileVersion': cand['version'], 'sourceCommit': 'f' * 40,
+                        'fileVersion': cand['version'],
                         'otaSha256': hashlib.sha256(data).hexdigest(),
                         'otaSha512': hashlib.sha512(data).hexdigest()})
         registry[cand['type']] = {'versions': [{
             'file_version': cand['version'], 'version_str': cand['build'],
             'sha512': hashlib.sha512(data).hexdigest()}]}
-    (artifacts / 'CANDIDATE_PACKAGE.json').write_text(json.dumps({'entries': entries}))
+    (artifacts / 'CANDIDATE_PACKAGE.json').write_text(json.dumps({'entries': entries, 'sourceCommit': 'f' * 40}))
     return artifacts, registry
 
 
@@ -80,6 +80,7 @@ def test_profile_derived_from_sealed_candidate_passes_campaign_validation(tmp_pa
         matrix = json.loads(Path(profile['pm_router_matrix_evidence']).read_text())
         assert {a['role'] for a in matrix['artifacts']} == {'Router', 'EndDevice'}
         assert matrix['hardwareAcceptance'] is False
+        assert matrix['sourceCommit'] == 'f' * 40
     # Re-planning the same candidate is idempotent.
     assert canary.build_profile(site, 'Canary', artifacts, registry)[0] == path
 
@@ -434,3 +435,37 @@ def test_historical_successor_requires_fresh_live_identity(tmp_path):
     site['lock_search_roots'] = [str(scratch)]
     write_lock(scratch / 'old', 'update_error')
     assert not canary.discover(site, 'Canary', live=None)['eligible']
+
+
+@pytest.mark.parametrize('field,value,reason', [
+    ('sourceCommit', 'b' * 40, 'source commit'),
+    ('otaSha256', '0' * 64, 'SHA-256'),
+])
+def test_router_plan_rejects_inconsistent_paired_client(tmp_path, field, value, reason):
+    artifacts, registry = make_artifacts(tmp_path, 'pm')
+    package = artifacts / 'CANDIDATE_PACKAGE.json'
+    data = json.loads(package.read_text())
+    next(row for row in data['entries'] if row['variant'] == 'pm-client')[field] = value
+    package.write_text(json.dumps(data))
+    with pytest.raises(canary.CanaryError, match=reason):
+        canary.build_profile(make_site(tmp_path, 'pm', 'Router'), 'Canary', artifacts, registry)
+
+
+def test_canary_preserves_runner_matrix_and_rejects_tampering(tmp_path):
+    artifacts, registry = make_artifacts(tmp_path, 'pm')
+    package_path = artifacts / 'CANDIDATE_PACKAGE.json'
+    package = json.loads(package_path.read_text())
+    matrix = dict(sourceCommit=package['sourceCommit'], compiledBothRoles=True, reproducedBothRoles=True,
+                  hardwareAcceptance=False, artifacts=[
+                      dict(role=role, imageType=row['imageType'], build=row['build'], sha256=row['otaSha256'])
+                      for role, row in zip(('Router', 'EndDevice'), package['entries'])])
+    path = artifacts / 'pm-role-matrix.json'
+    path.write_text(json.dumps(matrix))
+    package['companionSha256'] = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()}
+    package_path.write_text(json.dumps(package))
+    site = make_site(tmp_path, 'pm', 'Router')
+    _, profile = canary.build_profile(site, 'Canary', artifacts, registry)
+    assert Path(profile['pm_router_matrix_evidence']).read_bytes() == path.read_bytes()
+    path.write_text('{}')
+    with pytest.raises(canary.CanaryError, match='changed packaged PM role matrix'):
+        canary.build_profile(site, 'Canary', artifacts, registry)
