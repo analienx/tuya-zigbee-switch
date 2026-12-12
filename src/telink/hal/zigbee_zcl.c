@@ -55,10 +55,12 @@ static cluster_registerFunc_t get_register_func_by_cluster_id(u16 cluster_id) {
     if (cluster_id == ZCL_CLUSTER_GEN_BASIC) {
         return zcl_basic_register;
     }
+#ifndef BSEED_PM_B28WRPVX
     if (cluster_id == ZCL_CLUSTER_GEN_POWER_CFG ||
         cluster_id == ZCL_CLUSTER_POWER_CFG) {
         return zcl_powerCfg_register;
     }
+#endif
     if (cluster_id == ZCL_CLUSTER_GEN_IDENTIFY) {
         return zcl_identify_register;
     }
@@ -77,15 +79,19 @@ static cluster_registerFunc_t get_register_func_by_cluster_id(u16 cluster_id) {
     if (cluster_id == ZCL_CLUSTER_GEN_MULTISTATE_INPUT_BASIC) {
         return zcl_multistate_input_register;
     }
+#ifndef BSEED_PM_B28WRPVX
     if (cluster_id == ZCL_CLUSTER_CLOSURES_WINDOW_COVERING) {
         return zcl_windowCovering_register;
     }
     if (cluster_id == 0xFC01) { // Cover Switch Config
         return zcl_cover_switch_config_register;
     }
+#endif
+#if !defined(BSEED_PM_B28WRPVX) || defined(END_DEVICE)
     if (cluster_id == ZCL_CLUSTER_GEN_POLL_CONTROL) {
         return zcl_pollCtrl_register;
     }
+#endif
     if (cluster_id == ZCL_CLUSTER_MS_ELECTRICAL_MEASUREMENT) {
 #ifdef BSEED_PM_B28WRPVX
         return zcl_electricalMeasure_register;
@@ -148,6 +154,7 @@ static status_t cmd_callback_on_off(zclIncomingAddrInfo_t *pAddrInfo, u8 cmdId,
                         pInMsg->pData, pInMsg->dataLen);
 }
 
+#ifndef BSEED_PM_B28WRPVX
 static status_t cmd_callback_window_covering(zclIncomingAddrInfo_t *pAddrInfo,
                                              u8 cmdId, void *cmdPayload) {
     zclIncoming_t *pInMsg = cmd_incoming_from_addr_info(pAddrInfo);
@@ -155,6 +162,8 @@ static status_t cmd_callback_window_covering(zclIncomingAddrInfo_t *pAddrInfo,
     return cmd_callback(pAddrInfo->dstEp, ZCL_CLUSTER_CLOSURES_WINDOW_COVERING,
                         cmdId, pInMsg->pData, pInMsg->dataLen);
 }
+
+#endif
 
 static status_t cmd_callback_level_control(zclIncomingAddrInfo_t *pAddrInfo,
                                            u8 cmdId, void *cmdPayload) {
@@ -164,6 +173,7 @@ static status_t cmd_callback_level_control(zclIncomingAddrInfo_t *pAddrInfo,
                         pInMsg->pData, pInMsg->dataLen);
 }
 
+#if !defined(BSEED_PM_B28WRPVX) || defined(END_DEVICE)
 static status_t cmd_callback_poll_control(zclIncomingAddrInfo_t *pAddrInfo,
                                           u8 cmdId, void *cmdPayload) {
     zclIncoming_t *pInMsg = cmd_incoming_from_addr_info(pAddrInfo);
@@ -171,6 +181,8 @@ static status_t cmd_callback_poll_control(zclIncomingAddrInfo_t *pAddrInfo,
     return cmd_callback(pAddrInfo->dstEp, ZCL_CLUSTER_GEN_POLL_CONTROL, cmdId,
                         pInMsg->pData, pInMsg->dataLen);
 }
+
+#endif
 
 static cluster_forAppCb_t get_cmd_callback_by_cluster_id(u16 cluster_id) {
     if (cluster_id == ZCL_CLUSTER_GEN_BASIC) {
@@ -182,12 +194,16 @@ static cluster_forAppCb_t get_cmd_callback_by_cluster_id(u16 cluster_id) {
     if (cluster_id == ZCL_CLUSTER_GEN_ON_OFF) { // On/Off cluster
         return cmd_callback_on_off;
     }
+#ifndef BSEED_PM_B28WRPVX
     if (cluster_id == ZCL_CLUSTER_CLOSURES_WINDOW_COVERING) {
         return cmd_callback_window_covering;
     }
+#endif
+#if !defined(BSEED_PM_B28WRPVX) || defined(END_DEVICE)
     if (cluster_id == ZCL_CLUSTER_GEN_POLL_CONTROL) {
         return cmd_callback_poll_control;
     }
+#endif
     return NULL;
 }
 

@@ -83,10 +83,14 @@ uint8_t switch_clusters_cnt = 0;
 zigbee_relay_cluster relay_clusters[4];
 uint8_t relay_clusters_cnt = 0;
 
+#ifndef BSEED_PM_B28WRPVX
 zigbee_cover_switch_cluster cover_switch_clusters[3];
+#endif
 uint8_t cover_switch_clusters_cnt = 0;
 
+#ifndef BSEED_PM_B28WRPVX
 zigbee_cover_cluster cover_clusters[3];
+#endif
 uint8_t cover_clusters_cnt = 0;
 
 hal_zigbee_cluster  clusters[32];
@@ -216,10 +220,12 @@ void parse_config() {
             for (int i = 0; i < buttons_cnt; i++) {
                 buttons[i].debounce_delay_ms = debounce_ms;
             }
+#ifndef BSEED_PM_B28WRPVX
         } else if (entry[0] == 'B' && entry[1] == 'T') {
             hal_gpio_pin_t pin = hal_gpio_parse_pin(entry + 2);
             battery.pin = pin;
             battery_init(&battery);
+#endif
         } else if (entry[0] == 'B') {
             hal_gpio_pin_t  pin  = hal_gpio_parse_pin(entry + 1);
             hal_gpio_pull_t pull = hal_gpio_parse_pull(entry + 3);
@@ -330,6 +336,7 @@ void parse_config() {
             relay_clusters[relay_clusters_cnt].relay     = &relays[relays_cnt];
             relays_cnt++;
             relay_clusters_cnt++;
+#ifndef BSEED_PM_B28WRPVX
         } else if (entry[0] == 'X') {
             hal_gpio_pin_t  open_pin  = hal_gpio_parse_pin(entry + 1);
             hal_gpio_pin_t  close_pin = hal_gpio_parse_pin(entry + 3);
@@ -377,6 +384,7 @@ void parse_config() {
             cover_clusters[cover_clusters_cnt].close_relay = close_relay;
             cover_clusters[cover_clusters_cnt].cover_idx   = cover_clusters_cnt;
             cover_clusters_cnt++;
+#endif
         } else if (entry[0] == 'i') {
             uint32_t image_type = parse_int(entry + 1);
             hal_zigbee_set_image_type(image_type);
@@ -453,10 +461,12 @@ void parse_config() {
     hal_ota_cluster_setup(&endpoints[0].clusters[endpoints[0].cluster_count]);
     endpoints[0].cluster_count++;
 
+#ifndef BSEED_PM_B28WRPVX
     if (battery.pin != HAL_INVALID_PIN) {
         static zigbee_battery_cluster battery_cluster;
         battery_cluster_add_to_endpoint(&battery_cluster, &endpoints[0]);
     }
+#endif
 
 #ifdef END_DEVICE
     static zigbee_poll_control_cluster poll_ctrl_cluster;
@@ -498,6 +508,7 @@ void parse_config() {
                                                            &relay_clusters[0]);
     }
 
+#ifndef BSEED_PM_B28WRPVX
     int cover_switch_base = switch_clusters_cnt + relay_clusters_cnt;
     for (int index = 0; index < cover_switch_clusters_cnt; index++) {
         if (cover_switch_base + index != 0) {
@@ -518,6 +529,7 @@ void parse_config() {
         cover_cluster_add_to_endpoint(&cover_clusters[index],
                                       &endpoints[cover_base + index]);
     }
+#endif
 
     hal_zigbee_init(endpoints, total_endpoints);
     while (cursor != (char *)device_config_str.data) {
