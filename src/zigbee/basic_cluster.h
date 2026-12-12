@@ -5,30 +5,17 @@
 
 #include <stddef.h>
 
-#ifdef BSEED_LINK_POLICY
-#define BASIC_CLUSTER_LINK_ATTRS        1
-#else
-#define BASIC_CLUSTER_LINK_ATTRS        0
-#endif
-#ifdef LED_DIMMING
-#define BASIC_CLUSTER_LED_ATTRS         1
-#else
-#define BASIC_CLUSTER_LED_ATTRS         0
-#endif
-#ifdef BSEED_INCIDENT_JOURNAL
-#define BASIC_CLUSTER_INCIDENT_ATTRS    2
-#else
-#define BASIC_CLUSTER_INCIDENT_ATTRS    0
-#endif
-
 typedef struct {
     uint8_t              deviceEnable;
     char                 manuName[32];
     char                 modelId[32];
+#ifdef BSEED_INCIDENT_JOURNAL
     /* 17 base; + 0xFF13 link snapshot; + 0xFF03 LED; + 0xFF14/0xFF15 journal */
-    hal_zigbee_attribute attr_infos[17 + BASIC_CLUSTER_LINK_ATTRS +
-                                    BASIC_CLUSTER_LED_ATTRS +
-                                    BASIC_CLUSTER_INCIDENT_ATTRS];
+    hal_zigbee_attribute attr_infos[21];
+#else
+    /* 17 base; + 0xFF13 link snapshot; + 0xFF03 LED */
+    hal_zigbee_attribute attr_infos[19];
+#endif
 } zigbee_basic_cluster;
 
 void basic_cluster_add_to_endpoint(zigbee_basic_cluster *cluster,

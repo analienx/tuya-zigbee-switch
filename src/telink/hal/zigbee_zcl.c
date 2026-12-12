@@ -297,13 +297,11 @@ static bool schedule_time_rx(const apsdeDataInd_t *ind) {
 }
 
 void telink_zigbee_hal_relay_schedule_tick(void) {
-#ifndef BSEED_INCIDENT_JOURNAL
-    if (!relay_schedule_enabled()) {
+    if (!RELAY_SCHEDULE_TIME_SYNC_ALWAYS && !relay_schedule_enabled()) {
         schedule_sync.joined  = false;
         schedule_sync.pending = false;
         return;
     }
-#endif
     uint32_t now = hal_millis();
     relay_schedule_tick(now);
     if (!zb_isDeviceJoinedNwk()) {

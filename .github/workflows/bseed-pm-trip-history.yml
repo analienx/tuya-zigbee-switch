@@ -35,5 +35,5 @@ jobs:
       - name: Resolve next native PM identities from the registry
         run: |
           python3 helper_scripts/bseed_ota_identity.py suggest-next --image-type 65024
-          python3 helper_scripts/bseed_ota_identity.py emit-make-vars --image-type 65024 --version-str 1.2.5-bseedcli29
-          python3 helper_scripts/bseed_ota_identity.py emit-make-vars --image-type 43556 --version-str 1.2.5-bseedr26
+          python3 helper_scripts/bseed_ota_identity.py emit-make-vars --image-type 65024 --version-str 1.2.5-bseedcli30
+          python3 helper_scripts/bseed_ota_identity.py emit-make-vars --image-type 43556 --version-str 1.2.5-bseedr27

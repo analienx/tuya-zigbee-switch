@@ -89,7 +89,7 @@ def test_codec_roundtrip_and_crc_rejection():
     assert meta["last_critical"]["aux_decoded"]["alarm"] == "peak"
     assert meta["last_critical"]["voltage_v"] == 231.5
 
-    page_bytes = _pack_page([rec_bytes], flags=0x09, pool_id=1, next_cursor=0)
+    page_bytes = _pack_page([rec_bytes], flags=0x08, pool_id=1, next_cursor=0)
     page = collector.decode_page_0xff15(page_bytes)
     assert page["count"] == 1 and page["more"] is False and page["clock_valid"] is True
 
