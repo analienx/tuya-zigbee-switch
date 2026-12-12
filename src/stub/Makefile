@@ -126,9 +126,15 @@ HLW8012_POWER_MULTIPLIER ?=
 ifeq ($(strip $(BSEED_PM_B28WRPVX)),1)
 CFLAGS += -DBSEED_PM_B28WRPVX
 CFLAGS += -DDEFAULT_CONFIG="b28wrpvx;TS011F-BS-PM;LC3;SB5u;RD2;IB4;M;"
+SOURCES := $(filter-out $(SRC_DIR)/zigbee/cover_switch_cluster.c $(SRC_DIR)/zigbee/cover_cluster.c $(SRC_DIR)/zigbee/battery_cluster.c,$(SOURCES))
 endif
 ifeq ($(strip $(BSEED_PM_B28WRPVX_PROTECTION)),1)
 CFLAGS += -DBSEED_PM_B28WRPVX_PROTECTION
+endif
+BSEED_INCIDENT_JOURNAL ?=
+ifeq ($(strip $(BSEED_INCIDENT_JOURNAL)),1)
+CFLAGS += -DBSEED_INCIDENT_JOURNAL
+SOURCES += $(SRC_DIR)/base_components/incident_journal.c
 endif
 ifneq ($(strip $(HLW8012_VOLTAGE_MULTIPLIER)),)
 CFLAGS += -DHLW8012_VOLTAGE_MULTIPLIER=$(HLW8012_VOLTAGE_MULTIPLIER)

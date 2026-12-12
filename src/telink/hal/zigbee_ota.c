@@ -14,6 +14,9 @@
 #include "version_cfg.h"
 #include "app.h"
 #include "device_config/reset.h"
+#ifdef BSEED_INCIDENT_JOURNAL
+#include "base_components/incident_journal.h"
+#endif
 
 // Forward declarations
 
@@ -150,6 +153,9 @@ void ota_process_msg_callback(u8 evt, u8 status) {
 
     if (evt == OTA_EVT_COMPLETE) {
         if (status == ZCL_STA_SUCCESS) {
+#ifdef BSEED_INCIDENT_JOURNAL
+            incident_journal_note_reboot_intent(INCIDENT_REBOOT_OTA_APPLY, 0);
+#endif
             ota_reboot_after_checkpoint(NULL);
         } else {
 #ifdef BSEED_OTA_DEFERRED_REQUERY

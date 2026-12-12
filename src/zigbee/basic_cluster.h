@@ -9,13 +9,12 @@ typedef struct {
     uint8_t              deviceEnable;
     char                 manuName[32];
     char                 modelId[32];
-    /* 17 base; + Basic 0xFF13 link snapshot; + 0xFF03 LED brightness */
-#if defined(BSEED_LINK_POLICY) && defined(LED_DIMMING)
-    hal_zigbee_attribute attr_infos[19];
-#elif defined(BSEED_LINK_POLICY) || defined(LED_DIMMING)
-    hal_zigbee_attribute attr_infos[18];
+#ifdef BSEED_INCIDENT_JOURNAL
+    /* 17 base; + 0xFF13 link snapshot; + 0xFF03 LED; + 0xFF14/0xFF15 journal */
+    hal_zigbee_attribute attr_infos[21];
 #else
-    hal_zigbee_attribute attr_infos[17];
+    /* 17 base; + 0xFF13 link snapshot; + 0xFF03 LED */
+    hal_zigbee_attribute attr_infos[19];
 #endif
 } zigbee_basic_cluster;
 

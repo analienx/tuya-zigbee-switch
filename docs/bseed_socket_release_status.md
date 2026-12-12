@@ -44,8 +44,8 @@ Send `{"relay_schedule":[]}` to disable scheduling. Each entry must have a uniqu
 <!-- current-candidate-matrix:start -->
 | Board | Role | Current candidate | Native FILEVER | OTA image type | Publication / acceptance |
 | --- | --- | --- | --- | ---: | --- |
-| PM TS011F-BS-PM | Router | `1.2.5-bseedr25` | `0x12053027` | 43556 | Sealed 2026-12-02 from exact-SHA CI at `0fcf510b` (PR #177) · not public · hardware acceptance pending |
-| PM TS011F-BS-PM | mains Client | `1.2.5-bseedcli28` | `0x12053027` | 65024 | Sealed 2026-12-02 from exact-SHA CI at `0fcf510b` (PR #177) · not public · hardware acceptance pending |
+| PM TS011F-BS-PM | Router | `1.2.5-bseedr27` | `0x12053029` | 43556 | 7-day incident recorder & protection audit candidate · not public · hardware acceptance pending |
+| PM TS011F-BS-PM | mains Client | `1.2.5-bseedcli30` | `0x12053029` | 65024 | 7-day incident recorder & protection audit candidate · not public · hardware acceptance pending |
 | non-PM TS011F-BS | Router | `1.1.3-bseedr22` | `0x11023021` | 43555 | Sealed 2026-12-02 from exact-SHA CI at `0fcf510b` (PR #177) · not public · hardware acceptance pending |
 | non-PM TS011F-BS | mains Client | `1.1.3-bseedc20` | `0x11023021` | 65026 | Sealed 2026-12-02 from exact-SHA CI at `0fcf510b` (PR #177) · not public · hardware acceptance pending |
 <!-- current-candidate-matrix:end -->

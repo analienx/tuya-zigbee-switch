@@ -75,7 +75,50 @@ nv_sts_t nv_nwkFrameCountSaveToFlash(u32 frameCount)
     }
     return ret;
 }"""
-    return replace_once(source, old_load, new_load)
+    source = replace_once(source, old_load, new_load)
+    return patch_nv_sector_recovery(source)
+
+
+def patch_nv_sector_recovery(source):
+    # Telink V3.7.2.0 nv_flashWriteNewHandler promotes the new sector header
+    # from 0xFAFA -> 0x7A7A AFTER invalidating the old sector to 0x5050.
+    # A brownout/power cut mid-write leaves usedFlag == 0xFA7A (or 0x7AFA),
+    # which stock nv_sector_read rejects, wiping the entire NV module.
+    # Stock nv_sector_read also skips idName/sectNo checks in the 0xFAFA path.
+    # Guard strictly under BSEED_PM_B28WRPVX with balanced braces so non-PM
+    # builds preprocess identically and counter-persistence extraction works.
+    old_ready = (
+        '        if (s.usedFlag == NV_SECTOR_VALID_READY_CHECKCRC) {\n'
+        '            if (nv_sectInfoCrcCheck(s)) {'
+    )
+    new_ready = (
+        '        if (\n'
+        '#ifdef BSEED_PM_B28WRPVX\n'
+        '            (s.usedFlag == NV_SECTOR_VALID_READY_CHECKCRC ||\n'
+        '             s.usedFlag == 0xFA7Au || s.usedFlag == 0x7AFAu) &&\n'
+        '            s.idName == id && sectNo == i\n'
+        '#else\n'
+        '            s.usedFlag == NV_SECTOR_VALID_READY_CHECKCRC\n'
+        '#endif\n'
+        '        ) {\n'
+        '            if (nv_sectInfoCrcCheck(s)) {'
+    )
+    source = replace_once(source, old_ready, new_ready)
+    old_valid = (
+        '            if ((SECT_VALID_CHECK(s)) && s.idName == id) {\n'
+        '                if (s.usedFlag == NV_SECTOR_VALID_CHECKCRC) {\n'
+        '                    if (nv_sectInfoCrcCheck(s)) {'
+    )
+    new_valid = (
+        '            if ((SECT_VALID_CHECK(s)) && s.idName == id) {\n'
+        '                if (s.usedFlag == NV_SECTOR_VALID_CHECKCRC) {\n'
+        '                    if (\n'
+        '#ifdef BSEED_PM_B28WRPVX\n'
+        '                        sectNo == i &&\n'
+        '#endif\n'
+        '                        nv_sectInfoCrcCheck(s)) {'
+    )
+    return replace_once(source, old_valid, new_valid)
 
 
 def patch_flash(source):

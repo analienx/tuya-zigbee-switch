@@ -23,6 +23,26 @@
 #include "zigbee/consts.h"
 #include "zigbee/switch_cluster.h"
 #endif
+#ifdef BSEED_INCIDENT_JOURNAL
+#include "base_components/incident_journal.h"
+#include "zigbee/relay_cluster.h"
+#ifdef HAL_TELINK
+#include "telink/hal/recovery_diagnostics.h"
+#endif
+extern zigbee_relay_cluster relay_clusters[];
+extern uint8_t relay_clusters_cnt;
+
+static uint8_t app_relay_state_byte(void) {
+    if (relay_clusters_cnt == 0 || relay_clusters[0].relay == NULL) {
+        return 0u;
+    }
+    zigbee_relay_cluster *c = &relay_clusters[0];
+    return incident_pack_relay_state(
+        c->relay->on, relay_cluster_is_physically_on(c),
+        c->protection_tripped, c->relay->on, c->physical_relay_mode);
+}
+
+#endif
 
 #ifdef BSEED_MAINS_CLIENT
 extern zigbee_switch_cluster switch_clusters[];
@@ -105,6 +125,10 @@ static bool process_device_type_change(void) {
             printf("Role-change marker write failed; retrying\r\n");
             return defer_client_role_init();
         }
+#ifdef BSEED_INCIDENT_JOURNAL
+        incident_journal_note_reboot_intent(INCIDENT_REBOOT_ROLE_CHANGE,
+                                            (uint8_t)CURRENT_DEVICE_TYPE);
+#endif
         schedule_reboot(2000);
         return true;
     }
@@ -201,6 +225,26 @@ void app_init(void) {
 #endif
     hal_zigbee_init_ota();
     init_global_attr_write_callback();
+#ifdef BSEED_INCIDENT_JOURNAL
+    {
+        uint8_t rescue_reason = 0u;
+#ifdef HAL_TELINK
+        (void)bseed_recovery_diag_last(&rescue_reason, NULL);
+#endif
+        uint8_t startup_mode = relay_clusters_cnt > 0
+                               ? relay_clusters[0].startup_mode : 0u;
+        uint8_t phys_mode = relay_clusters_cnt > 0
+                               ? relay_clusters[0].physical_relay_mode : 0u;
+        incident_journal_init(
+            hal_millis(),
+#ifdef END_DEVICE
+            0u,
+#else
+            1u,
+#endif
+            0u, rescue_reason, startup_mode, phys_mode, app_relay_state_byte());
+    }
+#endif
 
 #ifdef BSEED_MAINS_CLIENT
     client_app_initialized = true;
@@ -230,7 +274,13 @@ bool app_prepare_reboot(void) {
         return true;
 #endif
     energy_monitoring_tick();
-    return metering_cluster_checkpoint();
+    bool ok = metering_cluster_checkpoint();
+#ifdef BSEED_INCIDENT_JOURNAL
+    if (!incident_journal_prepare_reboot(hal_millis(), app_relay_state_byte())) {
+        ok = false;
+    }
+#endif
+    return ok;
 }
 
 void app_task() {
@@ -244,6 +294,9 @@ void app_task() {
     /* Meter sampling/protection/persistence is intentionally independent of
      * network join state. */
     energy_monitoring_tick();
+#ifdef BSEED_INCIDENT_JOURNAL
+    incident_journal_tick(hal_millis(), app_relay_state_byte());
+#endif
 
 #ifdef END_DEVICE
     poll_control_cluster_update();

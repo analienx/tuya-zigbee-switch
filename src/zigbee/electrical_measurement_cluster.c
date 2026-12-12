@@ -6,6 +6,9 @@
 #include "hal/timer.h"
 #include "hal/printf_selector.h"
 #include "relay_cluster.h"
+#ifdef BSEED_INCIDENT_JOURNAL
+#include "base_components/incident_journal.h"
+#endif
 #include <string.h>
 
 #define MEAS_TYPE_AC_ACTIVE      (1 << 0)
@@ -404,6 +407,12 @@ void electrical_measurement_cluster_callback_attr_write_trampoline(
         }
         elec_meas_apply_calibration_values(cluster);
         elec_meas_refresh_calibration_values(cluster);
+#ifdef BSEED_INCIDENT_JOURNAL
+        incident_journal_record(
+            hal_millis(), INCIDENT_TYPE_CONFIG_CHANGED,
+            INCIDENT_ORIGIN_ZIGBEE_ATTR, 0u,
+            (0x0Bu << 24) | ((uint32_t)(attribute_id & 0xFFu) << 16));
+#endif
         return;
 
     case ZCL_ATTR_ELEC_MEAS_CUST_OVERLOAD_POWER_LIMIT:
@@ -413,6 +422,27 @@ void electrical_measurement_cluster_callback_attr_write_trampoline(
     case ZCL_ATTR_ELEC_MEAS_CUST_UNDERVOLTAGE_WARN:
     case ZCL_ATTR_ELEC_MEAS_CUST_OVERLOAD_RECONNECT_DELAY:
         elec_meas_overload_apply_attrs(cluster);
+#ifdef BSEED_INCIDENT_JOURNAL
+        {
+            uint16_t val =
+                attribute_id == ZCL_ATTR_ELEC_MEAS_CUST_OVERLOAD_POWER_LIMIT
+                ? cluster->overload_power_limit
+                : attribute_id == ZCL_ATTR_ELEC_MEAS_CUST_OVERLOAD_CURRENT_LIMIT
+                ? cluster->overload_current_limit
+                : attribute_id == ZCL_ATTR_ELEC_MEAS_CUST_OVERLOAD_TRIP_DELAY
+                ? cluster->overload_trip_delay
+                : attribute_id == ZCL_ATTR_ELEC_MEAS_CUST_OVERVOLTAGE_WARN
+                ? cluster->overvoltage_warn
+                : attribute_id == ZCL_ATTR_ELEC_MEAS_CUST_UNDERVOLTAGE_WARN
+                ? cluster->undervoltage_warn
+                : cluster->overload_reconnect_delay;
+            incident_journal_record(
+                hal_millis(), INCIDENT_TYPE_CONFIG_CHANGED,
+                INCIDENT_ORIGIN_ZIGBEE_ATTR, 0u,
+                (0x0Bu << 24) | ((uint32_t)(attribute_id & 0xFFu) << 16) |
+                (uint32_t)val);
+        }
+#endif
         return;
 
     default:
@@ -446,6 +476,88 @@ void electrical_measurement_cluster_update(
                                &cluster->power_factor);
     }
 
+#ifdef BSEED_INCIDENT_JOURNAL
+    {
+        uint32_t now_ms             = hal_millis();
+        zigbee_relay_cluster *relay =
+            (zigbee_relay_cluster *)cluster->protected_relay;
+        uint8_t joined =
+            hal_zigbee_get_network_status() == HAL_ZIGBEE_NETWORK_JOINED ? 1u : 0u;
+        uint8_t v_stale = 1u;
+        uint8_t i_stale = 1u;
+#ifdef BSEED_PM_B28WRPVX
+        if (data.voltage_fresh &&
+            (uint32_t)(now_ms - data.voltage_sample_ms) < 40000u) {
+            v_stale = 0u;
+        }
+        if (data.current_fresh &&
+            (uint32_t)(now_ms - data.current_sample_ms) < 40000u) {
+            i_stale = 0u;
+        }
+#endif
+        incident_journal_set_context(joined, data.valid, v_stale, i_stale,
+                                     cluster->rms_voltage,
+                                     cluster->rms_current,
+                                     cluster->active_power);
+        uint8_t rs = relay && relay->relay
+                     ? incident_pack_relay_state(
+            relay->relay->on,
+            relay_cluster_is_physically_on(relay),
+            relay->protection_tripped, 0u,
+            relay->physical_relay_mode)
+                     : 0u;
+        if (data.valid) {
+            if (cluster->meter_seen_valid && !cluster->prev_meter_valid) {
+                incident_journal_record(now_ms, INCIDENT_TYPE_METER_STALL,
+                                        INCIDENT_ORIGIN_METER, rs, 1u);
+            }
+            cluster->meter_seen_valid = 1u;
+        } else if (cluster->prev_meter_valid) {
+            incident_journal_record(now_ms, INCIDENT_TYPE_METER_STALL,
+                                    INCIDENT_ORIGIN_METER, rs, 0u);
+        }
+        cluster->prev_meter_valid = data.valid;
+#ifdef BSEED_PM_B28WRPVX
+        if (data.valid &&
+            (data.cf_rejected != 0u || data.cf1_rejected != 0u) &&
+            data.power_sample_ms != cluster->last_rej_sample_ms) {
+            cluster->last_rej_sample_ms = data.power_sample_ms;
+            uint8_t ch_mask = (data.cf_rejected ? 1u : 0u) |
+                              (data.cf1_rejected ? 2u : 0u);
+            uint32_t raw_cnt = data.cf_rejected ? data.cf_rejected
+                                                : data.cf1_rejected;
+            incident_journal_record(now_ms, INCIDENT_TYPE_METER_SATURATED,
+                                    (incident_origin_t)ch_mask, rs, raw_cnt);
+        }
+        if (relay && !relay_cluster_is_physically_on(relay) && data.valid &&
+            data.current_fresh && !cluster->current_dirty_from_trip) {
+            if (data.current_sample_ms != cluster->last_unexp_i_sample_ms) {
+                cluster->last_unexp_i_sample_ms = data.current_sample_ms;
+                if (data.current >= 300u) {
+                    if (cluster->unexp_i_streak < 255u) {
+                        cluster->unexp_i_streak++;
+                    }
+                    if (cluster->unexp_i_streak >= 2u &&
+                        !cluster->unexp_i_logged) {
+                        cluster->unexp_i_logged = 1u;
+                        incident_journal_record(
+                            now_ms, INCIDENT_TYPE_UNEXPECTED_CURRENT,
+                            INCIDENT_ORIGIN_METER, rs,
+                            (uint32_t)cluster->unexp_i_streak);
+                    }
+                } else if (data.current < 150u) {
+                    cluster->unexp_i_streak = 0u;
+                    cluster->unexp_i_logged = 0u;
+                }
+            }
+        } else {
+            cluster->unexp_i_streak = 0u;
+            cluster->unexp_i_logged = 0u;
+        }
+#endif
+    }
+#endif
+
     elec_meas_run_overload_protection(cluster, &data);
 }
 
@@ -458,23 +570,109 @@ static void elec_meas_run_overload_protection(
     if (!relay || !data->valid)
         return;
 
-    int32_t           power     = energy_meter_get_instant_power(cluster->meter);
-    uint8_t           energized = relay_cluster_is_physically_on(relay);
-    overload_action_t action    = overload_protection_check(
-        &cluster->overload, hal_millis(), data->voltage, data->current,
+    int32_t  power      = energy_meter_get_instant_power(cluster->meter);
+    uint8_t  energized  = relay_cluster_is_physically_on(relay);
+    uint32_t now_ms     = hal_millis();
+    uint16_t current_ma = data->current;
+
+#ifdef BSEED_PM_B28WRPVX
+    if (cluster->current_dirty_from_trip) {
+        if (data->current_fresh &&
+            (int32_t)(data->current_sample_ms - cluster->last_trip_ms) >=
+            (int32_t)5000) {
+            cluster->current_dirty_from_trip = 0;
+        } else if (energized) {
+            current_ma = 0;
+        }
+    }
+#endif
+
+    overload_action_t action = overload_protection_check(
+        &cluster->overload, now_ms, data->voltage, current_ma,
         power, energized, relay->startup_mode);
 
     if (action == OVERLOAD_ACTION_TURN_OFF && energized) {
         relay_cluster_protection_trip(relay);
+#ifdef BSEED_PM_B28WRPVX
+        if (data->current_fresh) {
+            cluster->current_dirty_from_trip = 1;
+            cluster->last_trip_ms            = now_ms;
+        }
+#endif
+#ifdef BSEED_INCIDENT_JOURNAL
+        {
+            uint8_t rs = incident_pack_relay_state(
+                relay->relay->on, 0u, 1u, 0u, relay->physical_relay_mode);
+            uint32_t trip_aux =
+                (uint32_t)cluster->overload.alarm |
+                ((uint32_t)cluster->overload.retry_count << 8) |
+                ((uint32_t)cluster->overload.cfg.power_limit_w << 16);
+            incident_journal_record(now_ms, INCIDENT_TYPE_PROTECTION_TRIP,
+                                    INCIDENT_ORIGIN_PROTECTION, rs, trip_aux);
+            if (cluster->overload.locked_out) {
+                incident_journal_record(
+                    now_ms, INCIDENT_TYPE_PROTECTION_LOCKOUT,
+                    INCIDENT_ORIGIN_PROTECTION, rs, trip_aux);
+            }
+        }
+#endif
     } else if (action == OVERLOAD_ACTION_TURN_ON && !energized) {
         relay_cluster_protection_rearm(relay);
+#ifdef BSEED_INCIDENT_JOURNAL
+        {
+            uint8_t rs = incident_pack_relay_state(
+                relay->relay->on, relay_cluster_is_physically_on(relay),
+                relay->protection_tripped, 1u, relay->physical_relay_mode);
+            uint32_t rearm_aux =
+                (uint32_t)cluster->overload.retry_count |
+                ((uint32_t)cluster->overload.cfg.reconnect_delay_s << 8);
+            incident_journal_record(now_ms, INCIDENT_TYPE_PROTECTION_REARM,
+                                    INCIDENT_ORIGIN_PROTECTION, rs, rearm_aux);
+        }
+#endif
     }
 
     if (cluster->overload_alarm != (uint8_t)cluster->overload.alarm) {
+#ifdef BSEED_INCIDENT_JOURNAL
+        uint8_t prev_alarm = cluster->overload_alarm;
+#endif
         cluster->overload_alarm = (uint8_t)cluster->overload.alarm;
         hal_zigbee_notify_attribute_changed(
             cluster->endpoint, ZCL_CLUSTER_ELECTRICAL_MEASUREMENT,
             ZCL_ATTR_ELEC_MEAS_CUST_OVERLOAD_ALARM);
+#ifdef BSEED_INCIDENT_JOURNAL
+        {
+            uint8_t cur_phys = relay_cluster_is_physically_on(relay);
+            uint8_t rs       = incident_pack_relay_state(
+                relay->relay->on, cur_phys, relay->protection_tripped,
+                cur_phys, relay->physical_relay_mode);
+            uint8_t na = cluster->overload_alarm;
+            if (na == OVERLOAD_ALARM_VOLTAGE_HIGH ||
+                na == OVERLOAD_ALARM_VOLTAGE_LOW ||
+                prev_alarm == OVERLOAD_ALARM_VOLTAGE_HIGH ||
+                prev_alarm == OVERLOAD_ALARM_VOLTAGE_LOW) {
+                uint16_t thr = na == OVERLOAD_ALARM_VOLTAGE_HIGH
+                               ? cluster->overload.cfg.overvoltage_cv
+                               : cluster->overload.cfg.undervoltage_cv;
+                incident_journal_record(
+                    now_ms, INCIDENT_TYPE_VOLTAGE_ANOMALY,
+                    INCIDENT_ORIGIN_PROTECTION, rs,
+                    (uint32_t)na | ((uint32_t)prev_alarm << 8) |
+                    ((uint32_t)thr << 16));
+            } else if (na == OVERLOAD_ALARM_POWER ||
+                       na == OVERLOAD_ALARM_CURRENT) {
+                uint16_t lim = na == OVERLOAD_ALARM_POWER
+                               ? cluster->overload.cfg.power_limit_w
+                               : cluster->overload.cfg.current_limit_ma;
+                incident_journal_record(
+                    now_ms, INCIDENT_TYPE_PROTECTION_ALARM,
+                    INCIDENT_ORIGIN_PROTECTION, rs,
+                    (uint32_t)na |
+                    ((uint32_t)cluster->overload.retry_count << 8) |
+                    ((uint32_t)lim << 16));
+            }
+        }
+#endif
     }
 }
 
