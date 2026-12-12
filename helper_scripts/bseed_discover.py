@@ -40,7 +40,7 @@ def current_main():
     tree = main['commit']['tree']['sha']
     if command('git', '-C', str(canary.ROOT), 'rev-parse', 'HEAD^{tree}') != tree:
         raise ValueError('Checkout tree differs from remote main; use a current clean deployment checkout')
-    if command('git', '-C', str(canary.ROOT), 'status', '--porcelain', '--untracked-files=no'):
+    if command('git', '-C', str(canary.ROOT), 'status', '--porcelain'):
         raise ValueError('Tracked files are dirty; use a clean deployment checkout')
     return sha
 
@@ -94,7 +94,7 @@ def resolve_package(main, variants, *, pages=3):
                     command('gh', 'run', 'download', str(run['id']), '--repo', REPO,
                             '--name', name, '--dir', tmp, timeout=120)
                     verify_package(folder, head, variants, registry)
-                except (OSError, ValueError, RuntimeError, canary.CanaryError):
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, canary.CanaryError):
                     rejected += 1
                     continue
             return {'source': head, 'run': run['id'], 'artifact': matches[0]['id'],
@@ -145,11 +145,14 @@ def scan_prior_locks(site, pins):
                 continue
             path = Path(directory) / 'ACTIVE_LOCK.json'
             record = json.loads(path.read_text(encoding='utf8'))
+            if not isinstance(record, dict):
+                raise ValueError('Malformed campaign lock')
             for name, pin in pins.items():
                 if (record.get('device') == name or
                         str(record.get('ieee', '')).lower() == pin.lower()):
+                    same_ieee = str(record.get('ieee', '')).lower() == pin.lower()
                     result[name].append({'path': str(path), 'phase': record.get('phase'),
-                                         'clean': record.get('phase') in canary.CLEAN_LOCK_PHASES})
+                                         'clean': same_ieee and record.get('phase') in canary.CLEAN_LOCK_PHASES})
     return result
 
 
@@ -243,7 +246,7 @@ def discover(site, group, main):
     if variants:
         try:
             report['package'] = resolve_package(main, variants)
-        except (ValueError, RuntimeError, OSError) as exc:
+        except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
             report['package_error'] = str(exc)
     try:
         report['network_leases'] = network_leases(site)
@@ -309,6 +312,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('command', choices=['discover'])
     p.add_argument('--group', required=True)
+    p.add_argument('--json', action='store_true', help='Emit full machine-readable report')
     p.add_argument('--site', default=os.environ.get('BSEED_SITE'),
                    help='Permanent private site JSON outside git (or BSEED_SITE)')
     args = p.parse_args(argv)
@@ -318,9 +322,25 @@ def main(argv=None):
         main_sha = current_main()
         site = canary.load_site(args.site)
         report = discover(site, args.group, main_sha)
-        print(json.dumps(report, indent=2))
+        if args.json:
+            print(json.dumps(report, indent=2))
+        else:
+            print('Remote main:', report['main'])
+            print('Inventory:', report['inventory_at'], report['inventory_source'])
+            print('Package:', report.get('package', {}).get('url') or report.get('package_error', 'unavailable'))
+            print('Network leases:', report.get('network_leases', 'unknown'))
+            print('Passive OTA:', report.get('ota_observation', 'unknown'))
+            for device in report['devices']:
+                print(f"{device['device']} | {device.get('role', '?')} | "
+                      f"{device.get('installed', '?')} -> {device.get('candidate', '?')} | {device['status']}")
+                for blocker in device['blockers']:
+                    print('  BLOCKER:', blocker)
+                for lock in device.get('locks', []):
+                    if not lock['clean']:
+                        print('  LOCK:', lock['phase'], lock['path'])
+            print('Read-only: PREPARE is not flash eligibility. Fresh identity, relay, topology and preflight remain required.')
         return 2 if any(d['status'] == 'BLOCKED' for d in report['devices']) else 0
-    except (ValueError, RuntimeError, OSError, KeyError, canary.CanaryError) as exc:
+    except (ValueError, RuntimeError, OSError, KeyError, subprocess.SubprocessError, canary.CanaryError) as exc:
         print(f'DISCOVERY_BLOCKED: {exc}', file=sys.stderr)
         return 2
 
