@@ -34,11 +34,15 @@ static uint32_t pulses_to_frequency(uint32_t pulse_count) {
 #ifdef BSEED_PM_B28WRPVX
 static uint32_t scale_pulses_q16(uint32_t pulses, uint32_t mult,
                                  uint32_t round_half) {
-    uint64_t scaled =
-        ((uint64_t)pulses * (uint64_t)mult + (uint64_t)round_half) >> 16;
+    uint32_t hi      = mult >> 16;
+    uint32_t lo_term = (pulses * (mult & 0xFFFFu) + round_half) >> 16;
 
-    return scaled > UINT32_MAX ? UINT32_MAX : (uint32_t)scaled;
+    if (hi != 0u && pulses > (UINT32_MAX - lo_term) / hi) {
+        return UINT32_MAX;
+    }
+    return pulses * hi + lo_term;
 }
+
 #endif
 
 /* Overload protection derives power and current from these multipliers, so
@@ -270,7 +274,7 @@ static void update_measurement_handler(void *arg) {
     uint32_t scaled_power =
         scale_pulses_q16(cf_pulses, dev->cal.power_multiplier,
                          HLW8012_FIXED_POINT_SCALE / 2u);
-    dev->data.power           = scaled_power > INT16_MAX ? INT16_MAX
+    dev->data.power = scaled_power > INT16_MAX ? INT16_MAX
                                                         : (int16_t)scaled_power;
     dev->data.power_sample_ms = now;
 #else

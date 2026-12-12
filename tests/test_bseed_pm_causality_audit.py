@@ -294,8 +294,8 @@ int main(void) {
     relay_schedule_attribute_written();
     assert(relay_schedule_enabled());
 
-    /* Sync UTC at 00:00:50 on Jan 1 2000 (Saturday), now_ms = 1000. */
-    assert(sync_time(50u, 1000u));
+    /* Sync UTC at 00:00:50 on 2026-01-01 (Zigbee epoch 2000), now_ms = 1000. */
+    assert(sync_time(820540850u, 1000u));
 
     /* 1. Direct Zigbee ON command energizes GPIO. */
     assert(relay_cluster_callback_trampoline(RELAY_SCHEDULE_ENDPOINT,
@@ -424,7 +424,8 @@ int main(void) {
     uint8_t sched[] = { 6, 1, 1, 0x7f, 0x05, 0x00, 1 };
     memcpy(relay_schedule_attribute, sched, sizeof sched);
     relay_schedule_attribute_written();
-    assert(sync_time(0u, 1000u));
+    assert(sync_time(820540800u, 1000u));
+    relay_schedule_tick(1000u);
     assert(relay_schedule_preserve_clock(1000u + six_hours_ms));
 
     /* 3. Client recovery backoff remains bounded and non-exhausting over 7h. */
