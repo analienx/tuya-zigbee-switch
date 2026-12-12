@@ -111,8 +111,10 @@ def verify_artifact(path, expected, source_commit):
 
 def record_linker_symbols(directory):
     objdump = ROOT / 'telink_tools/toolchain/tc32/bin/tc32-elf-objdump'
-    symbols = run([objdump, '-t', ROOT / 'build/telink/tlc_switch.elf'])
+    elf = ROOT / 'build/telink/tlc_switch.elf'
+    symbols = run([objdump, '-t', elf])
     (directory / 'tc32-symbols.txt').write_text(symbols, encoding='utf8')
+    (directory / 'tc32-sections.txt').write_text(run([objdump, '-h', elf]), encoding='utf8')
 
 
 def verify_both_roles_boot(artifacts):
