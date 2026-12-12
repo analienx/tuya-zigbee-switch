@@ -365,3 +365,60 @@ for (const k of keys) assert.ok(tz.key.includes(k), k);
     candidates = {'pm': [c['build'] for c in CANDIDATES.values()]}
     subprocess.run(['node', '-e', script, str(converter), json.dumps(candidates)], cwd=ROOT,
                    check=True, capture_output=True, text=True)
+
+
+def test_incident_backend_pins_device_and_awaits_write():
+    subprocess.run(["node", "-e", r"""
+const assert = require('node:assert/strict');
+const Backend = require('./zigbee2mqtt/extensions/bseed_incident.js');
+const {Zcl} = require('zigbee-herdsman');
+const ieee = '0xa4c1380000000001', build = '1.2.5-bseedr28';
+let writes = 0, responses = [], committed = false;
+const ep = {
+    read: async (cluster, [key]) => {
+        assert.equal(cluster, 'genBasic');
+        if (key === 'swBuildId') return {swBuildId: build};
+        if (key === 0xff15) assert.ok(committed);
+        const len = key === 0xff14 ? 48 : 10;
+        const frame = Buffer.concat([Buffer.from([0x18, 1, 1, key & 255, 255, 0, 0x41, len]), Buffer.alloc(len)]);
+        const record = Zcl.Frame.fromBuffer(0, Zcl.Header.fromBuffer(frame), frame, {}).payload[0];
+        return {[record.attrId]: record.attrData};
+    },
+    write: async (cluster, attrs, opts) => {
+        assert.equal(opts.disableResponse, false);
+        assert.deepEqual(attrs, {0xff15: {type: 0x41, value: Buffer.from([1,0,1,0,0,0])}});
+        writes++;
+        await new Promise(resolve => setImmediate(resolve));
+        committed = true;
+    },
+};
+const zh = {ieeeAddr: ieee, manufacturerName: 'b28wrpvx', modelID: 'TS011F-BS-PM',
+            getEndpoint: id => id === 1 ? ep : null};
+const backend = new Backend({resolveEntity: () => ({zh})},
+    {publish: async (topic, body, options) => {
+        assert.equal(options.retain, false);
+        responses.push(JSON.parse(body));
+    }}, null, null, null, null, null, null, {get: () => ({mqtt: {base_topic:'base'}})});
+const send = (id, params) => backend.onMessage({topic:'base/bridge/request/bseed/incident',
+    message:JSON.stringify({request_id:id.repeat(32), issued_at:Date.now()/1000,
+        ieee, build, cursor:'010001000000', ...params})});
+(async () => {
+    await send('1', {cursor:null});
+    assert.equal(responses.pop().hex.length, 96);
+    await send('2', {ieee:'0xa4c1380000000002'});
+    assert.equal(responses.pop().passed, false);
+    await send('3', {build:'1.2.5-bseedr29'});
+    assert.equal(responses.pop().passed, false);
+    await send('4', {cursor:'010301000000'});
+    await send('5', {issued_at:0});
+    assert.equal(writes, 0);
+    const first = send('6');
+    await send('7');
+    assert.equal(responses.pop().passed, false);
+    await first;
+    assert.equal(responses.pop().hex.length, 20);
+    await send('6');
+    assert.equal(writes, 1);
+    assert.deepEqual(responses, []);
+})().catch(err => {console.error(err); process.exitCode = 1;});
+"""], cwd=ROOT, check=True, timeout=15)

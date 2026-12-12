@@ -422,6 +422,12 @@ def collect_device_pages(
             return result
         by_seq[rec["seq"]] = rec
 
+    if pool == "all" and by_seq and not start_seq:
+        prior = sorted(by_seq)
+        for previous, following in zip(prior, prior[1:]):
+            if following != previous + 1:
+                result["gaps_observed"].append({
+                    "requested_seq": previous + 1, "first_returned_seq": following, "pool": pool})
     cursor_seq = start_seq or (max(by_seq) + 1 if by_seq else 0)
     if cursor_seq > horizon:
         result["status"] = "partial"
@@ -473,6 +479,10 @@ def collect_device_pages(
             if pool == "all" and expected < horizon:
                 result["status"] = "partial"
                 result["errors"].append(f"Missing journal tail from seq={expected}")
+            elif (pool != "all" and not start_seq and not existing_records
+                  and len(by_seq) < result["meta"][pool + "_count"]):
+                result["status"] = "partial"
+                result["errors"].append("Fewer records than the initial pool count")
             break
         cursor_seq = page["next_cursor_seq"]
     else:
@@ -649,11 +659,17 @@ def render_markdown_report(
     lines += ["", "## Local anomaly leads", ""]
     if correlation["local_anomalies"]:
         for ev in correlation["local_anomalies"]:
+            flags = ev["flags"]
+            quality = [label for key, label in (("v_stale", "stale voltage"), ("i_stale", "stale current"),
+                                                 ("coalesced", "coalesced")) if flags[key]]
+            if not flags["meter_valid"]:
+                quality.append("invalid meter sample")
+            note = f" ({', '.join(quality)})" if quality else ""
             ts = ev["utc_iso"] or f"boot={ev['boot_id']} +{ev['uptime_s']}s (unanchored)"
             lines.append(
                 f"- **{ev['device']}** (`{ev['ieee']}`) seq #{ev['seq']} at `{ts}`: "
                 f"`{ev['type']}` ({ev['origin']}) — {ev['voltage_v']}V, {ev['current_a']}A, "
-                f"{ev['power_w']}W, detail={json.dumps(ev['aux_decoded'], sort_keys=True)}"
+                f"{ev['power_w']}W{note}, detail={json.dumps(ev['aux_decoded'], sort_keys=True)}"
             )
     else:
         lines.append("- No local anomaly found in the records retrieved.")
@@ -825,6 +841,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                             "status": "missing" if dev.get("missing") else "wrong_model", "records": []})
             save_snapshot(results)
             continue
+
         def request(cursor=None):
             return _mqtt_request(args.ssh_host, user, password, broker, ieee, build_id, cursor)
 
