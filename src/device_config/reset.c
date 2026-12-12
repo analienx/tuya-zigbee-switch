@@ -4,6 +4,9 @@
 #include "hal/printf_selector.h"
 #include "hal/system.h"
 #include "hal/tasks.h"
+#ifdef BSEED_INCIDENT_JOURNAL
+#include "base_components/incident_journal.h"
+#endif
 #include <stddef.h>
 #include <stdint.h>
 
@@ -80,6 +83,9 @@ void schedule_network_reset(uint16_t delay_ms) {
 
 void schedule_network_reset_then(uint16_t delay_ms, void (*after_reset)(void)) {
     ensure_reset_tasks_initialized();
+#ifdef BSEED_INCIDENT_JOURNAL
+    incident_journal_note_reboot_intent(INCIDENT_REBOOT_NETWORK_RESET, 0);
+#endif
     network_reset_done         = after_reset;
     network_reset_task.handler = network_reset_handler;
     hal_tasks_schedule(&network_reset_task,

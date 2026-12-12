@@ -14,6 +14,9 @@
 #include "version_cfg.h"
 #include "app.h"
 #include "device_config/reset.h"
+#ifdef BSEED_INCIDENT_JOURNAL
+#include "base_components/incident_journal.h"
+#endif
 
 // Forward declarations
 
@@ -52,6 +55,9 @@ bool telink_zigbee_hal_router_ota_in_progress(void) {
 
 static void ota_reboot_after_checkpoint(void *arg) {
     (void)arg;
+#ifdef BSEED_INCIDENT_JOURNAL
+    incident_journal_note_reboot_intent(INCIDENT_REBOOT_OTA_APPLY, 0);
+#endif
     if (!reboot_checkpoint_ready(&ota_reboot_deferrals)) {
         hal_tasks_schedule(&ota_checkpoint_reboot_task, 5000);
         return;

@@ -2,6 +2,10 @@
 #include "device_config/nvm_items.h"
 #include "hal/nvm.h"
 #include "consts.h"
+#ifdef BSEED_INCIDENT_JOURNAL
+#include "base_components/incident_journal.h"
+#include "hal/timer.h"
+#endif
 
 #include <string.h>
 
@@ -182,6 +186,19 @@ void relay_schedule_attribute_written(void) {
                 last_handled_wall_minute = 0;
                 relay_schedule_holdover  = 64801u;
             }
+#ifdef BSEED_INCIDENT_JOURNAL
+            uint8_t rs = target && target->relay
+                         ? incident_pack_relay_state(
+                             target->relay->on,
+                             relay_cluster_is_physically_on(target),
+                             target->protection_tripped, 0u,
+                             target->physical_relay_mode)
+                         : 0u;
+            incident_journal_record(
+                hal_millis(), INCIDENT_TYPE_CONFIG_CHANGED,
+                INCIDENT_ORIGIN_ZIGBEE_ATTR, rs,
+                (0x06u << 24) | (0x05u << 16) | (uint32_t)active[2]);
+#endif
         }
     }
     memcpy(relay_schedule_attribute, active, sizeof(active));
@@ -211,9 +228,12 @@ bool relay_schedule_accept_time(const uint8_t *payload, uint16_t length,
     uint32_t             fields[6] = { 0 };
     uint8_t seen    = 0;
     uint8_t present = 0;
+    bool    enabled = relay_schedule_enabled();
 
-    if (!relay_schedule_enabled())
+#ifndef BSEED_INCIDENT_JOURNAL
+    if (!enabled)
         return false;
+#endif
 
     while (length >= 3) {
         uint16_t id = read16(payload);
@@ -251,6 +271,26 @@ bool relay_schedule_accept_time(const uint8_t *payload, uint16_t length,
                (shift && fields[3] >= fields[4]) || fields[3] > fields[4]) {
         return false;
     }
+
+#ifdef BSEED_INCIDENT_JOURNAL
+    {
+        int32_t eff_zone = zone;
+        if (shift != 0 && fields[0] >= fields[3] && fields[0] < fields[4]) {
+            eff_zone += shift;
+        }
+        uint8_t rs = target && target->relay
+                     ? incident_pack_relay_state(
+                         target->relay->on,
+                         relay_cluster_is_physically_on(target),
+                         target->protection_tripped, 0u,
+                         target->physical_relay_mode)
+                     : 0u;
+        incident_journal_set_time_anchor(now, fields[0],
+                                         (int16_t)(eff_zone / 60), rs);
+    }
+    if (!enabled)
+        return true;
+#endif
 
     /* Let an occurrence already due run from the main loop, after protection.
      * Its existing clock is still valid, and the next refresh will retry. */
@@ -306,10 +346,17 @@ void relay_schedule_tick(uint32_t now) {
     if (target->physical_relay_mode == ZCL_ONOFF_PHYSICAL_RELAY_MODE_ATTACHED &&
         !target->protection_tripped) {
         bool on = relay_cluster_is_physically_on(target);
-        if (next_event.action && !on)
+        if (next_event.action && !on) {
+#ifdef BSEED_INCIDENT_JOURNAL
+            incident_journal_set_pending_origin(INCIDENT_ORIGIN_SCHEDULE);
+#endif
             relay_cluster_on(target);
-        else if (!next_event.action && on)
+        } else if (!next_event.action && on) {
+#ifdef BSEED_INCIDENT_JOURNAL
+            incident_journal_set_pending_origin(INCIDENT_ORIGIN_SCHEDULE);
+#endif
             relay_cluster_off(target);
+        }
     }
     plan_next(now, false);
 }

@@ -18,6 +18,9 @@
 #ifdef HAL_TELINK
 #include "hal/firmware_health.h"
 #endif
+#ifdef BSEED_INCIDENT_JOURNAL
+#include "base_components/incident_journal.h"
+#endif
 
 #ifdef HAL_SILABS
 #include "silabs_config.h"
@@ -186,6 +189,9 @@ static hal_zigbee_cmd_result_t device_config_commit(
     }
 
     device_config_stage_reset();
+#ifdef BSEED_INCIDENT_JOURNAL
+    incident_journal_note_reboot_intent(INCIDENT_REBOOT_CONFIG_COMMIT, 0);
+#endif
     schedule_reboot(0);
     return HAL_ZIGBEE_CMD_PROCESSED;
 }
@@ -215,6 +221,13 @@ hal_zigbee_cmd_result_t basic_cluster_callback_trampoline(
 }
 
 void basic_cluster_callback_attr_write_trampoline(uint16_t attribute_id) {
+#ifdef BSEED_INCIDENT_JOURNAL
+    /* Incident page cursor writes populate RAM only; never touch Basic NV. */
+    if (attribute_id == ZCL_ATTR_BASIC_INCIDENT_PAGE) {
+        incident_journal_on_page_cursor_written();
+        return;
+    }
+#endif
     // LED brightness has its own NV record; do not rewrite the basic one.
     if (attribute_id != ZCL_ATTR_BASIC_LED_BRIGHTNESS)
         basic_cluster_store_attrs_to_nv();
@@ -229,6 +242,9 @@ void basic_cluster_callback_attr_write_trampoline(uint16_t attribute_id) {
         }
         device_config_str.data[device_config_str.size] = 0;
         device_config_write_to_nv();
+#ifdef BSEED_INCIDENT_JOURNAL
+        incident_journal_note_reboot_intent(INCIDENT_REBOOT_CONFIG_COMMIT, 1);
+#endif
         schedule_reboot(0);
     }
     if (attribute_id == ZCL_ATTR_BASIC_STATUS_LED_STATE) {
@@ -320,6 +336,18 @@ void basic_cluster_add_to_endpoint(zigbee_basic_cluster *cluster,
                firmware_link_snapshot);
     endpoint->clusters[endpoint->cluster_count].attribute_count++;
 #endif
+#endif
+#ifdef BSEED_INCIDENT_JOURNAL
+    uint8_t inc_idx =
+        endpoint->clusters[endpoint->cluster_count].attribute_count;
+    SETUP_ATTR(inc_idx, ZCL_ATTR_BASIC_INCIDENT_META, ZCL_DATA_TYPE_OCTET_STR,
+               ATTR_DIAGNOSTIC, incident_journal_meta_attr);
+    SETUP_ATTR(inc_idx + 1, ZCL_ATTR_BASIC_INCIDENT_PAGE,
+               ZCL_DATA_TYPE_OCTET_STR, ATTR_WRITABLE,
+               incident_journal_page_attr);
+    cluster->attr_infos[inc_idx + 1].write_max_size =
+        (uint16_t)(1u + INCIDENT_PAGE_CURSOR_LEN);
+    endpoint->clusters[endpoint->cluster_count].attribute_count += 2;
 #endif
     endpoint->clusters[endpoint->cluster_count].is_server    = 1;
     endpoint->clusters[endpoint->cluster_count].cmd_callback =
