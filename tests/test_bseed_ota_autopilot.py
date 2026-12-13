@@ -228,9 +228,10 @@ def group(tmp_path, n, slots=5, drop=None):
 
 def test_parallel_group_must_allow_every_member(tmp_path):
     ap.validate_group(group(tmp_path, 5))
+    ap.validate_group(group(tmp_path, 10, slots=10))
     ap.validate_group(group(tmp_path, 1, slots=1))
-    with pytest.raises(ValueError, match='1..5'):
-        ap.validate_group(group(tmp_path, 6))
+    with pytest.raises(ValueError, match='1..10'):
+        ap.validate_group(group(tmp_path, 11, slots=10))
     with pytest.raises(ValueError, match='below the group size'):
         ap.validate_group(group(tmp_path, 4, slots=3))
     members = group(tmp_path, 3, drop='0xa4c1380000000002')

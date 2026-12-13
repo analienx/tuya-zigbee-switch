@@ -9,7 +9,7 @@ python helper_scripts/bseed_ota_autopilot.py run --profile <workdir>/profile.jso
 python helper_scripts/bseed_ota_autopilot.py status --profile <workdir>/profile.json
 ```
 
-## Up to five sockets at once
+## Up to ten sockets at once
 
 ```bash
 python helper_scripts/bseed_ota_autopilot.py run-many \
@@ -23,7 +23,7 @@ Each takes its own coordinator slot. It then waits for all of them and prints
 each socket's final state, attempt count and best progress. It refuses the
 group unless every profile:
 
-- has `parallel_ota_max` of at least the group size (2–5);
+- has `parallel_ota_max` of at least the group size (2–10);
 - lists every other member in `concurrent_ota_ieees`;
 - uses `source_rejoin_strategy: none`.
 
@@ -39,8 +39,12 @@ Slot rules (`bseed_network_campaign_lock.py`):
 - **Capacity** is the smallest `parallel_ota_max` of any participant. A legacy
   or two-slot owner allows three in total, as before.
 - **Pacing.** 3 slots need at least 1800 ms response pacing per socket; 4–5
-  slots need at least 2400 ms. That keeps the coordinator's total load no
-  higher than three transfers at 1800 ms.
+  slots retain the 2400 ms minimum. For 6–10 slots, the minimum is 600 ms
+  multiplied by the configured capacity (6000 ms for ten). This is a
+  conservative host-side pacing rule, not a hardware throughput guarantee.
+- **Extended pool.** Every owner must reciprocally permit its peers for a
+  capacity above five. Existing lower-capacity leases remain authoritative;
+  never raise or rewrite a live lease to admit another device.
 
 Pick group members with strong routes (see below), and never put a Router in
 the same group as one of its own children.

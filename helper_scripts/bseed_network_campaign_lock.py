@@ -118,15 +118,17 @@ def _validate_dual_peers(target_ieee, peers):
 
 
 
-MULTI_SLOTS = (3, 4, 5)
+MULTI_SLOTS = tuple(range(3, 11))
 MAX_SLOTS = max(MULTI_SLOTS)
-# Four or five transfers share one coordinator: pace each one more slowly so
-# the total response rate stays at or below three 1800 ms transfers.
-MULTI_SLOT_MIN_DELAY_MS = {3: 1800, 4: 2400, 5: 2400}
+# Preserve existing 3–5 slot pacing for compatible profiles. Larger pools
+# start conservatively at one nominal block response per 600 ms in aggregate.
+# This is a pacing policy, not a measured coordinator throughput guarantee.
+MULTI_SLOT_MIN_DELAY_MS = {3: 1800, 4: 2400, 5: 2400,
+                          **{n: 600 * n for n in MULTI_SLOTS if n >= 6}}
 
 
 def _validate_three_peers(target_ieee, peers):
-    """3..5-slot policy: an allowlist of peers that may run beside this OTA."""
+    """Multi-slot policy: an allowlist of peers that may run beside this OTA."""
     if not isinstance(peers, list) or len(peers) > MAX_SLOTS - 1:
         raise ValueError('Multi-slot OTA requires a 0..%d IEEE peer allowlist' % (MAX_SLOTS - 1))
     normalized = [str(value).lower() for value in peers]
@@ -161,6 +163,11 @@ def _validate_three_slot_admission(base, slots, record, *, peers,
         raise RuntimeError('%d OTA coordinator slots are occupied' % len(owners))
     if not {owner['ieee'] for owner, _ in owners} <= set(peers):
         raise RuntimeError('Every active OTA must be on this campaign\'s peer allowlist')
+    # Larger pools require every live owner to have explicitly opted into
+    # this target. Existing 3–5-slot and legacy admission remain compatible.
+    if capacity > 5 and any(record['ieee'] not in (owner.get('allowed_peer_ieees') or [])
+                            for owner, _ in owners):
+        raise RuntimeError('Extended OTA pool requires reciprocal peer allowlists')
     mappings = dict(peer_work_locks or {})
     if legacy_peer_work_lock and legacy:
         mappings[legacy['ieee']] = legacy_peer_work_lock

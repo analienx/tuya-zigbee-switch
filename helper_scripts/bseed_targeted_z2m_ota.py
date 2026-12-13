@@ -716,6 +716,7 @@ def main():
         from bseed_network_campaign_lock import (
             acquire as acquire_network_lock,
             update as update_network_lock,
+            MULTI_SLOTS,
         )
         from bseed_ota_campaign import network_lock_path as shared_network_lock_path
         network_lock_path = shared_network_lock_path(source_profile, required=True)
@@ -731,7 +732,7 @@ def main():
             image_sha256=args.sha256,
             parallel_allowed_ieees=(
                 source_profile.get('concurrent_ota_ieees') or []
-                if source_profile.get('parallel_ota_max', 1) in (2, 3, 4, 5) else None),
+                if source_profile.get('parallel_ota_max', 1) in (2, *MULTI_SLOTS) else None),
             parallel_ota_max=source_profile.get('parallel_ota_max', 1),
             peer_work_locks=source_profile.get('peer_work_locks'),
             work_lock_path=str(lock),

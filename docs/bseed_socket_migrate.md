@@ -128,3 +128,12 @@ target still never announces (both LEDs flashing together), follow "A
 converted socket that never comes back" in the skill: owner network reset (10
 quick presses), then one more `bseed_z2m_rejoin_window.py --network-wide`
 window, then `metadata`, `restore-state`, `provision-pm` and `postflash`.
+
+### Extended same-role OTA capacity
+
+For new private profiles, `parallel_ota_max` may be set to 10 with reciprocal
+exact-device peer allowlists and `response_delay_ms` of at least 6000. The
+rolling queue still respects the smallest capacity accepted by a current owner,
+including a different firmware family. Ten is a configurable ceiling, not a
+promise of measured mesh throughput. Do not edit active lease records to raise
+capacity; existing campaigns must finish or reconcile under their original contract.
