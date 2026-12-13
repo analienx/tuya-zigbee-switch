@@ -39,17 +39,20 @@ Routes (anything else is refused with the reason):
 Private paths, images and profiles never enter the repository.
 """
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import datetime as dt
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
+import shlex
 import struct
 import subprocess
 import sys
 import threading
 import time
+import urllib.request
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,6 +69,12 @@ SOURCE_QUERY_TYPE = {(CUSTOM_PM, 'EndDevice'): 65024, (CUSTOM_PM, 'Router'): 435
 STATE_FILE = 'MIGRATION.json'
 FAILED_PHASES = ('update_error', 'update_timeout_or_unconfirmed')
 PLAN_RADIO = threading.Lock()
+QUEUE_POLL_SECONDS = 5
+QUEUE_STAGGER_SECONDS = 20
+SSH_OPTIONS = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8',
+               '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=2']
+PUBLISH_TIMEOUT = 60
+PUBLISH_ATTEMPTS = 3
 
 
 class Refused(ValueError):
@@ -408,12 +417,12 @@ def workdir_for(site, device):
     return Path(current.read_text(encoding='utf8').strip())
 
 
-def campaign(profile_path, mode, log=None, confirm_ieee=None):
+def campaign(profile_path, mode, log=None, confirm_ieee=None, *, timeout=None):
     cmd = [sys.executable, '-u', str(CAMPAIGN), '--profile', str(profile_path), '--mode', mode]
     if confirm_ieee:
         cmd += ['--confirm-ieee', confirm_ieee]
     if log is None:
-        return subprocess.call(cmd, stdin=subprocess.DEVNULL)
+        return subprocess.call(cmd, stdin=subprocess.DEVNULL, timeout=timeout)
     with open(log, 'ab') as handle:  # durable file, never a pipe
         return subprocess.call(cmd, stdin=subprocess.DEVNULL, stdout=handle, stderr=subprocess.STDOUT)
 
@@ -426,7 +435,11 @@ def read_json(path):
 
 
 def active_leases(site):
-    return sorted(p for p in Path(site['network_lock_dir']).glob('bseed-zigbee-*.json'))
+    from bseed_network_campaign_lock import authority_path
+
+    base = authority_path(site['network_lock_dir'], site['network_id'])
+    slots = sorted(base.parent.glob(base.stem + '.slot-*.json'))
+    return ([base] if base.exists() else []) + slots
 
 
 def cmd_plan(site, args):
@@ -518,30 +531,54 @@ def cmd_plan(site, args):
     return 0
 
 
+def served_hash_matches(url, expected):
+    try:
+        with urllib.request.urlopen(url, timeout=15) as response:
+            return hashlib.sha256(response.read()).hexdigest() == expected
+    except (OSError, http.client.HTTPException):
+        return False
+
+
+def publish_ssh_step(device, step, command):
+    for attempt in range(1, PUBLISH_ATTEMPTS + 1):
+        try:
+            subprocess.run(command, stdin=subprocess.DEVNULL, timeout=PUBLISH_TIMEOUT, check=True)
+            return
+        except (OSError, subprocess.SubprocessError) as error:
+            print('PUBLISH_STEP_FAILED', device, step, attempt, type(error).__name__, flush=True)
+    raise Refused(f'{device}: {step} failed after {PUBLISH_ATTEMPTS} attempts')
+
+
 def cmd_publish(site, args, *, work=None):
     work = work if work is not None else workdir_for(site, args.device)
     profile = json.loads((work / 'profile.json').read_text(encoding='utf8'))
     folder = Path(profile['image']).stem
     remote = site['publish']['remote_dir'].rstrip('/') + '/' + folder
     alias = site['publish']['ssh_alias']
-
-    def step(cmd):
-        if subprocess.call(cmd):
-            raise SystemExit('publish step failed: ' + ' '.join(cmd[:2]))
+    index = Path(profile['index_output'])
+    image_ready = served_hash_matches(profile['url'], profile['sha256'])
 
     # prepare verifies the image as served over HTTP before it writes the
     # index, so the image goes up first and the index only after prepare.
-    step(['ssh', '-o', 'BatchMode=yes', alias, 'mkdir -p ' + remote])
-    step(['scp', '-q', '-o', 'BatchMode=yes', profile['image'], alias + ':' + remote + '/firmware.ota'])
-    if campaign(work / 'profile.json', 'prepare'):
-        raise SystemExit('prepare failed')
-    step(['scp', '-q', '-o', 'BatchMode=yes', profile['index_output'], alias + ':' + remote + '/index.json'])
-    import urllib.request
-    with urllib.request.urlopen(profile['url'], timeout=30) as response:
-        served = hashlib.sha256(response.read()).hexdigest()
-    if served != profile['sha256']:
-        raise SystemExit('Served image hash differs: ' + served)
-    print('PUBLISHED', profile['url'])
+    if not image_ready:
+        if hashlib.sha256(Path(profile['image']).read_bytes()).hexdigest() != profile['sha256']:
+            raise Refused(f'{args.device}: local firmware hash differs from the plan')
+        publish_ssh_step(args.device, 'create publication directory',
+                         ['ssh', '-n', '-T', *SSH_OPTIONS, alias, 'mkdir -p -- ' + shlex.quote(remote)])
+        publish_ssh_step(args.device, 'upload firmware',
+                         ['scp', '-q', *SSH_OPTIONS, profile['image'], alias + ':' + remote + '/firmware.ota'])
+    if campaign(work / 'profile.json', 'prepare', timeout=PUBLISH_TIMEOUT):
+        raise Refused(f'{args.device}: prepare failed')
+    index_hash = hashlib.sha256(index.read_bytes()).hexdigest()
+    if image_ready and served_hash_matches(profile['index_url'], index_hash):
+        print('PUBLISHED_VERIFIED', args.device, flush=True)
+        return 0
+    publish_ssh_step(args.device, 'upload index',
+                     ['scp', '-q', *SSH_OPTIONS, str(index), alias + ':' + remote + '/index.json'])
+    if not (served_hash_matches(profile['url'], profile['sha256']) and
+            served_hash_matches(profile['index_url'], index_hash)):
+        raise Refused(f'{args.device}: served firmware or index hash differs from the plan')
+    print('PUBLISHED', profile['url'], flush=True)
     return 0
 
 
@@ -718,10 +755,15 @@ def parallel_waves(targets):
         yield wave
 
 
-def check_parallel_topology(site, wave):
+def check_parallel_topology(site, wave, peer_names=None):
     from bseed_zdo_live import read_neighbor_table
 
     devices = {device['ieee_address'].lower(): device for device in inventory(site)}
+    for ieee, name in (peer_names or {}).items():
+        live = devices.get(ieee, {})
+        if live.get('friendly_name') != name or live.get('type') not in ROLE.values():
+            raise Refused(f'{name}: active peer identity or role cannot be verified')
+        wave = [*wave, (None, None, {'ieee': ieee, 'device': name, 'preflash_role': live['type']}, False)]
     peers = {item[2]['ieee'].lower() for item in wave}
     for _, _, profile, _ in wave:
         ieee = profile['ieee'].lower()
@@ -756,40 +798,208 @@ def check_role_transfer_topology(profile):
         raise Refused('Mixed-role topology conflict: ' + reason)
 
 
-def cmd_mixed_queue(site, args):
+def release_queue_candidates(site, args, wave):
+    held = {lease.get('ieee') for path in active_leases(site) if (lease := read_json(path))}
+    for one, work, profile, _ in wave:
+        if profile['ieee'] in held:
+            if not args.release_authority:
+                print('QUEUE_PAUSED: %s is a candidate; release its lease to continue' % one.device, flush=True)
+                return False
+            cmd_release(site, argparse.Namespace(**dict(vars(one), authority=args.release_authority)), work=work)
+    return True
+
+
+def check_queue_candidate(target):
+    one, work, profile, _ = target
+    lock = read_json(work / 'ACTIVE_LOCK.json') or {}
+    if (lock.get('device'), lock.get('ieee'), lock.get('sha256'), lock.get('phase')) != (
+            one.device, profile['ieee'], profile['sha256'], 'postflash_candidate'):
+        raise Refused(f'{one.device}: no exact postflash candidate')
+
+
+def queue_owners(site):
+    from bseed_network_campaign_lock import authority_path, dual_slot_path, read_lock, recovery_path
+
+    base = authority_path(site['network_lock_dir'], site['network_id'])
+    if recovery_path(base).exists():
+        return None
+    owners = {}
+    for path in active_leases(site):
+        owner = read_lock(path)
+        if owner is None:
+            continue
+        ieee = owner.get('ieee')
+        if (owner.get('network_id') != site['network_id'] or ieee in owners or
+                not isinstance(owner.get('device'), str) or
+                path not in (base, dual_slot_path(base, ieee))):
+            raise Refused('Coordinator lease identity is invalid')
+        owners[ieee] = (path, owner)
+    return owners
+
+
+def queue_peer_names(target, owners, running):
+    """Return compatible peers, or None while a coordinator slot is unavailable."""
+    _, work, profile, _ = target
+    ieee = profile['ieee']
+    if lease := owners.get(ieee):
+        path, owner = lease
+        lock = read_json(work / 'ACTIVE_LOCK.json') or {}
+        if (lock.get('device'), lock.get('ieee'), lock.get('sha256')) != (
+                profile['device'], ieee, profile['sha256']):
+            return None
+        if (owner.get('device'), owner.get('image_sha256'), owner.get('token'),
+                owner.get('phase'), path.resolve()) != (
+                lock.get('device'), lock.get('sha256'), lock.get('token'),
+                lock.get('phase'), Path(lock.get('network_lock') or '').resolve()):
+            return None
+        if lock.get('phase') not in FAILED_PHASES or not lock.get('token'):
+            return None
+
+    peers = {key: record for key, (_, record) in owners.items() if key != ieee}
+    for _, _, other, _ in running:
+        if other['preflash_role'] != other['postflash_role']:
+            return None
+        peers.setdefault(other['ieee'], {
+            'device': other['device'], 'parallel_ota_max': other.get('parallel_ota_max', 1),
+            'allowed_peer_ieees': other.get('concurrent_ota_ieees', []),
+        })
+    if not peers:
+        return {}
+    if profile['preflash_role'] != profile['postflash_role']:
+        return None
+    capacity = min([profile.get('parallel_ota_max', 1),
+                    *(peer.get('parallel_ota_max') or 1 for peer in peers.values())])
+    allowed = set(profile.get('concurrent_ota_ieees') or [])
+    if (len(peers) >= capacity or not peers.keys() <= allowed or
+            any(ieee not in (peer.get('allowed_peer_ieees') or []) for peer in peers.values())):
+        return None
+    return {key: peer['device'] for key, peer in peers.items()}
+
+
+def run_queue_target(site, args, target):
     from bseed_ota_autopilot import run_many
 
-    if args.device or args.to:
-        raise Refused('Use --target for each socket or --device with one --to')
-    if not 0 <= args.max_resumes <= 29:
-        raise Refused('Mixed queue max-resumes must be 0..29')
-    targets = [argparse.Namespace(**dict(vars(args), device=device, to=role))
-               for device, role in parse_targets(args.target)]
-    # Obtain a complete plan before publishing any member or starting an OTA.
-    with ThreadPoolExecutor(max_workers=min(3, len(targets))) as pool:
-        plans = list(pool.map(lambda one: planned_target(site, one), targets))
-        ieees = {item[2]['ieee'].lower() for item in plans}
-        pending = [item for item in plans if not item[3]]
-        remote_folders = {Path(item[2]['image']).stem for item in pending}
-        if len(ieees) != len(plans) or len(remote_folders) != len(pending):
-            raise Refused('Mixed queue needs distinct IEEE addresses and publication folders')
-        list(pool.map(lambda item: cmd_publish(site, item[0], work=item[1]), pending))
-
-    # Only retire exact postflash candidates, with the same authority as the single-device flow.
-    def release_wave(wave):
-        held = {lease.get('ieee') for path in active_leases(site) if (lease := read_json(path))}
-        for one, work, profile, _ in wave:
-            if profile['ieee'] not in held:
-                continue
-            if not args.release_authority:
-                print('QUEUE_PAUSED: %s is a candidate; release its lease to continue' % one.device)
-                return True
-            cmd_release(site, argparse.Namespace(**dict(vars(one), authority=args.release_authority)), work=work)
-        return False
-
-    if release_wave([item for item in plans if item[3]]):
+    one, work, profile, _ = target
+    if profile.get('parallel_ota_max', 1) > 1 and profile['preflash_role'] == profile['postflash_role']:
+        results = run_many([work / 'profile.json'], [profile['ieee']], poll_seconds=QUEUE_POLL_SECONDS,
+                           extra=['--max-attempts', str(args.max_resumes + 1), '--max-stagnant', '0',
+                                  '--peer-wait-budget-seconds', str(args.lease_wait_seconds)])
+        print('QUEUE_WAVE', json.dumps(results), flush=True)
+        if [(result['device'], result['state']) for result in results] != [(one.device, 'installed')]:
+            return 2
         return 0
-    for group in parallel_waves(pending):
+    return cmd_run(site, one, work=work)
+
+
+def publication_succeeded(future, target):
+    try:
+        code = future.result()
+        if code in (None, 0):
+            return True
+        print('PUBLICATION_FAILED', target[0].device, 'exit', code, flush=True)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print('PUBLICATION_FAILED', target[0].device, str(error), flush=True)
+    return False
+
+
+def run_rolling_queue(site, args, pending, publications):
+    from bseed_network_campaign_lock import MAX_SLOTS
+
+    remaining = list(pending)
+    ready = set()
+    running = {}
+    publication_failed = False
+    stopped = False
+    result = 0
+    next_start = 0
+    waiting_since = None
+    with ThreadPoolExecutor(max_workers=MAX_SLOTS) as transfers:
+        while remaining or running or publications:
+            for future, target in list(running.items()):
+                if not future.done():
+                    continue
+                del running[future]
+                code = future.result()
+                if code:
+                    result = code
+                    stopped = True
+                    continue
+                check_queue_candidate(target)
+                if not release_queue_candidates(site, args, [target]):
+                    stopped = True
+
+            for future, target in list(publications.items()):
+                if not future.done():
+                    continue
+                del publications[future]
+                if publication_succeeded(future, target):
+                    ready.add(target[0].device)
+                else:
+                    if target in remaining:
+                        remaining.remove(target)
+                    publication_failed = True
+
+            if stopped:
+                remaining.clear()
+            elif remaining and (not running or time.monotonic() >= next_start):
+                # An exclusive role transition is a barrier. Same-role publications
+                # and transfers ahead of it can complete independently.
+                waiting_for_slot = False
+                for index, target in enumerate(remaining):
+                    profile = target[2]
+                    transition = profile['preflash_role'] != profile['postflash_role']
+                    if transition and (index or running):
+                        break
+                    if target[0].device not in ready:
+                        if transition:
+                            break
+                        continue
+                    waiting_for_slot = True
+                    try:
+                        owners = queue_owners(site)
+                    except FileNotFoundError:
+                        break  # a peer released its lease during the snapshot
+                    if owners is None:
+                        break  # serialized coordinator role recovery
+                    peers = queue_peer_names(target, owners, running.values())
+                    if peers is None or (peers and check_parallel_topology(site, [target], peers)):
+                        if transition:
+                            break
+                        continue
+                    running[transfers.submit(run_queue_target, site, args, target)] = target
+                    remaining.remove(target)
+                    next_start = time.monotonic() + QUEUE_STAGGER_SECONDS
+                    waiting_since = None
+                    waiting_for_slot = False
+                    break
+                if waiting_for_slot and not running:
+                    if waiting_since is None:
+                        waiting_since = time.monotonic()
+                        print('WAITING_FOR_NETWORK_LEASE_OR_COMPATIBLE_SLOT', flush=True)
+                    if time.monotonic() - waiting_since >= args.lease_wait_seconds:
+                        print('QUEUE_SLOT_WAIT_TIMEOUT', flush=True)
+                        result = 2
+                        remaining.clear()
+
+            if remaining or running or publications:
+                futures = [*running, *publications]
+                if futures:
+                    timeout = QUEUE_POLL_SECONDS
+                    if running and next_start > time.monotonic():
+                        timeout = min(timeout, max(0, next_start - time.monotonic()))
+                    wait(futures, timeout=timeout, return_when=FIRST_COMPLETED)
+                else:
+                    time.sleep(QUEUE_POLL_SECONDS)
+    return result or (2 if publication_failed else 0)
+
+
+def run_split_role_queue(site, args, pending, publications):
+    """Keep the transfer/finalize barrier for explicitly split role changes."""
+    from bseed_ota_autopilot import run_many
+
+    published = {target[0].device for future, target in publications.items()
+                 if publication_succeeded(future, target)}
+    for group in parallel_waves([target for target in pending if target[0].device in published]):
         waves = [group]
         if len(group) > 1:
             wait_for_lease(site, args.lease_wait_seconds)
@@ -810,14 +1020,35 @@ def cmd_mixed_queue(site, args):
                 if [(result['device'], result['state']) for result in results] != [
                         (item[0].device, 'installed') for item in wave]:
                     return 2
-            for one, work, profile, _ in wave:
-                lock = read_json(work / 'ACTIVE_LOCK.json') or {}
-                if (lock.get('device'), lock.get('ieee'), lock.get('sha256'), lock.get('phase')) != (
-                        one.device, profile['ieee'], profile['sha256'], 'postflash_candidate'):
-                    raise Refused(f'{one.device}: no exact postflash candidate for this wave')
-            if release_wave(wave):
+            for target in wave:
+                check_queue_candidate(target)
+            if not release_queue_candidates(site, args, wave):
                 return 0
-    return 0
+    return 0 if len(published) == len(pending) else 2
+
+
+def cmd_mixed_queue(site, args):
+    if args.device or args.to:
+        raise Refused('Use --target for each socket or --device with one --to')
+    if not 0 <= args.max_resumes <= 29:
+        raise Refused('Mixed queue max-resumes must be 0..29')
+    targets = [argparse.Namespace(**dict(vars(args), device=device, to=role))
+               for device, role in parse_targets(args.target)]
+    # Validate all plans before publishing any member or starting an OTA.
+    with ThreadPoolExecutor(max_workers=min(3, len(targets))) as pool:
+        plans = list(pool.map(lambda one: planned_target(site, one), targets))
+        ieees = {item[2]['ieee'].lower() for item in plans}
+        pending = [item for item in plans if not item[3]]
+        remote_folders = {Path(item[2]['image']).stem for item in pending}
+        if len(ieees) != len(plans) or len(remote_folders) != len(pending):
+            raise Refused('Mixed queue needs distinct IEEE addresses and publication folders')
+        publications = {pool.submit(cmd_publish, site, target[0], work=target[1]): target
+                        for target in pending}
+        if not release_queue_candidates(site, args, [item for item in plans if item[3]]):
+            return 0
+        if any(target[2].get('parallel_role_transition') for target in pending):
+            return run_split_role_queue(site, args, pending, publications)
+        return run_rolling_queue(site, args, pending, publications)
 
 
 def now():

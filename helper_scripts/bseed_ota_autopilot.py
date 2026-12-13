@@ -381,7 +381,9 @@ class Autopilot:
             self.persist("attempt_finished", attempt=attempt["number"])
 
 
-MAX_PARALLEL = 5
+from bseed_network_campaign_lock import MAX_SLOTS
+
+MAX_PARALLEL = MAX_SLOTS
 
 
 def validate_group(profiles: list[dict[str, Any]]) -> None:
