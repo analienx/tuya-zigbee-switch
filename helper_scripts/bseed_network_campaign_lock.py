@@ -121,7 +121,7 @@ def _validate_dual_peers(target_ieee, peers):
 MULTI_SLOTS = (3, 4, 5)
 MAX_SLOTS = max(MULTI_SLOTS)
 INDEPENDENT_POLICY = 'independent'
-DEFAULT_FLEET_SLOTS = 0  # independent policy: no configured concurrency ceiling
+DEFAULT_FLEET_SLOTS = 10  # shared opt-in fleet policy; 0 remains explicitly unlimited
 # Four or five transfers share one coordinator: pace each one more slowly so
 # the total response rate stays at or below three 1800 ms transfers.
 MULTI_SLOT_MIN_DELAY_MS = {3: 1800, 4: 2400, 5: 2400}
@@ -294,7 +294,9 @@ def configure_independent_profile(profile, site):
         return False
     slots = fleet_slot_limit(site)
     delay = profile.get('response_delay_ms', 0)
-    delay = fleet_response_delay_ms(delay)
+    # A finite pool of six or more starts at its full-capacity pacing floor.
+    # Existing saved leases retain their original contract.
+    delay = fleet_response_delay_ms(delay, slots if slots >= 6 else 1)
     profile.update(parallel_ota_policy=INDEPENDENT_POLICY, parallel_ota_max=slots,
                    concurrent_ota_ieees=[], source_rejoin_strategy='none', allow_join_all_fallback=False,
                    response_delay_ms=max(delay, MULTI_SLOT_MIN_DELAY_MS.get(slots, 1800)))

@@ -75,7 +75,9 @@ def test_invalid_independent_limits_rejected(tmp_path, bad):
 def test_default_and_pacing(tmp_path):
     p = profile(tmp_path, 1)
     assert locks.configure_independent_profile(p, {'parallel_ota_policy':'independent'})
-    assert p['parallel_ota_max'] == 0
+    assert p['parallel_ota_max'] == 10
+    assert p['response_delay_ms'] == 6000
+    assert locks.fleet_worker_count(locks.fleet_slot_limit({}), 100) == 10
     assert locks.fleet_worker_count(0, 100) == 100
     assert locks.fleet_worker_count(8, 100) == 8
     assert locks.fleet_response_delay_ms(0, 1) == 1800
@@ -110,3 +112,32 @@ def test_autopilot_accepts_large_independent_group(tmp_path):
     members[1]['ieee'] = members[0]['ieee']
     with pytest.raises(ValueError, match='distinct'):
         ap.validate_group(members)
+
+
+def test_default_ten_slot_pool_refills_without_losing_ownership(tmp_path):
+    site = {'parallel_ota_policy':'independent'}
+    profiles = [profile(tmp_path, n) for n in range(1, 12)]
+    for i, p in enumerate(profiles):
+        p['device'] = ('PIR' if i < 5 else 'BSEED') + str(i)
+        assert locks.configure_independent_profile(p, site)
+    barrier = threading.Barrier(11)
+    def attempt(p):
+        barrier.wait(timeout=15)
+        try:
+            return p, admit(p)
+        except RuntimeError as error:
+            assert 'slots are occupied' in str(error)
+            return p, None
+    with ThreadPoolExecutor(max_workers=11) as pool:
+        results = list(pool.map(attempt, profiles))
+    occupied = [(p, r) for p, r in results if r is not None]
+    waiting = [p for p, r in results if r is None]
+    assert len(occupied) == 10 and len(waiting) == 1
+    assert sorted(r[1]['active_slots_at_admission'] for _, r in occupied) == list(range(1, 11))
+    finished, (path, _) = occupied[0]
+    locks.update(path, finished['device'], 'ota_transfer_ok_postflash_unverified')
+    _, record = admit(waiting[0])
+    assert record['active_slots_at_admission'] == 10
+    assert path.exists()
+    with pytest.raises(RuntimeError, match='Target IEEE already'):
+        admit(finished, 'duplicate')

@@ -5,14 +5,14 @@ Use a private site profile (never commit household addresses, credentials or fir
 ```json
 {
   "parallel_ota_policy": "independent",
-  "parallel_ota_max": 0
+  "parallel_ota_max": 10
 }
 ```
 
 This policy applies to newly planned same-role campaigns using the shared
-coordinator authority. Zero (also the default when omitted under independent policy)
-means no configured concurrency ceiling. A positive integer of at least
-three is an optional operator limit; the lowest positive limit among
+coordinator authority. Ten is the default when omitted under independent policy.
+Explicit zero means no configured concurrency ceiling. A positive integer of at least
+three is an operator limit; the lowest positive limit among
 active independent owners applies. The legacy explicit 1–5-slot contracts
 are unchanged. Per-request response pacing is enforced. A device
 does not need to be named in another device's static peer list. Every
@@ -58,3 +58,7 @@ not live radio feedback: existing requests cannot be retuned mid-transfer.
 For heavily loaded meshes set a positive operator limit or explicit stagger.
 No new lease may silently downgrade the safety contract of a running
 explicit/legacy owner. Finish or reconcile those owners before migrating.
+
+New ten-slot profiles start with a 6000 ms minimum per-response delay. This
+is not measured mesh capacity. Existing lower-capacity leases continue to
+limit admission until their original transfers are finished or reconciled.
