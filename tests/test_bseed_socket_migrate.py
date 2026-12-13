@@ -1,4 +1,5 @@
 """One-command socket migration planning. GitHub-hosted CI only; no network."""
+from concurrent.futures import Future
 import json
 from pathlib import Path
 import struct
@@ -240,6 +241,50 @@ def test_free_slot_still_requires_reciprocal_peer_permission(tmp_path):
     assert mig.queue_peer_names(target, owners, []) == {peer: 'PIR'}
     record['parallel_ota_max'] = 1
     assert mig.queue_peer_names(target, owners, []) is None
+
+
+def test_queue_refills_one_slot_while_other_transfers_keep_running(tmp_path, monkeypatch):
+    args = SimpleNamespace(lease_wait_seconds=15)
+    addresses = {device: f'0x{idx:016x}' for idx, device in enumerate('ABCD', start=1)}
+    started = {device: Event() for device in addresses}
+    released = Event()
+    targets = [
+        (SimpleNamespace(device=device), tmp_path, dict(
+            device=device, ieee=ieee, preflash_role='EndDevice', postflash_role='EndDevice',
+            parallel_ota_max=3, concurrent_ota_ieees=list(set(addresses.values()) - {ieee})), False)
+        for device, ieee in addresses.items()
+    ]
+    publications = {}
+    for target in targets:
+        published = Future()
+        published.set_result(0)
+        publications[published] = target
+
+    def run(_site, _args, target):
+        device = target[0].device
+        if device == 'D':
+            assert released.is_set()
+        started[device].set()
+        if device == 'A':
+            assert started['B'].wait(5) and started['C'].wait(5)
+        if device in 'BC':
+            assert started['D'].wait(5)
+        return 0
+
+    def release(_site, _args, wave):
+        if wave[0][0].device == 'A':
+            released.set()
+        return True
+
+    monkeypatch.setattr(mig, 'queue_owners', lambda _site: {})
+    monkeypatch.setattr(mig, 'check_parallel_topology', lambda _site, _wave, _peers: None)
+    monkeypatch.setattr(mig, 'check_queue_candidate', lambda _target: None)
+    monkeypatch.setattr(mig, 'release_queue_candidates', release)
+    monkeypatch.setattr(mig, 'run_queue_target', run)
+    monkeypatch.setattr(mig, 'QUEUE_STAGGER_SECONDS', 0)
+    monkeypatch.setattr(mig, 'QUEUE_POLL_SECONDS', 0.01)
+    assert mig.run_rolling_queue({}, args, targets, publications) == 0
+    assert all(event.is_set() for event in started.values())
 
 
 def test_mixed_queue_does_not_publish_if_one_role_plan_is_refused(monkeypatch):

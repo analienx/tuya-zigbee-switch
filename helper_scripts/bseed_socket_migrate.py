@@ -42,6 +42,7 @@ import argparse
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import datetime as dt
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -534,7 +535,7 @@ def served_hash_matches(url, expected):
     try:
         with urllib.request.urlopen(url, timeout=15) as response:
             return hashlib.sha256(response.read()).hexdigest() == expected
-    except OSError:
+    except (OSError, http.client.HTTPException):
         return False
 
 
