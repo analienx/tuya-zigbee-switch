@@ -194,7 +194,7 @@ def test_mixed_queue_prepares_all_then_overlaps_same_role_before_exclusive_trans
 def test_failed_publication_does_not_hold_a_compatible_transfer(tmp_path, monkeypatch):
     args = SimpleNamespace(target=['A=same', 'B=same'], device=None, to=None, max_resumes=3,
                            lease_wait_seconds=15, release_authority=None)
-    starts = Event()
+    pauses = Event()
     peer = '0x0000000000000003'
     profiles = {device: dict(device=device, ieee=f'0x{idx:016x}', image=f'{device}.ota',
                              preflash_role='EndDevice', postflash_role='EndDevice', sha256=device * 64,
@@ -205,27 +205,33 @@ def test_failed_publication_does_not_hold_a_compatible_transfer(tmp_path, monkey
 
     def publish(_site, one, *, work):
         if one.device == 'A':
-            assert starts.wait(5)
+            assert pauses.wait(5)
             raise mig.Refused('SSH attempts exhausted')
 
     def run(_site, _args, target):
         assert target[0].device == 'B'
-        starts.set()
         (target[1] / 'ACTIVE_LOCK.json').write_text(json.dumps(
             dict(profiles['B'], phase='postflash_candidate')))
         return 0
 
+    def release(_site, _args, targets):
+        if not targets:
+            return True
+        assert targets[0][0].device == 'B'
+        pauses.set()
+        return False
+
     monkeypatch.setattr(mig, 'planned_target',
                         lambda _site, one: (one, tmp_path / one.device, profiles[one.device], False))
     monkeypatch.setattr(mig, 'cmd_publish', publish)
-    monkeypatch.setattr(mig, 'active_leases', lambda _site: [])
+    monkeypatch.setattr(mig, 'release_queue_candidates', release)
     peer_record = dict(device='Peer', parallel_ota_max=4, allowed_peer_ieees=[profiles['B']['ieee']])
     monkeypatch.setattr(mig, 'queue_owners', lambda _site: {peer: (None, peer_record)})
     monkeypatch.setattr(mig, 'check_parallel_topology', lambda _site, _wave, _peers: None)
     monkeypatch.setattr(mig, 'run_queue_target', run)
     monkeypatch.setattr(mig, 'QUEUE_POLL_SECONDS', 0.01)
     assert mig.cmd_queue({}, args) == 2
-    assert starts.is_set()
+    assert pauses.is_set()
 
 
 def test_free_slot_still_requires_reciprocal_peer_permission(tmp_path):

@@ -914,7 +914,7 @@ def run_rolling_queue(site, args, pending, publications):
     next_start = 0
     waiting_since = None
     with ThreadPoolExecutor(max_workers=MAX_SLOTS) as transfers:
-        while remaining or running:
+        while remaining or running or publications:
             for future, target in list(running.items()):
                 if not future.done():
                     continue
@@ -981,7 +981,7 @@ def run_rolling_queue(site, args, pending, publications):
                         result = 2
                         remaining.clear()
 
-            if remaining or running:
+            if remaining or running or publications:
                 futures = [*running, *publications]
                 if futures:
                     timeout = QUEUE_POLL_SECONDS
