@@ -320,3 +320,51 @@ def test_tiny_gains_count_as_stagnant_with_a_minimum_gain():
     assert not ap.progress_gate(history, 2, min_gain=0.5)['allow_retry']
     assert ap.progress_gate(history, 2)['allow_retry']
     assert ap.progress_gate([{'max_progress': 0.3}], 2, min_gain=0.5)['best_progress'] == 0.3
+
+
+def lease_fixture(tmp_path, monkeypatch, phase):
+    """A per-IEEE network slot and campaign lock, as an admitted same-role OTA leaves them."""
+    import bseed_socket_migrate as migrate
+    from bseed_network_campaign_lock import authority_path
+    cfg = profile(tmp_path, preflash_build='1.2.5-bseedcli30', postflash_build='1.2.5-bseedcli31')
+    Fake(tmp_path, monkeypatch, cfg, [])
+    (Path(cfg['workdir']) / 'profile.json').write_text(json.dumps(cfg))
+    site = {'network_lock_dir': str(tmp_path / 'authority'), 'network_id': '0x00124b0000000001',
+            'mutation_broker': {'script': 'broker.py', 'policy': 'policy.json'}}
+    base = authority_path(site['network_lock_dir'], site['network_id'])
+    base.parent.mkdir(parents=True)
+    slot = base.parent / (base.stem + '.slot-%s.json' % IEEE)
+    for path in (slot, Path(cfg['workdir']) / 'ACTIVE_LOCK.json'):
+        path.write_text(json.dumps({'ieee': IEEE, 'phase': phase, 'token': 'bseed-ota-0123456789ab'}))
+    calls = []
+
+    def broker(cmd, **_kw):  # plan writes its hash; execute retires the slot
+        calls.append(cmd[4])
+        if cmd[4] == 'plan':
+            Path(cmd[cmd.index('--out') + 1]).write_text(json.dumps({'plan_hash': 'h'}))
+        else:
+            slot.unlink()
+        return 0
+    monkeypatch.setattr(migrate.subprocess, 'call', broker)
+    pilot = ap.Autopilot(Path(cfg['workdir']) / 'profile.json', IEEE, site=site)
+    return pilot, slot, calls
+
+
+def test_installed_campaign_releases_its_own_slot_with_standing_words(tmp_path, monkeypatch):
+    pilot, slot, calls = lease_fixture(tmp_path, monkeypatch, 'postflash_candidate')
+    result = ap.release_lease(pilot, 'Owner 2026-12-14: verified build, fresh ~240 V -> accept')
+    assert result['lease_released'] is True and calls == ['plan', 'execute'] and not slot.exists()
+    request = json.loads(next(slot.parent.glob('release-SocketX-*.request.json')).read_text())
+    assert request['target'] == str(slot) and request['authority'].startswith('Owner 2026-12-14')
+
+
+def test_unverified_campaign_keeps_its_slot_and_reports_why(tmp_path, monkeypatch):
+    pilot, slot, calls = lease_fixture(tmp_path, monkeypatch, 'ota_transfer_ok_postflash_unverified')
+    result = ap.release_lease(pilot, 'Owner 2026-12-14: verified build, fresh ~240 V -> accept')
+    assert result['state'] == 'installed' and result['lease_released'] is False
+    assert 'postflash_candidate' in result['release_refused'] and calls == [] and slot.exists()
+
+
+def test_release_authority_requires_a_site():
+    with pytest.raises(SystemExit, match='needs --site'):
+        ap.main(['run', '--profile', 'p.json', '--confirm-ieee', IEEE, '--release-authority', 'owner words'])
