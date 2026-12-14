@@ -26,8 +26,9 @@ The autopilot stops at the first of:
 
 It releases the lease only with `--release-authority` (the owner's standing
 acceptance words) and `--site`, through the same broker gates as
-`bseed_socket_migrate.py release`. It never changes roles, never edits the profile, and refuses to touch a transfer another process is
-running (`ota_running`).
+`bseed_socket_migrate.py release`. It never changes roles, never edits the
+profile, and refuses to touch a transfer another process is running
+(`ota_running`).
 
 Why it exists (2026-11-21): KitchenSocketLeft and HifiLeft needed 11 and 7
 attempts. Each attempt moved data for 2-12 min. The Telink client then aborted
