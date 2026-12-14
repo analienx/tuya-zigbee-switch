@@ -18,6 +18,14 @@ SETTING_CLUSTERS = {'1': ('genOnOff','genOnOffSwitchCfg','manuSpecificTuya3',
                           'manuSpecificTuya_3','57345'),
                     '2': ('genOnOff',)}
 TRANSIENT_ATTRIBUTES = {'onOff','onTime','offWaitTime'}
+# Relay runtime values, not settings: LED indicator state (0xff02) and the weekly
+# schedule's clock holdover countdown (0xff06), which moves on every time sync.
+TRANSIENT_ONOFF_ATTRIBUTES = {'65282','65286'}
+
+
+def _settings(key, attrs):
+    runtime = TRANSIENT_ATTRIBUTES | (TRANSIENT_ONOFF_ATTRIBUTES if key.endswith('/genOnOff') else set())
+    return {k:v for k,v in attrs.items() if k not in runtime}
 
 
 def settings_snapshot(record):
@@ -26,16 +34,17 @@ def settings_snapshot(record):
     for endpoint, clusters in SETTING_CLUSTERS.items():
         source=record.get('endpoints',{}).get(endpoint,{}).get('clusters',{})
         for name in clusters:
-            attrs=source.get(name,{}).get('attributes',{})
-            filtered={k:v for k,v in attrs.items() if k not in TRANSIENT_ATTRIBUTES}
+            filtered=_settings(f'{endpoint}/{name}', source.get(name,{}).get('attributes',{}))
             if filtered:output[f'{endpoint}/{name}']=filtered
     return output
 
 
 def settings_drift(baseline, current):
+    """Changed settings; baselines saved before a runtime value was excluded still compare."""
     if not isinstance(baseline, dict):raise ValueError('Baseline must be a settings dictionary')
+    old={k:_settings(k,v) if isinstance(v,dict) else v for k,v in baseline.items()}
     return {k:{'previous':value,'current':current.get(k,'MISSING')}
-            for k,value in baseline.items() if current.get(k)!=value}
+            for k,value in old.items() if value!={} and current.get(k)!=value}
 
 
 def check_persisted(record, ieee, build, role, coordinator):

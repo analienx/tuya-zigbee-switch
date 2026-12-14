@@ -138,8 +138,9 @@ def validate(profile, work, network, post, audit, prior_audit, baseline,
         original_settings = baseline.get("settings_snapshot")
         if not isinstance(original_settings, dict) or not original_settings:
             raise ValueError("Settings baseline missing")
-        if (prior_audit.get("settings_snapshot") != original_settings
-                or audit.get("settings_snapshot") != original_settings
+        from bseed_pm_role_audit import settings_drift
+        if (settings_drift(original_settings, prior_audit.get("settings_snapshot") or {})
+                or settings_drift(original_settings, audit.get("settings_snapshot") or {})
                 or audit.get("settings_drift")):
             raise ValueError("Preflash settings baseline not retained")
         last = (audit.get("mqtt") or {}).get("latest_metrics") or {}

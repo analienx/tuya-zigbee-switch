@@ -100,8 +100,14 @@ start until the file is removed.
 
 Stop rules:
 
-- `postflash_candidate` → `installed`. Releasing the lease still needs the
-  owner's words (`migrate release`).
+- `postflash_candidate` → `installed`. With `--release-authority "<owner's
+  words>"` and `--site`, the autopilot then retires the socket's own lease
+  through the same broker gates as `migrate release` (lock and lease at
+  `postflash_candidate`, matching token, relay record restored). A refused
+  release keeps the lease, records `release_refused` and exits 2. Without the
+  flag, release stays a separate `migrate release`. `run-many` passes the
+  flag to every socket; mixed-role groups finished by `transition-finalize`
+  are not released automatically.
 - More than `--max-stagnant` (default 2) consecutive attempts that do not beat
   the best progress so far by more than `--min-gain` (0.5 percentage points)
   → `progress_stalled`. One cheap dud, for example a
@@ -111,7 +117,18 @@ Stop rules:
   reconciliation or preflight → stops with the reason recorded. It never
   forces anything.
 
-It never changes roles, never edits the profile and never releases a lease.
+It never changes roles, never edits the profile, and releases a lease only as
+described above.
+
+## Owner acceptance rule (2026-12-14)
+
+Same-role PM OTAs are accepted without adding a load. `postflash` already
+passes an idle socket: it needs the expected build and role from a fresh
+interview, and one new converter-stamped report in range (voltage 180–260 V,
+0 W is fine). A socket whose reporting has stopped still fails, on purpose:
+its Home Assistant values would be stale. For a Router, settings drift ignores
+the relay's runtime values (LED indicator state 0xff02, schedule clock
+holdover 0xff06), which change on their own after a weekly schedule syncs.
 It uses the resume supervisor's per-workdir owner lock, so two processes cannot
 drive the same campaign.
 
