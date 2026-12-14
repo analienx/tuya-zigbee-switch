@@ -75,9 +75,9 @@ def test_invalid_independent_limits_rejected(tmp_path, bad):
 def test_default_and_pacing(tmp_path):
     p = profile(tmp_path, 1)
     assert locks.configure_independent_profile(p, {'parallel_ota_policy':'independent'})
-    assert p['parallel_ota_max'] == 10
+    assert p['parallel_ota_max'] == 3
     assert p['response_delay_ms'] == 2400  # profile's own pacing, no pool-size floor
-    assert locks.fleet_worker_count(locks.fleet_slot_limit({}), 100) == 10
+    assert locks.fleet_worker_count(locks.fleet_slot_limit({}), 100) == 3
     assert locks.fleet_worker_count(0, 100) == 100
     assert locks.fleet_worker_count(8, 100) == 8
     assert locks.fleet_response_delay_ms(0, 1) == 1800
@@ -114,8 +114,8 @@ def test_autopilot_accepts_large_independent_group(tmp_path):
         ap.validate_group(members)
 
 
-def test_default_ten_slot_pool_refills_without_losing_ownership(tmp_path):
-    site = {'parallel_ota_policy':'independent'}
+def test_ten_slot_pool_refills_without_losing_ownership(tmp_path):
+    site = {'parallel_ota_policy':'independent', 'parallel_ota_max': 10}
     profiles = [profile(tmp_path, n) for n in range(1, 12)]
     for i, p in enumerate(profiles):
         p['device'] = ('PIR' if i < 5 else 'BSEED') + str(i)

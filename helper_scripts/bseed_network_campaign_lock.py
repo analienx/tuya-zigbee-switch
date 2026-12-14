@@ -121,7 +121,10 @@ def _validate_dual_peers(target_ieee, peers):
 MULTI_SLOTS = tuple(range(3, 11))
 MAX_SLOTS = max(MULTI_SLOTS)
 INDEPENDENT_POLICY = 'independent'
-DEFAULT_FLEET_SLOTS = 10  # shared opt-in fleet policy; 0 remains explicitly unlimited
+# 2026-12-13: four parallel transfers overloaded the coordinator (399 dataRequest
+# timeouts, dozens of devices unavailable). Raise per site only with evidence;
+# 0 remains explicitly unlimited.
+DEFAULT_FLEET_SLOTS = 3
 # Preserve existing 3–5 slot pacing for compatible profiles. Larger pools
 # start conservatively at one nominal block response per 600 ms in aggregate.
 # This is a pacing policy, not a measured coordinator throughput guarantee.

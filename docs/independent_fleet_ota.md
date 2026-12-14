@@ -5,12 +5,15 @@ Use a private site profile (never commit household addresses, credentials or fir
 ```json
 {
   "parallel_ota_policy": "independent",
-  "parallel_ota_max": 10
+  "parallel_ota_max": 3
 }
 ```
 
 This policy applies to newly planned same-role campaigns using the shared
-coordinator authority. Ten is the default when omitted under independent policy.
+coordinator authority. Three is the default when omitted under independent policy:
+on 2026-12-13 four parallel transfers overloaded the coordinator (399 dataRequest
+timeouts, dozens of devices unavailable for up to two hours). Raise it per site
+only with evidence that the mesh copes.
 Explicit zero means no configured concurrency ceiling. A positive integer of at least
 three is an operator limit; the lowest positive limit among
 active independent owners applies. The legacy explicit 1–5-slot contracts
