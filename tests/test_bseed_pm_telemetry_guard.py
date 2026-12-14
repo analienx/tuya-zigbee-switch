@@ -336,8 +336,8 @@ def test_wired_install_supersedes_the_campaign_with_fresh_identity():
     ('failed_metadata', 'still unconfirmed'),
     ('error', 'reported an error'),
     ('wrong_live_role', 'final live role'),
-    ('wrong_build', 'does not match the superseding'),
-    ('wrong_ieee_after', 'does not match the superseding'),
+    ('wrong_build', 'does not match the expected'),
+    ('wrong_ieee_after', 'does not match the expected'),
     ('evidence_other_device', 'another device'),
     ('naive_time', 'timezone'),
     ('future_evidence', 'dated in the future'),
@@ -533,3 +533,83 @@ def test_stock_guard_release_stays_exact(tmp_path, profile_change, record_change
     p.update(profile_change); record.update(record_change); evidence.update(evidence_change)
     with pytest.raises(ValueError):
         validate_source_unchanged_release(p, record, evidence, lock)
+
+
+# --- release of an owner-deferred campaign whose own build is running --------
+
+def deferred_fixture():
+    """WindowRightR shape: the cli27 transfer finished, recovery was deferred, cli27 runs."""
+    p, record, _, lock = fixture()
+    record.update(started='2026-11-20T08:00:00+00:00')
+    lock.update(phase='ota_transfer_complete_recovery_deferred')
+    evidence = dict(at='2026-12-14T10:00:00+00:00', ieee=p['ieee'], result='metadata_already_correct', error=None,
+                    interview_ok=True, fresh_inventory_observed=True, live_zdo_after={'role': 'EndDevice'},
+                    after=dict(ieee_address=p['ieee'], software_build_id=p['postflash_build'], type='EndDevice'))
+    kwargs = dict(ieee=p['ieee'], now=dt.datetime(2026, 12, 14, 10, 30, tzinfo=dt.timezone.utc),
+                  reason='owner-deferred campaign; its own build answers a fresh interview')
+    return record, evidence, lock, kwargs
+
+
+def test_deferred_campaign_with_its_build_running_releases_quarantine():
+    record, evidence, lock, kwargs = deferred_fixture()
+    guard.validate_deferred_installed_release(record, evidence, lock, **kwargs)
+
+
+@pytest.mark.parametrize('failure, message', [
+    ('unverified_lock', 'owner-deferred'),
+    ('other_campaign', 'owner-deferred'),
+    ('guard_not_enabled', 'enabled guard'),
+    ('short_reason', 'written reason'),
+    ('old_evidence', 'older than'),
+    ('predates_guard', 'predates telemetry quarantine'),
+    ('cached_inventory', 'fresh target interview'),
+    ('wrong_live_role', 'final live role'),
+    ('other_build', 'does not match the expected'),
+    ('other_role', 'does not match the expected'),
+])
+def test_deferred_release_needs_every_proof(failure, message):
+    record, evidence, lock, kwargs = deferred_fixture()
+    if failure == 'unverified_lock': lock['phase'] = 'ota_transfer_ok_postflash_unverified'
+    if failure == 'other_campaign': lock['token'] = 'campaign-2'
+    if failure == 'guard_not_enabled': record['phase'] = 'enabling'
+    if failure == 'short_reason': kwargs['reason'] = 'cli27 runs'
+    if failure == 'old_evidence': evidence['at'] = '2026-12-14T08:00:00+00:00'
+    if failure == 'predates_guard': evidence['at'] = '2026-11-19T00:00:00+00:00'
+    if failure == 'cached_inventory': evidence['fresh_inventory_observed'] = False
+    if failure == 'wrong_live_role': evidence['live_zdo_after'] = {'role': 'Router'}
+    if failure == 'other_build': evidence['after']['software_build_id'] = '1.2.5-bseedcli10'
+    if failure == 'other_role': evidence['after']['type'] = 'Router'
+    with pytest.raises(ValueError, match=message):
+        guard.validate_deferred_installed_release(record, evidence, lock, **kwargs)
+
+
+def test_deferred_release_disables_only_the_quarantine_and_keeps_the_lock(tmp_path, monkeypatch):
+    record, evidence, lock, kwargs = deferred_fixture()
+    workdir = tmp_path / 'campaign'
+    workdir.mkdir()
+    profile = dict(ieee=kwargs['ieee'], device='TestSocket', workdir=str(workdir), broker='b', mqtt_config='m')
+    (workdir / 'PM_TELEMETRY_GUARD.json').write_text(json.dumps(record))
+    (workdir / 'ACTIVE_LOCK.json').write_text(json.dumps(lock))
+    evidence['at'] = dt.datetime.now(dt.timezone.utc).isoformat()
+    evidence_path = tmp_path / 'evidence.json'
+    evidence_path.write_text(json.dumps(evidence))
+
+    class Bridge:
+        state, requests = 'online', []
+        inventory = [dict(ieee_address=kwargs['ieee'], friendly_name='TestSocket', manufacturer='b28wrpvx',
+                          model_id='TS011F-BS-PM', type='EndDevice', software_build_id=record['expected_build'],
+                          definition={'options': [{'property': OPTION}]})]
+        def start(self): pass
+        def stop(self): pass
+        def request(self, operation, payload, *, full_response):
+            self.requests.append(payload)
+            return dict(status='ok', data=dict(id=kwargs['ieee'], to=payload['options'],
+                                               **{'from': {OPTION: True}}, restart_required=False))
+    bridge = Bridge()
+    monkeypatch.setattr(guard, 'bridge_for', lambda _profile: bridge)
+    guard.release_deferred_installed(profile, evidence_path, reason=kwargs['reason'])
+    assert bridge.requests == [{'id': kwargs['ieee'], 'options': {OPTION: False}}]
+    assert not (workdir / 'PM_TELEMETRY_GUARD.json').exists()
+    released = json.loads((workdir / 'PM_TELEMETRY_RELEASED_DEFERRED_campaign-1.json').read_text())
+    assert released['phase'] == 'released_deferred_campaign_build_verified'
+    assert json.loads((workdir / 'ACTIVE_LOCK.json').read_text()) == lock, 'campaign lock is untouched'

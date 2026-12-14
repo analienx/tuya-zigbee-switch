@@ -10,6 +10,9 @@
 #include "hal/tasks.h"
 #include "relay_cluster.h"
 #include "zigbee_commands.h"
+#ifdef BSEED_INCIDENT_JOURNAL
+#include "base_components/incident_journal.h"
+#endif
 
 const uint8_t  multistate_out_of_service = 0;
 const uint8_t  multistate_flags          = 0;
@@ -185,6 +188,9 @@ void switch_cluster_relay_action_on(zigbee_switch_cluster *cluster) {
     zigbee_relay_cluster *relay_cluster =
         &relay_clusters[cluster->relay_index - 1];
 
+#ifdef BSEED_INCIDENT_JOURNAL
+    incident_journal_set_pending_origin(INCIDENT_ORIGIN_LOCAL_BUTTON);
+#endif
     switch (cluster->action) {
     case ZCL_ONOFF_CONFIGURATION_SWITCH_ACTION_ONOFF:
         relay_cluster_on(relay_cluster);
@@ -206,6 +212,9 @@ void switch_cluster_relay_action_off(zigbee_switch_cluster *cluster) {
     zigbee_relay_cluster *relay_cluster =
         &relay_clusters[cluster->relay_index - 1];
 
+#ifdef BSEED_INCIDENT_JOURNAL
+    incident_journal_set_pending_origin(INCIDENT_ORIGIN_LOCAL_BUTTON);
+#endif
     switch (cluster->action) {
     case ZCL_ONOFF_CONFIGURATION_SWITCH_ACTION_ONOFF:
         relay_cluster_off(relay_cluster);
@@ -433,6 +442,9 @@ void switch_cluster_on_button_long_press(zigbee_switch_cluster *cluster) {
 
     if (cluster->relay_mode == ZCL_ONOFF_CONFIGURATION_RELAY_MODE_LONG) {
         if (switch_cluster_has_valid_relay(cluster)) {
+#ifdef BSEED_INCIDENT_JOURNAL
+            incident_journal_set_pending_origin(INCIDENT_ORIGIN_LOCAL_BUTTON);
+#endif
             relay_cluster_toggle(&relay_clusters[cluster->relay_index - 1]);
         }
     }

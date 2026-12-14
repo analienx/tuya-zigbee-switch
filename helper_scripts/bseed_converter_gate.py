@@ -17,6 +17,8 @@ import json
 from pathlib import Path
 
 from bseed_z2m_state_refresh import converter_accepts_build
+from bseed_converter_release import INCIDENT_MARKERS
+from bseed_incident_collect import supports_incident_journal
 
 DEFAULT_CONVERTER_PATH = '/config/zigbee2mqtt/external_converters/switch_custom.js'
 COPY_NAME = 'DEPLOYED_CONVERTER.js'
@@ -65,6 +67,13 @@ def require_deployed_converter(profile):
     (work / COPY_NAME).write_text(text, encoding='utf8')
     record = {'path': path, 'sha256': hashlib.sha256(text.encode('utf8')).hexdigest(),
               'build': build, 'accepted': accepted}
+    if supports_incident_journal(build):
+        # The diagnostic summary is optional. Do not confuse it with PM
+        # scale/quarantine readiness or require an extension for a firmware OTA.
+        record['incident_summary_markers'] = all(marker in text for marker in INCIDENT_MARKERS)
+        if accepted and not record['incident_summary_markers']:
+            print('INCIDENT_SUMMARY_UNAVAILABLE review zigbee2mqtt/switch_custom.js '
+                  'in the matching CI candidate package', flush=True)
     (work / RECORD_NAME).write_text(json.dumps(record, indent=2) + '\n', encoding='utf8')
     if not accepted:
         raise ValueError('Deployed Zigbee2MQTT converter does not recognise %s: deploy the CI-built '

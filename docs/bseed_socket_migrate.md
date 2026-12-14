@@ -30,8 +30,10 @@ tooling already uses. The migration flow additionally reads:
    version policy, relay-preservation validation and, for non-PM sockets,
    the recovery gate. `CHILDREN_WILL_REPARENT` names end devices that use the
    socket as their parent when it becomes a Client.
-2. `publish --device NAME` runs `prepare`, copies image and index to HA and
-   checks the served image hash.
+2. `publish --device NAME` verifies the served image and prepared index hashes
+   and reuses matching files. SSH and SCP use an eight-second connection
+   timeout, keepalives, a 60-second command deadline, and up to three attempts
+   per step.
 3. `run --device NAME` waits for the shared network lease (one OTA at a
    time), then runs `transition` for a role change or `flash` otherwise,
    with a durable log. The runner never commands the relay OFF; it preserves the fresh baseline and
@@ -64,18 +66,23 @@ time. Removing a Router role requires the full neighbor table. The reader
 checks each page's index against the requested offset and stops on an
 incomplete or changing table.
 
-Transfer order follows the target list. Adjacent same-role campaigns use the
-[parallel autopilot](bseed_ota_autopilot.md) when their private profiles opt in
-to reciprocal peers, slots and pacing. Router and Client firmware can share
-one such group. The live check places members listed as each other's children
-in separate groups. A role change takes one exclusive group and runs through
-its existing rejoin and verification steps before the next group starts.
+Same-role transfers can start as soon as their own publication verifies and a
+compatible slot is available. The queue uses the
+[parallel autopilot](bseed_ota_autopilot.md) for opted-in profiles and considers
+existing leases and queued workers together. The smallest participant slot
+limit, reciprocal peer permission, and a fresh topology check all apply.
+A Router and its child use separate slots at separate times. The campaign
+still claims its slot through the coordinator's atomic lease check.
 
-After a successful group, use `--release-authority` for the existing broker
-workflow, or release its verified candidates separately and run the same
-queue again. The queue keeps unfinished campaigns and their leases for
-reconciliation. Stock conversion, exact image and device qualification still
-come from the individual campaign routes.
+An exclusive role change keeps its position in the target list. A queue
+explicitly configured for split role transitions keeps its existing transfer
+and rejoin barrier. A failed publication is reported per device, and a queue
+with any failed publications returns a failure status.
+
+Use `--release-authority` to release each verified candidate through the
+existing broker workflow. Otherwise, an existing candidate lease pauses new
+starts and the queue reports the device to review. Unfinished campaigns retain
+their leases for reconciliation.
 
 ## Routes
 
@@ -121,3 +128,12 @@ target still never announces (both LEDs flashing together), follow "A
 converted socket that never comes back" in the skill: owner network reset (10
 quick presses), then one more `bseed_z2m_rejoin_window.py --network-wide`
 window, then `metadata`, `restore-state`, `provision-pm` and `postflash`.
+
+### Extended same-role OTA capacity
+
+For new private profiles, `parallel_ota_max` may be set to 10 with reciprocal
+exact-device peer allowlists and `response_delay_ms` of at least 6000. The
+rolling queue still respects the smallest capacity accepted by a current owner,
+including a different firmware family. Ten is a configurable ceiling, not a
+promise of measured mesh throughput. Do not edit active lease records to raise
+capacity; existing campaigns must finish or reconcile under their original contract.

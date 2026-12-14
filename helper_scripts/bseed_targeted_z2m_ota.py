@@ -719,13 +719,14 @@ def main():
         from bseed_network_campaign_lock import (
             acquire as acquire_network_lock,
             update as update_network_lock,
+            MULTI_SLOTS,
         )
         from bseed_ota_campaign import network_lock_path as shared_network_lock_path
         network_lock_path = shared_network_lock_path(source_profile, required=True)
         coordinator = (state['info'].get('coordinator') or {}).get('ieee_address')
         if not coordinator or source_profile['network_id'] != coordinator:
             raise ValueError('Network lock identity must match the live coordinator IEEE')
-        acquire_network_lock(
+        admission = acquire_network_lock(
             network_lock_path,
             network_id=source_profile['network_id'],
             token=token,
@@ -734,7 +735,7 @@ def main():
             image_sha256=args.sha256,
             parallel_allowed_ieees=(
                 source_profile.get('concurrent_ota_ieees') or []
-                if source_profile.get('parallel_ota_max', 1) in (2, 3, 4, 5) else None),
+                if source_profile.get('parallel_ota_max', 1) in (2, *MULTI_SLOTS) else None),
             parallel_ota_max=source_profile.get('parallel_ota_max', 1),
             parallel_ota_policy=source_profile.get('parallel_ota_policy', 'explicit'),
             peer_work_locks=source_profile.get('peer_work_locks'),
@@ -744,6 +745,9 @@ def main():
             completed_peer_work_lock=source_profile.get('completed_peer_work_lock'),
         )
         network_lock_owned = True
+        if independent_policy(source_profile):
+            from bseed_network_campaign_lock import fleet_response_delay_ms
+            response_delay_ms = fleet_response_delay_ms(response_delay_ms or 0, admission["active_slots_at_admission"])
 
         if source_profile.get('require_pm') is True:
             from bseed_pm_telemetry_guard import begin

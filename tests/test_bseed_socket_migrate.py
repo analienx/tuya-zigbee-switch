@@ -1,8 +1,10 @@
 """One-command socket migration planning. GitHub-hosted CI only; no network."""
+from concurrent.futures import Future
 import json
 from pathlib import Path
 import struct
 import sys
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -129,7 +131,7 @@ def test_mixed_targets_have_explicit_roles_and_reject_duplicates():
         mig.parse_targets(['../A=client'])
 
 
-def test_mixed_queue_prepares_all_then_runs_parallel_same_role_and_exclusive_transition(tmp_path, monkeypatch):
+def test_mixed_queue_prepares_all_then_overlaps_same_role_before_exclusive_transition(tmp_path, monkeypatch):
     args = SimpleNamespace(target=['A=router', 'B=client', 'C=client'], device=None, to=None,
                            max_resumes=3, lease_wait_seconds=0, release_authority=None)
     roles = [('Router', 'Router'), ('EndDevice', 'EndDevice'), ('Router', 'EndDevice')]
@@ -145,6 +147,7 @@ def test_mixed_queue_prepares_all_then_runs_parallel_same_role_and_exclusive_tra
     profiles['B'][1]['concurrent_ota_ieees'] = [profiles['A'][1]['ieee']]
     prepared = []
     order = []
+    started = {device: Event() for device in 'AB'}
 
     def prepare(_site, target):
         prepared.append(target.device)
@@ -159,13 +162,14 @@ def test_mixed_queue_prepares_all_then_runs_parallel_same_role_and_exclusive_tra
         lock = {key: profile[key] for key in ('device', 'ieee', 'sha256')}
         (work / 'ACTIVE_LOCK.json').write_text(json.dumps(dict(lock, phase='postflash_candidate')))
 
-    def parallel(paths, confirmations, *, extra):
-        assert [p.parent.name for p in paths] == ['A', 'B']
-        assert list(confirmations) == [profiles[device][1]['ieee'] for device in 'AB']
-        order.append(('parallel', 'AB'))
-        for device in 'AB':
-            mark_candidate(device)
-        return [{'device': device, 'state': 'installed'} for device in 'AB']
+    def parallel(paths, confirmations, *, extra, poll_seconds):
+        device, = [p.parent.name for p in paths]
+        assert confirmations == [profiles[device][1]['ieee']]
+        order.append(('parallel', device))
+        started[device].set()
+        assert all(event.wait(5) for event in started.values())
+        mark_candidate(device)
+        return [{'device': device, 'state': 'installed'}]
 
     def transition(_site, target, *, work):
         order.append(('exclusive', target.device))
@@ -175,12 +179,118 @@ def test_mixed_queue_prepares_all_then_runs_parallel_same_role_and_exclusive_tra
     monkeypatch.setattr(mig, 'planned_target', prepare)
     monkeypatch.setattr(mig, 'cmd_publish', publish)
     monkeypatch.setattr(mig, 'active_leases', lambda _site: [])
-    monkeypatch.setattr(mig, 'check_parallel_topology', lambda _site, _wave: None)
+    monkeypatch.setattr(mig, 'queue_owners', lambda _site: {})
+    monkeypatch.setattr(mig, 'check_parallel_topology', lambda _site, _wave, _peers: None)
+    monkeypatch.setattr(mig, 'QUEUE_STAGGER_SECONDS', 0)
+    monkeypatch.setattr(mig, 'QUEUE_POLL_SECONDS', 0.01)
     monkeypatch.setattr(mig, 'cmd_run', transition)
     monkeypatch.setattr('bseed_ota_autopilot.run_many', parallel)
     assert mig.cmd_queue({}, args) == 0
-    assert set(order[:3]) == {('publish', target) for target in 'ABC'}
-    assert order[3:] == [('parallel', 'AB'), ('exclusive', 'C')]
+    assert {item for item in order if item[0] == 'publish'} == {('publish', target) for target in 'ABC'}
+    assert {item for item in order if item[0] == 'parallel'} == {('parallel', target) for target in 'AB'}
+    assert order[-1] == ('exclusive', 'C')
+
+
+def test_failed_publication_does_not_hold_a_compatible_transfer(tmp_path, monkeypatch):
+    args = SimpleNamespace(target=['A=same', 'B=same'], device=None, to=None, max_resumes=3,
+                           lease_wait_seconds=15, release_authority=None)
+    pauses = Event()
+    peer = '0x0000000000000003'
+    profiles = {device: dict(device=device, ieee=f'0x{idx:016x}', image=f'{device}.ota',
+                             preflash_role='EndDevice', postflash_role='EndDevice', sha256=device * 64,
+                             parallel_ota_max=4, concurrent_ota_ieees=[peer])
+                for idx, device in enumerate('AB', start=1)}
+    for device in profiles:
+        (tmp_path / device).mkdir()
+
+    def publish(_site, one, *, work):
+        if one.device == 'A':
+            assert pauses.wait(5)
+            raise mig.Refused('SSH attempts exhausted')
+
+    def run(_site, _args, target):
+        assert target[0].device == 'B'
+        (target[1] / 'ACTIVE_LOCK.json').write_text(json.dumps(
+            dict(profiles['B'], phase='postflash_candidate')))
+        return 0
+
+    def release(_site, _args, targets):
+        if not targets:
+            return True
+        assert targets[0][0].device == 'B'
+        pauses.set()
+        return False
+
+    monkeypatch.setattr(mig, 'planned_target',
+                        lambda _site, one: (one, tmp_path / one.device, profiles[one.device], False))
+    monkeypatch.setattr(mig, 'cmd_publish', publish)
+    monkeypatch.setattr(mig, 'release_queue_candidates', release)
+    peer_record = dict(device='Peer', parallel_ota_max=4, allowed_peer_ieees=[profiles['B']['ieee']])
+    monkeypatch.setattr(mig, 'queue_owners', lambda _site: {peer: (None, peer_record)})
+    monkeypatch.setattr(mig, 'check_parallel_topology', lambda _site, _wave, _peers: None)
+    monkeypatch.setattr(mig, 'run_queue_target', run)
+    monkeypatch.setattr(mig, 'QUEUE_POLL_SECONDS', 0.01)
+    assert mig.cmd_queue({}, args) == 2
+    assert pauses.is_set()
+
+
+def test_free_slot_still_requires_reciprocal_peer_permission(tmp_path):
+    own = '0x0000000000000001'
+    peer = '0x0000000000000002'
+    profile = dict(device='A', ieee=own, preflash_role='EndDevice', postflash_role='EndDevice',
+                   parallel_ota_max=5, concurrent_ota_ieees=[peer])
+    target = (None, tmp_path, profile, False)
+    record = dict(device='PIR', allowed_peer_ieees=[], parallel_ota_max=5)
+    owners = {peer: (None, record)}
+    assert mig.queue_peer_names(target, owners, []) is None
+    record['allowed_peer_ieees'] = [own]
+    assert mig.queue_peer_names(target, owners, []) == {peer: 'PIR'}
+    record['parallel_ota_max'] = 1
+    assert mig.queue_peer_names(target, owners, []) is None
+
+
+def test_queue_refills_one_slot_while_other_transfers_keep_running(tmp_path, monkeypatch):
+    args = SimpleNamespace(lease_wait_seconds=15)
+    addresses = {device: f'0x{idx:016x}' for idx, device in enumerate('ABCD', start=1)}
+    started = {device: Event() for device in addresses}
+    released = Event()
+    targets = [
+        (SimpleNamespace(device=device), tmp_path, dict(
+            device=device, ieee=ieee, preflash_role='EndDevice', postflash_role='EndDevice',
+            parallel_ota_max=3, concurrent_ota_ieees=list(set(addresses.values()) - {ieee})), False)
+        for device, ieee in addresses.items()
+    ]
+    publications = {}
+    for target in targets:
+        published = Future()
+        published.set_result(0)
+        publications[published] = target
+
+    def run(_site, _args, target):
+        device = target[0].device
+        if device == 'D':
+            assert released.is_set()
+        started[device].set()
+        if device == 'A':
+            assert started['B'].wait(5) and started['C'].wait(5)
+        if device in 'BC':
+            assert started['D'].wait(5)
+        return 0
+
+    def release(_site, _args, wave):
+        if wave[0][0].device == 'A':
+            released.set()
+        return True
+
+    monkeypatch.setattr(mig, 'queue_owners', lambda _site: {})
+    monkeypatch.setattr(mig, 'check_parallel_topology', lambda _site, _wave, _peers: None)
+    monkeypatch.setattr(mig, 'check_queue_candidate', lambda _target: None)
+    monkeypatch.setattr(mig, 'release_queue_candidates', release)
+    monkeypatch.setattr(mig, 'run_queue_target', run)
+    monkeypatch.setattr(mig, 'QUEUE_STAGGER_SECONDS', 0)
+    monkeypatch.setattr(mig, 'QUEUE_POLL_SECONDS', 0.01)
+    assert mig.run_rolling_queue({}, args, targets, publications) == 0
+    assert all(event.is_set() for event in started.values())
 
 
 def test_mixed_queue_does_not_publish_if_one_role_plan_is_refused(monkeypatch):
@@ -271,37 +381,57 @@ def test_publish_uploads_the_image_before_prepare_checks_it(tmp_path, monkeypatc
     work.mkdir()
     profile = {'image': str(tmp_path / 'SocketX-a-to-b.ota'), 'index_output': str(tmp_path / 'index.json'),
                'url': 'http://ha.invalid/local/bseed/SocketX-a-to-b/firmware.ota?v=1',
+               'index_url': 'http://ha.invalid/local/bseed/SocketX-a-to-b/index.json?v=1',
                'sha256': mig.hashlib.sha256(b'image').hexdigest()}
     (work / 'profile.json').write_text(json.dumps(profile))
     calls = []
     monkeypatch.setattr(mig, 'workdir_for', lambda _site, _device: work)
-    monkeypatch.setattr(mig.subprocess, 'call', lambda cmd: calls.append(cmd[0] + ':' + cmd[-1].rsplit('/', 1)[-1]) or 0)
-    monkeypatch.setattr(mig, 'campaign', lambda _path, mode: calls.append('campaign:' + mode) or 0)
+    Path(profile['image']).write_bytes(b'image')
 
-    class Reply:
-        def __enter__(self):
-            return self
+    def ssh(cmd, *, stdin, timeout, check):
+        assert stdin == mig.subprocess.DEVNULL and timeout == 60 and check
+        assert {'BatchMode=yes', 'ConnectTimeout=8', 'ServerAliveInterval=10'} <= set(cmd)
+        calls.append(cmd[0] + ':' + cmd[-1].rsplit('/', 1)[-1])
 
-        def __exit__(self, *_):
-            return False
+    def prepare(_path, mode, *, timeout):
+        assert timeout == 60
+        calls.append('campaign:' + mode)
+        Path(profile['index_output']).write_text('index')
+        return 0
 
-        def read(self):
-            calls.append('verify')
-            return b'image'
-
-    import urllib.request
-    monkeypatch.setattr(urllib.request, 'urlopen', lambda url, timeout: Reply())
+    monkeypatch.setattr(mig.subprocess, 'run', ssh)
+    monkeypatch.setattr(mig, 'campaign', prepare)
+    monkeypatch.setattr(mig, 'served_hash_matches', lambda _url, _sha: 'scp:index.json' in calls)
     site = {'publish': {'remote_dir': '/config/www/bseed', 'ssh_alias': 'ha'}}
     assert mig.cmd_publish(site, type('A', (), {'device': 'SocketX'})()) == 0
     assert calls == ['ssh:SocketX-a-to-b', 'scp:firmware.ota',
-                     'campaign:prepare', 'scp:index.json', 'verify']
+                     'campaign:prepare', 'scp:index.json']
+
+    calls.clear()
+    monkeypatch.setattr(mig, 'served_hash_matches', lambda _url, _sha: True)
+    assert mig.cmd_publish(site, type('A', (), {'device': 'SocketX'})()) == 0
+    assert calls == ['campaign:prepare']
 
     # A failed prepare never uploads an index.
     calls.clear()
-    monkeypatch.setattr(mig, 'campaign', lambda _path, mode: calls.append('campaign:' + mode) or 1)
-    with pytest.raises(SystemExit, match='prepare failed'):
+    monkeypatch.setattr(mig, 'served_hash_matches', lambda _url, _sha: False)
+    monkeypatch.setattr(mig, 'campaign', lambda _path, mode, **kwargs: 1)
+    with pytest.raises(mig.Refused, match='prepare failed'):
         mig.cmd_publish(site, type('A', (), {'device': 'SocketX'})())
     assert 'scp:index.json' not in calls
+
+
+def test_publish_ssh_retries_are_bounded(monkeypatch):
+    calls = []
+
+    def timeout(cmd, **kwargs):
+        calls.append(cmd)
+        raise mig.subprocess.TimeoutExpired(cmd, timeout=kwargs['timeout'])
+
+    monkeypatch.setattr(mig.subprocess, 'run', timeout)
+    with pytest.raises(mig.Refused, match='failed after 3 attempts'):
+        mig.publish_ssh_step('SocketX', 'upload index', ['scp'])
+    assert len(calls) == 3
 
 
 def test_neighbor_page_parsing_is_strict():

@@ -10,6 +10,7 @@ import re
 
 import yaml
 
+from bseed_network_campaign_lock import DEFERRED_RECOVERY_PHASE
 from bseed_pm_provision import Bridge, ROOT
 
 OPTION = 'bseed_pm_telemetry_quarantine'
@@ -421,10 +422,17 @@ def validate_superseded_release(record, evidence, lock, session, *, ieee, build,
     if len((reason or '').strip()) < MIN_REASON_CHARS:
         raise ValueError('a written reason of at least %d characters is required' % MIN_REASON_CHARS)
     install = validate_wired_install_receipt(session, ieee, image_sha256)
+    _validate_fresh_identity(record, evidence, ieee=ieee, build=build, role=role, now=now, max_age=max_age,
+                             not_before=install['written_at'])
+    return install
+
+
+def _validate_fresh_identity(record, evidence, *, ieee, build, role, now, max_age, not_before=None):
+    """One fresh, successful target interview after the guard started shows this build and live role."""
     observed = _utc(evidence.get('at') or evidence.get('observed_at'), 'identity evidence')
     if observed < _utc(record.get('started'), 'telemetry guard'):
         raise ValueError('identity evidence predates telemetry quarantine')
-    if observed <= install['written_at']:
+    if not_before is not None and observed <= not_before:
         raise ValueError('identity evidence predates the wired install')
     now = now or dt.datetime.now(dt.timezone.utc)
     if observed > now + dt.timedelta(seconds=MAX_CLOCK_SKEW_SECONDS):
@@ -441,8 +449,62 @@ def validate_superseded_release(record, evidence, lock, session, *, ieee, build,
         raise ValueError('identity evidence lacks the final live role')
     identity = evidence.get('after') or {}
     if (identity.get('ieee_address'), identity.get('software_build_id'), identity.get('type')) != (ieee, build, role):
-        raise ValueError('fresh identity does not match the superseding build and role')
-    return install
+        raise ValueError('fresh identity does not match the expected build and role')
+
+
+def validate_deferred_installed_release(record, evidence, lock, *, ieee, reason, now=None,
+                                        max_age=MAX_EVIDENCE_AGE_SECONDS):
+    """Release the PM quarantine of an owner-cancelled campaign whose own build is running.
+
+    A deferred campaign keeps its quarantine on purpose, and the normal route
+    needs an unverified-transfer lock, so no other route applies once the
+    socket is proven healthy. Required: an enabled guard for this device, that
+    campaign's deferred lock, a fresh interview showing the campaign build and
+    role with a live role, and a written reason.
+    """
+    if (record.get('ieee'), record.get('phase')) != (ieee, 'enabled'):
+        raise ValueError('telemetry guard is not an enabled guard for this device')
+    if (lock.get('ieee'), lock.get('token'), lock.get('phase')) != (
+            ieee, record.get('token'), DEFERRED_RECOVERY_PHASE):
+        raise ValueError('campaign lock is not this guard\'s owner-deferred campaign')
+    if len((reason or '').strip()) < MIN_REASON_CHARS:
+        raise ValueError('a written reason of at least %d characters is required' % MIN_REASON_CHARS)
+    _validate_fresh_identity(record, evidence, ieee=ieee, build=record.get('expected_build'),
+                             role=record.get('expected_role'), now=now, max_age=max_age)
+
+
+def release_deferred_installed(profile, evidence_path, *, reason):
+    """Release PM quarantine of an owner-deferred campaign whose own build is verified.
+
+    Disables only this target's quarantine; the campaign lock stays deferred.
+    Hardware acceptance is not implied.
+    """
+    path = guard_path(profile)
+    record = json.loads(path.read_text(encoding='utf8'))
+    evidence = json.loads(Path(evidence_path).read_text(encoding='utf8'))
+    lock = json.loads((path.parent / 'ACTIVE_LOCK.json').read_text(encoding='utf8'))
+    def validate():
+        validate_deferred_installed_release(record, evidence, lock, ieee=profile['ieee'], reason=reason)
+    validate()
+    released = path.with_name('PM_TELEMETRY_RELEASED_DEFERRED_' + str(lock['token']) + '.json')
+    if released.exists():
+        raise ValueError('a deferred release record already exists for this campaign')
+    bridge = bridge_for(profile)
+    try:
+        bridge.start()
+        device = target(bridge, profile)
+        if (device.get('software_build_id'), device.get('type')) != (record['expected_build'], record['expected_role']):
+            raise ValueError('current identity changed since the identity evidence')
+        validate()  # the bridge may have been slow: the freshness window must still hold
+        set_option(bridge, profile, False)
+        record.update(phase='released_deferred_campaign_build_verified',
+                      released_at=dt.datetime.now(dt.timezone.utc).isoformat(),
+                      evidence=str(evidence_path), reason=reason.strip(),
+                      transport_phase_preserved=lock.get('phase'))
+        path.write_text(json.dumps(record, indent=2) + '\n', encoding='utf8')
+        path.rename(released)
+    finally:
+        bridge.stop()
 
 
 def release_superseded(profile, evidence_path, session_path, *, build, role, reason, image_sha256):
@@ -493,11 +555,19 @@ def main(argv=None):
                 'wired-install-session', 'superseding-build', 'superseding-image-sha256', 'reason'):
         sup.add_argument('--' + key, required=True)
     sup.add_argument('--role', choices=['Router', 'EndDevice'], required=True)
+    deferred = commands.add_parser('release-deferred-installed',
+                                   help=release_deferred_installed.__doc__.splitlines()[0])
+    for key in ('workdir', 'device', 'ieee', 'confirm-ieee', 'mqtt-config', 'broker', 'evidence', 'reason'):
+        deferred.add_argument('--' + key, required=True)
     args = parser.parse_args(argv)
     if args.confirm_ieee != args.ieee or not re.fullmatch('0x[0-9a-f]{16}', args.ieee):
         raise SystemExit('exact IEEE confirmation required (0x and 16 lowercase hex digits, typed twice)')
     profile = {'workdir': args.workdir, 'device': args.device, 'ieee': args.ieee,
                'mqtt_config': args.mqtt_config, 'broker': args.broker, 'require_pm': True}
+    if args.action == 'release-deferred-installed':
+        release_deferred_installed(profile, args.evidence, reason=args.reason)
+        print('PM telemetry quarantine released for %s; deferred campaign lock unchanged.' % args.device)
+        return
     release_superseded(profile, args.evidence, args.wired_install_session,
                        build=args.superseding_build, role=args.role, reason=args.reason,
                        image_sha256=args.superseding_image_sha256)

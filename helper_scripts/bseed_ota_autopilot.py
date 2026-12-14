@@ -24,9 +24,11 @@ The autopilot stops at the first of:
   progress so far;
 - the attempt budget.
 
-It never releases a lease (that needs the owner's words), never changes roles,
-never edits the profile, and refuses to touch a transfer another process is
-running (`ota_running`).
+It releases the lease only with `--release-authority` (the owner's standing
+acceptance words) and `--site`, through the same broker gates as
+`bseed_socket_migrate.py release`. It never changes roles, never edits the
+profile, and refuses to touch a transfer another process is running
+(`ota_running`).
 
 Why it exists (2026-11-21): KitchenSocketLeft and HifiLeft needed 11 and 7
 attempts. Each attempt moved data for 2-12 min. The Telink client then aborted
@@ -65,7 +67,8 @@ FORCE_MIN_TIMEOUT_MS = 1800000
 
 
 def multi_slot(profile: dict[str, Any]) -> bool:
-    return int(profile.get("parallel_ota_max", 1) or 1) > 1
+    from bseed_network_campaign_lock import independent_policy
+    return independent_policy(profile) or int(profile.get("parallel_ota_max", 1) or 1) > 1
 
 
 def validate_policy(profile: dict[str, Any]) -> list[str]:
@@ -381,13 +384,15 @@ class Autopilot:
             self.persist("attempt_finished", attempt=attempt["number"])
 
 
-MAX_PARALLEL = 5
+from bseed_network_campaign_lock import MAX_SLOTS
+
+MAX_PARALLEL = MAX_SLOTS
 
 
 def validate_group(profiles: list[dict[str, Any]]) -> None:
     """Validate shared capacity and distinct targets before launching workers."""
-    if not 1 <= len(profiles) <= MAX_PARALLEL:
-        raise ValueError("run-many takes 1..%d profiles" % MAX_PARALLEL)
+    if not profiles:
+        raise ValueError("run-many needs at least one profile")
     ieees = [p["ieee"].lower() for p in profiles]
     if len(set(ieees)) != len(ieees):
         raise ValueError("run-many needs distinct sockets")
@@ -397,12 +402,15 @@ def validate_group(profiles: list[dict[str, Any]]) -> None:
     independent = [independent_policy(p) for p in profiles]
     if any(independent) and not all(independent):
         raise ValueError("A parallel group must not mix independent and explicit policies")
+    if not any(independent) and len(profiles) > MAX_PARALLEL:
+        raise ValueError("Explicit run-many takes 1..%d profiles" % MAX_PARALLEL)
     if all(independent):
         if len({(p["network_id"], str(Path(p["network_lock_dir"]).resolve())) for p in profiles}) != 1:
             raise ValueError("Independent group must share one coordinator authority")
     for p in profiles:
-        slots = int(p.get("parallel_ota_max", 1) or 1)
-        if slots < len(profiles):
+        from bseed_network_campaign_lock import fleet_slot_limit
+        slots = fleet_slot_limit(p) if independent_policy(p) else int(p.get("parallel_ota_max", 1) or 1)
+        if slots and slots < len(profiles):
             raise ValueError("%s: parallel_ota_max=%d is below the group size %d"
                              % (p["device"], slots, len(profiles)))
         if independent_policy(p):
@@ -413,6 +421,20 @@ def validate_group(profiles: list[dict[str, Any]]) -> None:
         missing = set(ieees) - {p["ieee"].lower()} - allowed
         if missing:
             raise ValueError("%s: concurrent_ota_ieees lacks %s" % (p["device"], ", ".join(sorted(missing))))
+
+
+def release_lease(pilot: "Autopilot", authority: str) -> dict[str, Any]:
+    """Retire an installed campaign's lease with the owner's standing words (owner, 2026-12-14).
+
+    Uses the migrate tool's broker release, so every gate (postflash_candidate on
+    lock and lease, matching token, relay restored) still applies."""
+    import bseed_socket_migrate as migrate
+    try:
+        migrate.cmd_release(pilot.site, argparse.Namespace(device=pilot.profile["device"], authority=authority),
+                            work=pilot.work)
+    except (migrate.Refused, SystemExit) as error:
+        return pilot.persist("installed", lease_released=False, release_refused=str(error))
+    return pilot.persist("installed", lease_released=True)
 
 
 def run_many(profile_paths: list[Path], confirm_ieees: list[str], *, extra: list[str],
@@ -467,7 +489,7 @@ def run_many(profile_paths: list[Path], confirm_ieees: list[str], *, extra: list
     for profile in profiles:
         record = sup.read_json(Path(profile["workdir"]) / STATE_FILE) or {}
         results.append({"device": profile["device"], "state": record.get("state"),
-                        "phase": record.get("phase"),
+                        "phase": record.get("phase"), "lease_released": record.get("lease_released"),
                         "attempts": len(record.get("attempts") or []),
                         "best_progress": (record.get("progress_gate") or {}).get("best_progress")})
     return results
@@ -486,21 +508,25 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--step-retry-seconds", type=float, default=30)
     run.add_argument("--postflash-retries", type=int, default=2)
     run.add_argument("--site", help="private site.json: lets the autopilot re-publish a missing image")
+    run.add_argument("--release-authority", help="owner's standing acceptance words: retire the lease once installed (needs --site)")
     run.add_argument("--min-gain", type=float, default=0.5)
     run.add_argument("--peer-wait-seconds", type=float, default=60)
     run.add_argument("--peer-wait-budget-seconds", type=float, default=1800)
-    many = sub.add_parser("run-many", help="up to %d sockets in parallel, one autopilot each" % MAX_PARALLEL)
+    many = sub.add_parser("run-many", help="one autopilot per socket; independent policy supports unlimited targets")
     many.add_argument("--profile", action="append", required=True)
     many.add_argument("--confirm-ieee", action="append", required=True)
     many.add_argument("--stagger-seconds", type=float, default=0)
     many.add_argument("--max-attempts", type=int, default=12)
     many.add_argument("--max-stagnant", type=int, default=2)
     many.add_argument("--site", help="private site.json, passed to every autopilot")
+    many.add_argument("--release-authority", help="owner's standing acceptance words: retire the lease once installed (needs --site)")
     show = sub.add_parser("status")
     show.add_argument("--profile", required=True)
     stop = sub.add_parser("stop", help="stop at the next safe point (never mid-transfer)")
     stop.add_argument("--profile", required=True)
     args = parser.parse_args(argv)
+    if getattr(args, "release_authority", None) and not args.site:
+        raise SystemExit("--release-authority needs --site (mutation broker and lease directory)")
     if args.command == "stop":
         work = Path(sup.campaign.load_profile(Path(args.profile).expanduser().resolve())["workdir"])
         (work / STOP_FILE).write_text(sup.now() + "\n", encoding="utf8")
@@ -511,7 +537,8 @@ def main(argv: list[str] | None = None) -> int:
         results = run_many(paths, args.confirm_ieee, stagger_seconds=args.stagger_seconds,
                            extra=["--max-attempts", str(args.max_attempts),
                                   "--max-stagnant", str(args.max_stagnant)] +
-                                 (["--site", args.site] if args.site else []))
+                                 (["--site", args.site] if args.site else []) +
+                                 (["--release-authority", args.release_authority] if args.release_authority else []))
         print(json.dumps(results, indent=2))
         return 0 if all(r["state"] == "installed" for r in results) else 2
     profile_path = Path(args.profile).expanduser().resolve()
@@ -532,8 +559,10 @@ def main(argv: list[str] | None = None) -> int:
     if (pilot.work / STOP_FILE).exists():
         raise SystemExit("A stop file is present (%s); remove it to start again" % (pilot.work / STOP_FILE))
     result = sup.exclusive_supervisor(lambda _path: pilot.run())(profile_path)
+    if result["state"] == "installed" and args.release_authority:
+        result = release_lease(pilot, args.release_authority)
     print(json.dumps(result, indent=2, default=str))
-    return 0 if result["state"] == "installed" else 2
+    return 0 if result["state"] == "installed" and result.get("lease_released", True) else 2
 
 
 if __name__ == "__main__":

@@ -44,6 +44,18 @@ def test_settings_snapshot_ignores_live_relay_but_preserves_restart_setting():
     assert settings_drift(s,settings_snapshot(d))
     assert settings_drift(s,s)=={}
 
+
+def test_relay_runtime_counters_are_not_settings_drift():
+    # 0xff02 indicator state and 0xff06 schedule clock holdover move at runtime.
+    d=router_db();attrs=d['endpoints']['2']['clusters']['genOnOff']['attributes']
+    old=dict(settings_snapshot(d)); old['2/genOnOff']=dict(old['2/genOnOff'],**{'65282':0,'65286':59931})
+    attrs.update({'65282':1,'65286':61261})
+    assert settings_snapshot(d)['2/genOnOff']=={'startUpOnOff':2}
+    assert settings_drift(old,settings_snapshot(d))=={}
+    attrs['65285']=[1,1,127,79,1,1]  # the schedule itself is a setting
+    old['2/genOnOff']['65285']=[1,1,127,80,1,1]
+    assert list(settings_drift(old,settings_snapshot(d)))==['2/genOnOff']
+
 def test_router_passive_scaled_energy_and_uncertainty():
     d=router_db();attrs=d['endpoints']['1']['clusters']
     src={'voltage':238.,'current':0.,'power':0.,'energy':11.72}

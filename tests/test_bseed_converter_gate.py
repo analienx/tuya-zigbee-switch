@@ -100,3 +100,13 @@ def test_postflash_uses_the_gate_copy_unless_profile_pins_one(tmp_path):
     assert gate.converter_copy(base) == str(work / gate.COPY_NAME)
     assert gate.converter_copy(dict(base, deployed_converter='/pinned.js')) == '/pinned.js'
     assert gate.converter_copy(dict(base, require_pm=False)) is None
+
+
+def test_optional_incident_summary_is_reported_separately_from_metering(tmp_path, monkeypatch, capsys):
+    serve(monkeypatch, FAMILY)
+    result = real_gate(profile(tmp_path, '1.2.5-bseedr28'))
+    assert result['accepted'] and not result['incident_summary_markers']
+    assert 'INCIDENT_SUMMARY_UNAVAILABLE' in capsys.readouterr().out
+    serve(monkeypatch, (ROOT / 'zigbee2mqtt/converters/switch_custom.js').read_text(encoding='utf8'))
+    assert real_gate(profile(tmp_path, '1.2.5-bseedcli31'))['incident_summary_markers']
+    assert 'incident_summary_markers' not in real_gate(profile(tmp_path, '1.2.5-bseedcli29'))

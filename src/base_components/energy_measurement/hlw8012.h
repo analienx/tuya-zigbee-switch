@@ -49,6 +49,15 @@ typedef struct {
     uint32_t cal_pulses_voltage;
     uint32_t cal_pulses_current;
     uint32_t cal_pulses_power;
+#ifdef BSEED_PM_B28WRPVX
+    uint32_t voltage_sample_ms;
+    uint32_t current_sample_ms;
+    uint32_t power_sample_ms;
+    uint8_t  voltage_fresh;
+    uint8_t  current_fresh;
+    uint32_t cf_rejected;
+    uint32_t cf1_rejected;
+#endif
 } hlw8012_data_t;
 
 typedef struct {

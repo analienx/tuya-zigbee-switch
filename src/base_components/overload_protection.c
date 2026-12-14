@@ -131,10 +131,18 @@ overload_action_t overload_protection_check(overload_protection_t *op,
             op->over_since_ms = stamp(now_ms);
         }
         op->alarm = soft_power ? OVERLOAD_ALARM_POWER : OVERLOAD_ALARM_CURRENT;
+#ifdef BSEED_PM_B28WRPVX
+        if (op->cfg.trip_delay_s == 0 ||
+            (int32_t)(now_ms - op->over_since_ms) >=
+            (int32_t)((uint32_t)op->cfg.trip_delay_s * 1000u)) {
+            return trip(op, now_ms, op->alarm, startup_mode);
+        }
+#else
         if ((uint32_t)(now_ms - op->over_since_ms) >=
             op->cfg.trip_delay_s * 1000u) {
             return trip(op, now_ms, op->alarm, startup_mode);
         }
+#endif
         return OVERLOAD_ACTION_NONE;
     }
 
@@ -142,8 +150,13 @@ overload_action_t overload_protection_check(overload_protection_t *op,
     if (op->retry_count != 0) {
         if (op->healthy_since_ms == 0) {
             op->healthy_since_ms = stamp(now_ms);
+#ifdef BSEED_PM_B28WRPVX
+        } else if ((int32_t)(now_ms - op->healthy_since_ms) >=
+                   (int32_t)OVERLOAD_RETRY_FORGIVE_MS) {
+#else
         } else if ((uint32_t)(now_ms - op->healthy_since_ms) >=
                    OVERLOAD_RETRY_FORGIVE_MS) {
+#endif
             op->retry_count      = 0;
             op->healthy_since_ms = 0;
         }

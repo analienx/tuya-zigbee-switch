@@ -1,6 +1,9 @@
 #include "recovery_diagnostics.h"
 #include "device_config/nvm_items.h"
 #include "hal/nvm.h"
+#ifdef BSEED_INCIDENT_JOURNAL
+#include "base_components/incident_journal.h"
+#endif
 
 #define BSEED_RECOVERY_DIAG_MAGIC    0xD9u
 
@@ -53,6 +56,10 @@ static void diag_load(void) {
 }
 
 bool bseed_recovery_diag_record(bseed_rescue_reason_t reason, uint8_t sdk_state) {
+#ifdef BSEED_INCIDENT_JOURNAL
+    incident_journal_note_reboot_intent(INCIDENT_REBOOT_RESCUE,
+                                        (uint8_t)reason);
+#endif
     diag_load();
     if (!diag_storage_ok || reason == BSEED_RESCUE_REASON_NONE ||
         reason > BSEED_RESCUE_REASON_CLIENT_ZDO_DRAIN)
