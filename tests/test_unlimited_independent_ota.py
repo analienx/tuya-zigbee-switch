@@ -76,14 +76,14 @@ def test_default_and_pacing(tmp_path):
     p = profile(tmp_path, 1)
     assert locks.configure_independent_profile(p, {'parallel_ota_policy':'independent'})
     assert p['parallel_ota_max'] == 10
-    assert p['response_delay_ms'] == 6000
+    assert p['response_delay_ms'] == 2400  # profile's own pacing, no pool-size floor
     assert locks.fleet_worker_count(locks.fleet_slot_limit({}), 100) == 10
     assert locks.fleet_worker_count(0, 100) == 100
     assert locks.fleet_worker_count(8, 100) == 8
     assert locks.fleet_response_delay_ms(0, 1) == 1800
-    assert locks.fleet_response_delay_ms(1800, 8) == 4800
-    assert locks.fleet_response_delay_ms(2400, 100) == 10000
-    assert locks.fleet_response_delay_ms(9000, 2) == 9000
+    assert locks.fleet_response_delay_ms(1800, 7) == 4200
+    assert locks.fleet_response_delay_ms(2400, 100) == 4500
+    assert locks.fleet_response_delay_ms(6000, 2) == 4500
     with pytest.raises(ValueError):
         locks.fleet_response_delay_ms(10001)
     assert locks.require_profile_authority(p).name.endswith('.slot-'+p['ieee']+'.json')

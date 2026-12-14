@@ -52,13 +52,14 @@ or global Zigbee2MQTT settings are changed by this patch.
 
 Unlimited ownership does not imply infinite radio bandwidth. Each newly
 admitted independent transfer uses at least 1800 ms per block, rising by
-600 ms per admitted active target (maximum 10000 ms, the transport API's
-limit). Configured slower pacing is retained. This is admission-time pacing,
+600 ms per admitted active target, capped at 4500 ms: the custom-firmware
+client re-requests a block after 5 s, so slower pacing answers every block
+twice (measured 12 s/block at 6000 ms, 2026-12-13). This is admission-time pacing,
 not live radio feedback: existing requests cannot be retuned mid-transfer.
 For heavily loaded meshes set a positive operator limit or explicit stagger.
 No new lease may silently downgrade the safety contract of a running
 explicit/legacy owner. Finish or reconcile those owners before migrating.
 
-New ten-slot profiles start with a 6000 ms minimum per-response delay. This
-is not measured mesh capacity. Existing lower-capacity leases continue to
-limit admission until their original transfers are finished or reconciled.
+New ten-slot profiles no longer get a pool-size pacing floor (it was 6000 ms,
+which exceeded the client's 5 s block wait). Saved profiles keep their value,
+but the 4500 ms cap applies when a transfer is admitted.

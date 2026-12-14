@@ -125,6 +125,7 @@ DEFAULT_FLEET_SLOTS = 10  # shared opt-in fleet policy; 0 remains explicitly unl
 # Four or five transfers share one coordinator: pace each one more slowly so
 # the total response rate stays at or below three 1800 ms transfers.
 MULTI_SLOT_MIN_DELAY_MS = {3: 1800, 4: 2400, 5: 2400}
+CLIENT_BLOCK_WAIT_SAFE_MS = 4500
 
 
 def valid_slot_limit(value, *, independent=False, per_ieee=False):
@@ -155,7 +156,10 @@ def fleet_response_delay_ms(configured, admitted=1):
         raise ValueError('Independent OTA pacing must be 0..10000 ms')
     if type(admitted) is not int or admitted < 1:
         raise ValueError('Admitted target count must be positive')
-    return max(configured, min(10000, max(1800, admitted * 600)))
+    # The custom-firmware Telink client re-requests a block after 5 s
+    # (OTA_MAX_IMAGE_BLOCK_RSP_WAIT_TIME); slower pacing answers every block twice
+    # and halves throughput (measured 12 s/block at 6000 ms on 2026-12-13).
+    return min(CLIENT_BLOCK_WAIT_SAFE_MS, max(configured, max(1800, admitted * 600)))
 
 
 
@@ -294,9 +298,9 @@ def configure_independent_profile(profile, site):
         return False
     slots = fleet_slot_limit(site)
     delay = profile.get('response_delay_ms', 0)
-    # A finite pool of six or more starts at its full-capacity pacing floor.
-    # Existing saved leases retain their original contract.
-    delay = fleet_response_delay_ms(delay, slots if slots >= 6 else 1)
+    # Pacing scales with transfers actually active at admission (bseed_targeted_z2m_ota),
+    # not with pool size. Existing saved leases retain their original contract.
+    delay = fleet_response_delay_ms(delay)
     profile.update(parallel_ota_policy=INDEPENDENT_POLICY, parallel_ota_max=slots,
                    concurrent_ota_ieees=[], source_rejoin_strategy='none', allow_join_all_fallback=False,
                    response_delay_ms=max(delay, MULTI_SLOT_MIN_DELAY_MS.get(slots, 1800)))
