@@ -107,6 +107,8 @@ jobs:
             build/bseed-pm-role-matrix-*/router/manifest.json
             build/bseed-pm-role-matrix-*/client/forward.ota
             build/bseed-pm-role-matrix-*/client/manifest.json
+            build/bseed-pm-role-matrix-*/*/tc32-symbols.txt
+            build/bseed-pm-role-matrix-*/*/tc32-sections.txt
           if-no-files-found: error
 
       - name: Prepare wired SWire recovery kits for both roles

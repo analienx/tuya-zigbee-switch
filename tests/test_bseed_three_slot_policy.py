@@ -69,8 +69,8 @@ def test_three_slot_refuses_unlisted_and_stale_peers(tmp_path):
  with pytest.raises(RuntimeError,match='freshly updating'):
   start(tmp_path,B,[A])
 
-def test_boolean_and_six_not_valid(tmp_path):
- bad=campaign(tmp_path,A,[],maxslots=6)
+def test_boolean_and_eleven_not_valid(tmp_path):
+ bad=campaign(tmp_path,A,[],maxslots=11)
  with pytest.raises(ValueError):require_profile_authority(bad)
  bad['parallel_ota_max']=True
  with pytest.raises(ValueError):require_profile_authority(bad)
@@ -80,13 +80,14 @@ E='0xa4c1380000000005'
 F='0xa4c1380000000006'
 
 
-def start5(root,ieee,peers):
- p=campaign(root,ieee,peers,maxslots=5)
- p['response_delay_ms']=2400
+def start5(root,ieee,peers,maxslots=5):
+ from bseed_network_campaign_lock import MULTI_SLOT_MIN_DELAY_MS
+ p=campaign(root,ieee,peers,maxslots=maxslots)
+ p['response_delay_ms']=MULTI_SLOT_MIN_DELAY_MS[maxslots]
  path=require_profile_authority(p)
  wk=Path(p['workdir'])/'ACTIVE_LOCK.json'
  record=acquire(path,network_id=N,token='token-'+ieee,device=p['device'],ieee=ieee,
-                image_sha256=SHA,parallel_allowed_ieees=peers,parallel_ota_max=5,
+                image_sha256=SHA,parallel_allowed_ieees=peers,parallel_ota_max=maxslots,
                 work_lock_path=str(wk))
  update(path,record['token'],'ota_running')
  wk.parent.mkdir(parents=True,exist_ok=True)
@@ -132,3 +133,34 @@ def test_four_and_five_slots_need_slower_pacing(tmp_path):
   require_profile_authority(p)
  p['response_delay_ms']=2400
  require_profile_authority(p)
+
+
+def test_ten_slots_are_admitted_and_eleventh_refused(tmp_path):
+ group=['0xa4c13800000000%02x' % i for i in range(1,11)]
+ for ieee in group:
+  start5(tmp_path,ieee,[other for other in group if other!=ieee],maxslots=10)
+ base=authority_path(tmp_path/'authority',N)
+ assert len(list(base.parent.glob(base.stem+'.slot-*.json')))==10
+ assert read_lock(dual_slot_path(base,group[-1]))['active_slots_at_admission']==10
+ with pytest.raises(RuntimeError,match='occupied'):
+  start5(tmp_path,'0xa4c138000000000b',group[:9],maxslots=10)
+
+
+def test_extended_pool_requires_reciprocal_permission_and_pacing(tmp_path):
+ start5(tmp_path,A,[],maxslots=10)
+ with pytest.raises(RuntimeError,match='reciprocal'):
+  start5(tmp_path,B,[A],maxslots=10)
+ p=campaign(tmp_path,B,[A],maxslots=10)
+ p['response_delay_ms']=5999
+ with pytest.raises(ValueError,match='6000'):
+  require_profile_authority(p)
+ p['response_delay_ms']=6000
+ require_profile_authority(p)
+
+
+def test_ten_slot_profile_cannot_raise_existing_five_slot_cap(tmp_path):
+ group=[A,B,C,D,E]
+ for ieee in group:
+  start5(tmp_path,ieee,[other for other in group if other!=ieee])
+ with pytest.raises(RuntimeError,match='occupied'):
+  start5(tmp_path,F,group,maxslots=10)

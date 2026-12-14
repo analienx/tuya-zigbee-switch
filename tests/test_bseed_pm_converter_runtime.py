@@ -252,3 +252,173 @@ const assertSampled = (result, expected, watts) => {
             assert next(r for r in rows if r['cluster'] == cluster and r['attribute'] == attr) == {
                 'cluster': cluster, 'attribute': attr, 'minimum_report_interval': min_s,
                 'maximum_report_interval': max_s, 'reportable_change': change}
+
+
+def test_incident_diagnostics_converter_runtime(tmp_path):
+    """Exercise romasku.incidentDiagnostics() against the pinned ZHC runtime."""
+    converter = tmp_path / 'switch_custom.js'
+    converter.write_text(_render())
+    script = r'''
+const assert = require('node:assert/strict');
+const {prepareDefinition} = require('zigbee-herdsman-converters');
+const definitions = require(process.argv[1]);
+const candidates = JSON.parse(process.argv[2]);
+const find = name => prepareDefinition(definitions.find(d => d.zigbeeModel?.includes(name)));
+const pm = find('TS011F-BS-PM'), nonpm = find('TS011F-BS');
+const exposed = (def, build) => typeof def.exposes === 'function' ?
+    def.exposes({softwareBuildID: build, endpoints: []}, {}) : def.exposes;
+const hasIncident = (def, build) => exposed(def, build).some(e => e.property === 'incident_boot_epoch');
+
+for (const build of ['1.2.5-bseedr27', '1.2.5-bseedcli30', '1.2.5-bseedr35', '1.2.5-bseedcli99', ...candidates.pm]) {
+    assert.ok(hasIncident(pm, build), `expected incident exposes on ${build}`);
+}
+for (const build of ['1.2.5-bseedr26', '1.2.5-bseedcli29', '1.2.5-bseedr25', '1.2.5-bseedv8u4', '', undefined]) {
+    assert.ok(!hasIncident(pm, build), `unexpected incident exposes on ${String(build)}`);
+}
+for (const build of ['1.1.3-bseedr22', '1.1.3-bseedc20', '1.1.3-bseedr30']) {
+    assert.ok(!hasIncident(nonpm, build), `non-PM must not expose incident diagnostics on ${build}`);
+}
+
+const keys = ['incident_boot_epoch', 'incident_crit_count', 'incident_trans_count',
+              'incident_last_critical', 'incident_status'];
+const probeMsg = {
+    cluster: 'genBasic',
+    type: 'readResponse',
+    endpoint: {ID: 1},
+    data: {0xff14: Buffer.alloc(48, 1)},
+    device: {softwareBuildID: '1.2.5-bseedr27'},
+};
+const fz = pm.fromZigbee.find(f => {
+    if (f.cluster !== 'genBasic' || typeof f.convert !== 'function') return false;
+    try {
+        return f.convert(pm, probeMsg, () => {}, {}, {device: probeMsg.device})?.incident_boot_epoch !== undefined;
+    } catch {
+        return false;
+    }
+});
+assert.ok(fz, 'missing incidentDiagnostics fromZigbee converter');
+
+// Case 1: clock valid + last critical protection_trip.
+const okBuf = Buffer.alloc(48, 0);
+okBuf.writeUInt8(1, 0);            // schema 1
+okBuf.writeUInt8(0xC1, 1);         // CLOCK_VALID | LAST_CONTROLLED | HAS_LAST_CRIT
+okBuf.writeUInt16LE(7, 2);         // boot_epoch = 7
+okBuf.writeUInt32LE(43, 4);        // next_seq
+okBuf.writeUInt32LE(1, 8);         // oldest_seq
+okBuf.writeUInt8(19, 12);          // crit_count
+okBuf.writeUInt8(60, 13);          // crit_cap
+okBuf.writeUInt8(11, 14);          // trans_count
+okBuf.writeUInt8(24, 15);          // trans_cap
+okBuf.writeUInt32LE(42, 24);       // rec.seq
+okBuf.writeUInt32LE(1254, 28);     // rec.uptime_ds = 125.4s
+okBuf.writeUInt16LE(7, 32);        // rec.boot_id
+okBuf.writeUInt8(5, 34);           // protection_trip
+okBuf.writeUInt8(0x63, 35);        // clock_ok | meter_valid | joined | router
+okBuf.writeUInt8(5, 36);           // origin = protection
+okBuf.writeUInt8(0x04, 37);        // relay_state
+okBuf.writeUInt16LE(23150, 38);    // 231.5V
+okBuf.writeUInt16LE(18100, 40);    // 18.10A
+okBuf.writeInt16LE(4120, 42);      // 4120W
+const decodedOk = fz.convert(pm, {cluster: 'genBasic', data: {0xff14: okBuf},
+    device: {softwareBuildID: '1.2.5-bseedr27'}});
+assert.equal(decodedOk.incident_boot_epoch, 7);
+assert.equal(decodedOk.incident_crit_count, 19);
+assert.equal(decodedOk.incident_trans_count, 11);
+assert.equal(decodedOk.incident_status, 'last_boot_controlled');
+assert.ok(decodedOk.incident_last_critical.includes('#42 boot=7 protection_trip(protection) 231.5V 18.10A 4120W @+125.4s [clock_ok]'),
+    decodedOk.incident_last_critical);
+
+// Case 2: unsynced clock, torn NV, crit wrapped, coalesced, no last critical.
+const degBuf = Buffer.alloc(48, 0);
+degBuf.writeUInt8(1, 0);
+degBuf.writeUInt8(0x0A, 1);        // CRIT_WRAPPED | TORN_SEEN, clock unsynced
+degBuf.writeUInt16LE(12, 2);
+degBuf.writeUInt8(60, 12);
+degBuf.writeUInt8(24, 14);
+degBuf.writeUInt16LE(9, 16);       // crit_overwritten
+degBuf.writeUInt16LE(2, 20);       // torn_count
+degBuf.writeUInt16LE(50, 22);      // coalesced
+const decodedDeg = fz.convert(pm, {cluster: 'genBasic', data: {0xff14: degBuf},
+    device: {softwareBuildID: '1.2.5-bseedcli30'}});
+assert.equal(decodedDeg.incident_last_critical, 'none');
+assert.equal(decodedDeg.incident_status, 'clock_unsynced,crit_wrapped(9),torn(2),coalesced(50)');
+
+// Older build must ignore 0xFF14 silently.
+assert.equal(fz.convert(pm, {cluster: 'genBasic', data: {0xff14: okBuf},
+    device: {softwareBuildID: '1.2.5-bseedr26'}}), undefined);
+
+// Read-only toZigbee: convertGet reads genBasic [0xff14] on EP 1, zero convertSet!
+const tz = pm.toZigbee.find(t => t.key?.includes('incident_boot_epoch'));
+assert.ok(tz && typeof tz.convertGet === 'function' && tz.convertSet === undefined);
+for (const k of keys) assert.ok(tz.key.includes(k), k);
+(async () => {
+    const reads = [];
+    const ep1 = {ID: 1, read: async (c, a) => reads.push([c, a]), write: async () => {throw Error('write forbidden');}};
+    const dev = {softwareBuildID: '1.2.5-bseedr27', getEndpoint: id => id === 1 ? ep1 : null};
+    await tz.convertGet(ep1, 'incident_boot_epoch', {device: dev});
+    assert.deepEqual(reads, [['genBasic', [0xff14]]]);
+    const oldDev = {softwareBuildID: '1.2.5-bseedr26', getEndpoint: id => id === 1 ? ep1 : null};
+    await tz.convertGet(ep1, 'incident_boot_epoch', {device: oldDev});
+    assert.deepEqual(reads, [['genBasic', [0xff14]]]); // no read for unsupported build
+})().catch(e => {console.error(e); process.exit(1);});
+'''
+    candidates = {'pm': [c['build'] for c in CANDIDATES.values()]}
+    subprocess.run(['node', '-e', script, str(converter), json.dumps(candidates)], cwd=ROOT,
+                   check=True, capture_output=True, text=True)
+
+
+def test_incident_backend_pins_device_and_awaits_write():
+    subprocess.run(["node", "-e", r"""
+const assert = require('node:assert/strict');
+const Backend = require('./zigbee2mqtt/extensions/bseed_incident.js');
+const {Zcl} = require('zigbee-herdsman');
+const ieee = '0xa4c1380000000001', build = '1.2.5-bseedr28';
+let writes = 0, responses = [], committed = false;
+const ep = {
+    read: async (cluster, [key]) => {
+        assert.equal(cluster, 'genBasic');
+        if (key === 'swBuildId') return {swBuildId: build};
+        if (key === 0xff15) assert.ok(committed);
+        const len = key === 0xff14 ? 48 : 10;
+        const frame = Buffer.concat([Buffer.from([0x18, 1, 1, key & 255, 255, 0, 0x41, len]), Buffer.alloc(len)]);
+        const record = Zcl.Frame.fromBuffer(0, Zcl.Header.fromBuffer(frame), frame, {}).payload[0];
+        return {[record.attrId]: record.attrData};
+    },
+    write: async (cluster, attrs, opts) => {
+        assert.equal(opts.disableResponse, false);
+        assert.deepEqual(attrs, {0xff15: {type: 0x41, value: Buffer.from([1,0,1,0,0,0])}});
+        writes++;
+        await new Promise(resolve => setImmediate(resolve));
+        committed = true;
+    },
+};
+const zh = {ieeeAddr: ieee, manufacturerName: 'b28wrpvx', modelID: 'TS011F-BS-PM',
+            getEndpoint: id => id === 1 ? ep : null};
+const backend = new Backend({resolveEntity: () => ({zh})},
+    {publish: async (topic, body, options) => {
+        assert.equal(options.retain, false);
+        responses.push(JSON.parse(body));
+    }}, null, null, null, null, null, null, {get: () => ({mqtt: {base_topic:'base'}})});
+const send = (id, params) => backend.onMessage({topic:'base/bridge/request/bseed/incident',
+    message:JSON.stringify({request_id:id.repeat(32), issued_at:Date.now()/1000,
+        ieee, build, cursor:'010001000000', ...params})});
+(async () => {
+    await send('1', {cursor:null});
+    assert.equal(responses.pop().hex.length, 96);
+    await send('2', {ieee:'0xa4c1380000000002'});
+    assert.equal(responses.pop().passed, false);
+    await send('3', {build:'1.2.5-bseedr29'});
+    assert.equal(responses.pop().passed, false);
+    await send('4', {cursor:'010301000000'});
+    await send('5', {issued_at:0});
+    assert.equal(writes, 0);
+    const first = send('6');
+    await send('7');
+    assert.equal(responses.pop().passed, false);
+    await first;
+    assert.equal(responses.pop().hex.length, 20);
+    await send('6');
+    assert.equal(writes, 1);
+    assert.deepEqual(responses, []);
+})().catch(err => {console.error(err); process.exitCode = 1;});
+"""], cwd=ROOT, check=True, timeout=15)

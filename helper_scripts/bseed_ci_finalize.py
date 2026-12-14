@@ -31,7 +31,7 @@ def api_request(url, token, binary=False):
     return data if binary else json.loads(data)
 
 
-def package_candidates(report, root):
+def package_candidates(report, root, pm_matrix):
     """Package only already-verified native payloads; never include FORCE wrappers."""
     if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted':
         raise RuntimeError('Candidate packaging runs only on GitHub-hosted Actions')
@@ -76,7 +76,23 @@ def package_candidates(report, root):
             'nativeSha512': hashlib.sha512(raw).hexdigest(),
             'otaSha256': row['sha256'], 'otaSha512': hashlib.sha512(ota).hexdigest(),
         })
+    # The required test job regenerated and byte-compared this converter at
+    # the exact head and ran the extension against the pinned ZCL runtime.
+    from bseed_converter_release import build_manifest
+    source_z2m = Path(__file__).resolve().parents[1] / 'zigbee2mqtt'
+    z2m = package / 'zigbee2mqtt'
+    z2m.mkdir()
+    converter = (source_z2m / 'converters/switch_custom.js').read_bytes()
+    release = build_manifest(converter, report['sourceCommit'])
+    (z2m / 'switch_custom.js').write_bytes(converter)
+    (z2m / 'converter-release.json').write_text(json.dumps(release, indent=2) + '\n', encoding='utf8')
+    shutil.copyfile(source_z2m / 'extensions/bseed_incident.js', z2m / 'bseed_incident.js')
+    shutil.copyfile(pm_matrix, package / 'pm-role-matrix.json')
+    companions = {name: hashlib.sha256((package / name).read_bytes()).hexdigest()
+                  for name in ('pm-role-matrix.json', 'zigbee2mqtt/switch_custom.js',
+                               'zigbee2mqtt/converter-release.json', 'zigbee2mqtt/bseed_incident.js')}
     metadata = {'sourceCommit': report['sourceCommit'], 'entries': entries,
+                'companionSha256': companions,
                 'offlineIntegrityVerified': True, 'hardwareAcceptance': False,
                 'publicActions': report['publicActions']}
     (package / 'CANDIDATE_PACKAGE.json').write_text(json.dumps(metadata, indent=2) + '\n')
@@ -91,6 +107,11 @@ def package_candidates(report, root):
         'These bytes passed native integrity, identity and reproducibility checks on '
         'GitHub-hosted Actions. No local build is required. Do not use make flash, '
         'which would rebuild locally.\n\n'
+        'The pm-role-matrix.json file contains the paired build evidence. '
+        'The zigbee2mqtt folder contains the external converter switch_custom.js, '
+        'its release manifest and the optional external extension bseed_incident.js '
+        'for private journal collection. Installations are separate live changes. '
+        'Keep these files out of the OTA index. See docs/bseed_pm_incident_recorder.md.\n\n'
         'Use the existing board-specific hardware/profile tooling with these downloaded '
         'files. Implementation details and diagnostic layouts are documented in '
         'docs/bseed_router_hardening_20261003.md. This workflow prepares files; '
@@ -154,15 +175,16 @@ def main():
         return matches[0].parent
     registry = root / 'bseed_identity.json'
     shutil.copyfile('zigbee2mqtt/ota/bseed_identity.json', registry)
+    pm_dir = containing(pm, 'ROLE_MATRIX.json')
     command = [sys.executable, 'helper_scripts/bseed_pm_seal.py',
-               '--matrix-dir', str(containing(pm, 'ROLE_MATRIX.json')),
+               '--matrix-dir', str(pm_dir),
                '--nonpm-dir', str(containing(nonpm, 'ROLE_MATRIX.json')),
                '--source-commit', sha, '--registry', str(registry), '--write']
     report = json.loads(subprocess.check_output(command, text=True))
     report['publicActions'] = {name: r['html_url'] for name, r in selected.items()}
     report['registryProposalSha256'] = hashlib.sha256(registry.read_bytes()).hexdigest()
     report['registryCommitted'] = False
-    report['candidatePackage'] = package_candidates(report, root)
+    report['candidatePackage'] = package_candidates(report, root, pm_dir / 'ROLE_MATRIX.json')
     (root / 'CI_SEAL_REPORT.json').write_text(json.dumps(report, indent=2), encoding='utf8')
     print(json.dumps(report, indent=2))
     # Reviewable text counterpart to the artifact. A supervisor can commit

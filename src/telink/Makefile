@@ -263,6 +263,12 @@ DEVICE_DEFS += -DBSEED_RELAY_SCHEDULE
 COMMON_SOURCES += $(SRC_DIR)/zigbee/relay_schedule.c
 endif
 
+BSEED_INCIDENT_JOURNAL ?=
+ifeq ($(strip $(BSEED_INCIDENT_JOURNAL)),1)
+DEVICE_DEFS += -DBSEED_INCIDENT_JOURNAL
+COMMON_SOURCES += $(SRC_DIR)/base_components/incident_journal.c
+endif
+
 ALL_TELINK_SOURCES := $(TELINK_SOURCES) $(COMMON_SOURCES)
 
 include sdk.mk

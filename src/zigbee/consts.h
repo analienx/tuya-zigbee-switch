@@ -39,6 +39,8 @@
 #define ZCL_ATTR_BASIC_STATUS_LED_STATE                                 0xff01
 #define ZCL_ATTR_BASIC_MULTI_PRESS_RESET_COUNT                          0xff02
 #define ZCL_ATTR_BASIC_LED_BRIGHTNESS                                   0xff03
+#define ZCL_ATTR_BASIC_INCIDENT_META                                    0xff14
+#define ZCL_ATTR_BASIC_INCIDENT_PAGE                                    0xff15
 
 // Power Configuration cluster
 #define ZCL_ATTR_POWER_CFG_BATTERY_VOLTAGE                              0x0020

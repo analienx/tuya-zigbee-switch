@@ -7,6 +7,10 @@
 #ifdef BSEED_RELAY_SCHEDULE
 #include "relay_schedule.h"
 #endif
+#ifdef BSEED_INCIDENT_JOURNAL
+#include "base_components/incident_journal.h"
+#include "hal/timer.h"
+#endif
 
 #include <stdbool.h>
 #include <string.h>
@@ -188,6 +192,9 @@ hal_zigbee_cmd_result_t relay_cluster_callback(zigbee_relay_cluster *cluster,
                                                uint8_t command_id,
                                                void *cmd_payload,
                                                uint16_t cmd_payload_len) {
+#ifdef BSEED_INCIDENT_JOURNAL
+    incident_journal_set_pending_origin(INCIDENT_ORIGIN_ZIGBEE_DIRECT);
+#endif
     switch (command_id) {
     case ZCL_CMD_ONOFF_ON:
     case ZCL_CMD_ON_WITH_RECALL_GLOBAL_SCENE:
@@ -228,6 +235,9 @@ hal_zigbee_cmd_result_t relay_cluster_level_callback(zigbee_relay_cluster *clust
         if (cmd_payload == NULL || cmd_payload_len < 1) {
             return HAL_ZIGBEE_MALFORMED_COMMAND;
         }
+#ifdef BSEED_INCIDENT_JOURNAL
+        incident_journal_set_pending_origin(INCIDENT_ORIGIN_ZIGBEE_LEVEL);
+#endif
         uint8_t level = *(uint8_t *)cmd_payload;
         if (level == 0) {
             relay_cluster_off(cluster);
@@ -342,27 +352,70 @@ void relay_cluster_apply_physical_mode(zigbee_relay_cluster *cluster) {
 }
 
 void relay_cluster_on(zigbee_relay_cluster *cluster) {
+#ifdef BSEED_INCIDENT_JOURNAL
+    incident_origin_t origin =
+        incident_journal_take_origin(INCIDENT_ORIGIN_UNKNOWN);
+#endif
     if (cluster->protection_tripped) {
         /* Protection owns re-arm.  A user/binding command must never bypass a
          * timed retry or lockout by clearing the physical safety latch. */
+#ifdef BSEED_INCIDENT_JOURNAL
+        incident_journal_record(
+            hal_millis(), INCIDENT_TYPE_COMMAND_DENIED, origin,
+            incident_pack_relay_state(cluster->relay->on, 0u, 1u, 1u,
+                                      cluster->physical_relay_mode),
+            0u);
+#endif
         sync_indicator_led(cluster);
         return;
     }
+#ifdef BSEED_INCIDENT_JOURNAL
+    uint8_t prev_log  = cluster->relay->on;
+    uint8_t prev_phys = relay_cluster_is_physically_on(cluster);
+#endif
     if (cluster->physical_relay_mode == ZCL_ONOFF_PHYSICAL_RELAY_MODE_ATTACHED) {
         relay_on(cluster->relay);
     } else {
         relay_cluster_set_virtual_state(cluster, 1);
     }
     sync_indicator_led(cluster);
+#ifdef BSEED_INCIDENT_JOURNAL
+    uint8_t cur_phys = relay_cluster_is_physically_on(cluster);
+    if (prev_log != cluster->relay->on || prev_phys != cur_phys) {
+        incident_journal_record(
+            hal_millis(), INCIDENT_TYPE_RELAY_TRANSITION, origin,
+            incident_pack_relay_state(cluster->relay->on, cur_phys,
+                                      cluster->protection_tripped, 1u,
+                                      cluster->physical_relay_mode),
+            0u);
+    }
+#endif
 }
 
 void relay_cluster_off(zigbee_relay_cluster *cluster) {
+#ifdef BSEED_INCIDENT_JOURNAL
+    incident_origin_t origin =
+        incident_journal_take_origin(INCIDENT_ORIGIN_UNKNOWN);
+    uint8_t prev_log  = cluster->relay->on;
+    uint8_t prev_phys = relay_cluster_is_physically_on(cluster);
+#endif
     if (cluster->physical_relay_mode == ZCL_ONOFF_PHYSICAL_RELAY_MODE_ATTACHED) {
         relay_off(cluster->relay);
     } else {
         relay_cluster_set_virtual_state(cluster, 0);
     }
     sync_indicator_led(cluster);
+#ifdef BSEED_INCIDENT_JOURNAL
+    uint8_t cur_phys = relay_cluster_is_physically_on(cluster);
+    if (prev_log != cluster->relay->on || prev_phys != cur_phys) {
+        incident_journal_record(
+            hal_millis(), INCIDENT_TYPE_RELAY_TRANSITION, origin,
+            incident_pack_relay_state(cluster->relay->on, cur_phys,
+                                      cluster->protection_tripped, 0u,
+                                      cluster->physical_relay_mode),
+            0u);
+    }
+#endif
 }
 
 void relay_cluster_toggle(zigbee_relay_cluster *cluster) {
@@ -375,8 +428,14 @@ void relay_cluster_toggle(zigbee_relay_cluster *cluster) {
 
 void relay_cluster_protection_trip(zigbee_relay_cluster *cluster) {
     cluster->protection_tripped = 1;
+#ifdef BSEED_PM_B28WRPVX
+    relay_drive_physical(cluster->relay, 0);
+    /* The state callback can report attributes and compact flash synchronously. */
+    relay_cluster_set_virtual_state(cluster, 0);
+#else
     relay_cluster_set_virtual_state(cluster, 0);
     relay_drive_physical(cluster->relay, 0);
+#endif
     sync_indicator_led(cluster);
 }
 
@@ -439,6 +498,9 @@ void relay_cluster_on_write_attr(zigbee_relay_cluster *cluster,
     }
 #endif
     if (attribute_id == ZCL_ATTR_ONOFF_PHYSICAL_RELAY_MODE) {
+#ifdef BSEED_INCIDENT_JOURNAL
+        uint8_t prev_phys = relay_cluster_is_physically_on(cluster);
+#endif
         if (cluster->physical_relay_mode >
             ZCL_ONOFF_PHYSICAL_RELAY_MODE_DETACHED_OFF) {
             cluster->physical_relay_mode =
@@ -446,7 +508,35 @@ void relay_cluster_on_write_attr(zigbee_relay_cluster *cluster,
         }
         relay_cluster_apply_physical_mode(cluster);
         relay_cluster_store_physical_mode_to_nv(cluster);
+#ifdef BSEED_INCIDENT_JOURNAL
+        uint8_t cur_phys = relay_cluster_is_physically_on(cluster);
+        uint8_t rs       = incident_pack_relay_state(
+            cluster->relay->on, cur_phys, cluster->protection_tripped,
+            cur_phys, cluster->physical_relay_mode);
+        incident_journal_record(
+            hal_millis(), INCIDENT_TYPE_CONFIG_CHANGED,
+            INCIDENT_ORIGIN_ZIGBEE_ATTR, rs,
+            (0x06u << 24) | (0x03u << 16) | cluster->physical_relay_mode);
+        if (prev_phys != cur_phys) {
+            incident_journal_record(
+                hal_millis(), INCIDENT_TYPE_RELAY_TRANSITION,
+                INCIDENT_ORIGIN_ZIGBEE_ATTR, rs, 0u);
+        }
+#endif
     }
+
+#ifdef BSEED_INCIDENT_JOURNAL
+    if (attribute_id == ZCL_ATTR_START_UP_ONOFF) {
+        uint8_t cur_phys = relay_cluster_is_physically_on(cluster);
+        incident_journal_record(
+            hal_millis(), INCIDENT_TYPE_CONFIG_CHANGED,
+            INCIDENT_ORIGIN_ZIGBEE_ATTR,
+            incident_pack_relay_state(cluster->relay->on, cur_phys,
+                                      cluster->protection_tripped, cur_phys,
+                                      cluster->physical_relay_mode),
+            (0x06u << 24) | (0x43u << 16) | cluster->startup_mode);
+    }
+#endif
 
     if (attribute_id == ZCL_ATTR_ONOFF_BINDING_INTENT_STATE) {
         cluster->binding_intent_state =

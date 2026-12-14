@@ -124,6 +124,8 @@ def collect_devices(db):
                 # builds carry the Basic 0xFF13 snapshot (romasku.linkDiagnostics
                 # gates on the reported build).
                 "link_diagnostics": bool(device.get("link_diagnostics", False)),
+                # PM builds from r27/cli30 on expose Basic 0xFF14 incident summary.
+                "incident_diagnostics": db_key == "OUTLET_BSEED_PM_TS011F",
                 "model": device.get("override_z2m_device")
                 or device["stock_converter_model"],
                 "switchNames": switch_names,

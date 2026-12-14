@@ -9,7 +9,7 @@ python helper_scripts/bseed_ota_autopilot.py run --profile <workdir>/profile.jso
 python helper_scripts/bseed_ota_autopilot.py status --profile <workdir>/profile.json
 ```
 
-## Up to five sockets at once
+## Up to ten sockets at once
 
 ```bash
 python helper_scripts/bseed_ota_autopilot.py run-many \
@@ -23,7 +23,7 @@ Each takes its own coordinator slot. It then waits for all of them and prints
 each socket's final state, attempt count and best progress. It refuses the
 group unless every profile:
 
-- has `parallel_ota_max` of at least the group size (2–5);
+- has `parallel_ota_max` of at least the group size (2–10);
 - lists every other member in `concurrent_ota_ieees`;
 - uses `source_rejoin_strategy: none`.
 
@@ -39,8 +39,12 @@ Slot rules (`bseed_network_campaign_lock.py`):
 - **Capacity** is the smallest `parallel_ota_max` of any participant. A legacy
   or two-slot owner allows three in total, as before.
 - **Pacing.** 3 slots need at least 1800 ms response pacing per socket; 4–5
-  slots need at least 2400 ms. That keeps the coordinator's total load no
-  higher than three transfers at 1800 ms.
+  slots retain the 2400 ms minimum. For 6–10 slots, the minimum is 600 ms
+  multiplied by the configured capacity (6000 ms for ten). This is a
+  conservative host-side pacing rule, not a hardware throughput guarantee.
+- **Extended pool.** Every owner must reciprocally permit its peers for a
+  capacity above five. Existing lower-capacity leases remain authoritative;
+  never raise or rewrite a live lease to admit another device.
 
 Pick group members with strong routes (see below), and never put a Router in
 the same group as one of its own children.
@@ -96,8 +100,14 @@ start until the file is removed.
 
 Stop rules:
 
-- `postflash_candidate` → `installed`. Releasing the lease still needs the
-  owner's words (`migrate release`).
+- `postflash_candidate` → `installed`. With `--release-authority "<owner's
+  words>"` and `--site`, the autopilot then retires the socket's own lease
+  through the same broker gates as `migrate release` (lock and lease at
+  `postflash_candidate`, matching token, relay record restored). A refused
+  release keeps the lease, records `release_refused` and exits 2. Without the
+  flag, release stays a separate `migrate release`. `run-many` passes the
+  flag to every socket; mixed-role groups finished by `transition-finalize`
+  are not released automatically.
 - More than `--max-stagnant` (default 2) consecutive attempts that do not beat
   the best progress so far by more than `--min-gain` (0.5 percentage points)
   → `progress_stalled`. One cheap dud, for example a
@@ -107,7 +117,18 @@ Stop rules:
   reconciliation or preflight → stops with the reason recorded. It never
   forces anything.
 
-It never changes roles, never edits the profile and never releases a lease.
+It never changes roles, never edits the profile, and releases a lease only as
+described above.
+
+## Owner acceptance rule (2026-12-14)
+
+Same-role PM OTAs are accepted without adding a load. `postflash` already
+passes an idle socket: it needs the expected build and role from a fresh
+interview, and one new converter-stamped report in range (voltage 180–260 V,
+0 W is fine). A socket whose reporting has stopped still fails, on purpose:
+its Home Assistant values would be stale. For a Router, settings drift ignores
+the relay's runtime values (LED indicator state 0xff02, schedule clock
+holdover 0xff06), which change on their own after a weekly schedule syncs.
 It uses the resume supervisor's per-workdir owner lock, so two processes cannot
 drive the same campaign.
 
