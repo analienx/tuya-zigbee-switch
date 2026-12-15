@@ -47,7 +47,10 @@ typedef struct {
     uint8_t           tripped;
     uint8_t           locked_out;
     uint8_t           retry_count;
+#ifdef BSEED_INCIDENT_JOURNAL
+    // Journal-only: keeps non-journal (non-PM) images byte-identical.
     uint8_t           trip_reason; /* cause of the last trip; alarm becomes LOCKED_OUT */
+#endif
     uint32_t          over_since_ms;
     uint32_t          reconnect_at_ms;
     uint32_t          healthy_since_ms;
