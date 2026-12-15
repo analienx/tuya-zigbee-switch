@@ -415,10 +415,17 @@ def release_lease(pilot: "Autopilot", authority: str) -> dict[str, Any]:
     lock and lease, matching token, relay restored) still applies."""
     import bseed_socket_migrate as migrate
     try:
+        held = [p for p in migrate.active_leases(pilot.site)
+                if (migrate.read_json(p) or {}).get("ieee") == pilot.profile["ieee"]]
+        if not held and pilot.phase() in INSTALLED:
+            # A re-run after an earlier release: the broker retired the lease and
+            # left the lock installed, so there is nothing left to hold or retire.
+            return pilot.persist("installed", lease_released=True, release_note="no lease held")
         migrate.cmd_release(pilot.site, argparse.Namespace(device=pilot.profile["device"], authority=authority),
                             work=pilot.work)
-    except (migrate.Refused, SystemExit) as error:
-        return pilot.persist("installed", lease_released=False, release_refused=str(error))
+    except (Exception, SystemExit) as error:  # any failure leaves the lease held and recorded
+        return pilot.persist("installed", lease_released=False,
+                             release_refused="%s: %s" % (type(error).__name__, error))
     return pilot.persist("installed", lease_released=True)
 
 
@@ -519,13 +526,19 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "run-many":
         paths = [Path(p).expanduser().resolve() for p in args.profile]
+        if args.release_authority and any(sup.campaign.load_profile(p).get("parallel_role_transition")
+                                          for p in paths):
+            raise SystemExit("--release-authority covers same-role groups only; "
+                             "release mixed-role members after transition-finalize")
         results = run_many(paths, args.confirm_ieee, stagger_seconds=args.stagger_seconds,
                            extra=["--max-attempts", str(args.max_attempts),
                                   "--max-stagnant", str(args.max_stagnant)] +
                                  (["--site", args.site] if args.site else []) +
                                  (["--release-authority", args.release_authority] if args.release_authority else []))
         print(json.dumps(results, indent=2))
-        return 0 if all(r["state"] == "installed" for r in results) else 2
+        return 0 if all(r["state"] == "installed" and
+                        (r["lease_released"] is True or not args.release_authority)
+                        for r in results) else 2
     profile_path = Path(args.profile).expanduser().resolve()
     if args.command == "status":
         work = Path(sup.campaign.load_profile(profile_path)["workdir"])
@@ -543,9 +556,12 @@ def main(argv: list[str] | None = None) -> int:
     # Same per-workdir ownership as the resume supervisor: one owner at a time.
     if (pilot.work / STOP_FILE).exists():
         raise SystemExit("A stop file is present (%s); remove it to start again" % (pilot.work / STOP_FILE))
-    result = sup.exclusive_supervisor(lambda _path: pilot.run())(profile_path)
-    if result["state"] == "installed" and args.release_authority:
-        result = release_lease(pilot, args.release_authority)
+    def run_and_release(_path):  # release under the same workdir ownership as the run
+        result = pilot.run()
+        if result["state"] == "installed" and args.release_authority:
+            result = release_lease(pilot, args.release_authority)
+        return result
+    result = sup.exclusive_supervisor(run_and_release)(profile_path)
     print(json.dumps(result, indent=2, default=str))
     return 0 if result["state"] == "installed" and result.get("lease_released", True) else 2
 

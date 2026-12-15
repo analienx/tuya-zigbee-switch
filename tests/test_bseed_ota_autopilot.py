@@ -358,11 +358,57 @@ def test_installed_campaign_releases_its_own_slot_with_standing_words(tmp_path, 
     assert request['target'] == str(slot) and request['authority'].startswith('Owner 2026-12-14')
 
 
+
+def test_rerun_after_release_counts_as_released(tmp_path, monkeypatch):
+    pilot, slot, calls = lease_fixture(tmp_path, monkeypatch, 'postflash_candidate')
+    words = 'Owner 2026-12-14: verified build, fresh ~240 V -> accept'
+    assert ap.release_lease(pilot, words)['lease_released'] is True and not slot.exists()
+    again = ap.release_lease(pilot, words)  # run-many retried for a stalled peer
+    assert again['lease_released'] is True and calls == ['plan', 'execute']
+
+
+def test_unverified_campaign_without_lease_is_still_refused(tmp_path, monkeypatch):
+    pilot, slot, calls = lease_fixture(tmp_path, monkeypatch, 'ota_transfer_ok_postflash_unverified')
+    slot.unlink()
+    result = ap.release_lease(pilot, 'Owner 2026-12-14: verified build, fresh ~240 V -> accept')
+    assert result['lease_released'] is False and 'No single network lease' in result['release_refused']
+    assert calls == []
+
+
 def test_unverified_campaign_keeps_its_slot_and_reports_why(tmp_path, monkeypatch):
     pilot, slot, calls = lease_fixture(tmp_path, monkeypatch, 'ota_transfer_ok_postflash_unverified')
     result = ap.release_lease(pilot, 'Owner 2026-12-14: verified build, fresh ~240 V -> accept')
     assert result['state'] == 'installed' and result['lease_released'] is False
     assert 'postflash_candidate' in result['release_refused'] and calls == [] and slot.exists()
+
+
+def test_unexpected_release_error_is_recorded_not_raised(tmp_path, monkeypatch):
+    import bseed_socket_migrate as migrate
+    pilot, slot, _calls = lease_fixture(tmp_path, monkeypatch, 'postflash_candidate')
+    def broken(*_args, **_kwargs):
+        raise OSError('relay record unreadable')
+    monkeypatch.setattr(migrate, 'cmd_release', broken)
+    result = ap.release_lease(pilot, 'Owner 2026-12-14: verified build, fresh ~240 V -> accept')
+    assert result['lease_released'] is False and 'OSError' in result['release_refused'] and slot.exists()
+
+
+def test_run_many_fails_while_an_asked_release_is_held(monkeypatch):
+    rows = [{'device': 'A', 'state': 'installed', 'lease_released': True},
+            {'device': 'B', 'state': 'installed', 'lease_released': False}]
+    monkeypatch.setattr(ap, 'run_many', lambda *_args, **_kwargs: rows)
+    member = {}
+    monkeypatch.setattr(ap.sup.campaign, 'load_profile', lambda _path: member)
+    plain = ['run-many', '--profile', 'a.json', '--confirm-ieee', IEEE]
+    asked = [*plain, '--site', 's.json', '--release-authority', 'owner words']
+    assert ap.main(asked) == 2
+    rows[1]['lease_released'] = None  # the child crashed before recording a release
+    assert ap.main(asked) == 2
+    assert ap.main(plain) == 0  # no release asked: installed is enough
+    rows[1]['lease_released'] = True
+    assert ap.main(asked) == 0
+    member['parallel_role_transition'] = True  # finalize, not the child, ends these
+    with pytest.raises(SystemExit, match='same-role groups only'):
+        ap.main(asked)
 
 
 def test_release_authority_requires_a_site():

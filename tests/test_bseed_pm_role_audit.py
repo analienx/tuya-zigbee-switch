@@ -52,6 +52,7 @@ def test_relay_runtime_counters_are_not_settings_drift():
     attrs.update({'65282':1,'65286':61261})
     assert settings_snapshot(d)['2/genOnOff']=={'startUpOnOff':2}
     assert settings_drift(old,settings_snapshot(d))=={}
+    assert settings_drift(settings_snapshot(d),old)=={}  # an older audit as `current`
     attrs['65285']=[1,1,127,79,1,1]  # the schedule itself is a setting
     old['2/genOnOff']['65285']=[1,1,127,80,1,1]
     assert list(settings_drift(old,settings_snapshot(d)))==['2/genOnOff']
