@@ -119,3 +119,10 @@ def test_telemetry_guard_records_no_quarantine_and_releases_on_verified_client(t
     assert not guard.guard_path(data).exists()
     released = json.loads((work / 'PM_TELEMETRY_RELEASED_token-1.json').read_text())
     assert released['phase'] == 'released_no_quarantine_option'
+
+def test_stock_client_metadata_uses_automatic_repair(tmp_path):
+    cfg = profile(tmp_path)
+    cmd = campaign.metadata_cmd(cfg, cfg['ieee'], tmp_path / 'metadata.json')
+    assert '--stock-repair' in cmd
+    assert cmd[cmd.index('--expect-manufacturer') + 1] == 'b28wrpvx'
+    assert cmd[cmd.index('--expect-model') + 1] == 'TS011F-BS-PM'
