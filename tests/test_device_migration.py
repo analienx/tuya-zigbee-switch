@@ -1117,6 +1117,22 @@ def test_ts0726_guard_rejects_pin_maps_the_migration_would_block() -> None:
         seed_config(REORDERED_CONFIG)
         with booted() as device:
             assert read_config(device) == REORDERED_CONFIG
+
+        # Migration classification requires a valid config, which on the
+        # TS0726 image runs this board guard: both known maps must pass it.
+        seed_config(SWAPPED_CONFIG)
+        seed_marker(MIG_FORWARD_COMPLETE)
+        with booted() as device:
+            assert (
+                read_indicator_mode(device, RELAY_LEFT_ENDPOINT)
+                == INDICATOR_MODE_MANUAL
+            )
+            assert device.get_gpio(MAINS_LEFT_PIN, refresh=True)
+
+        seed_config(SWAPPED_OPTION_EDIT)
+        seed_marker(MIG_FORWARD_IN_PROGRESS)
+        with booted() as device:
+            assert_forward_complete(device)
     finally:
         build_stub()
 
