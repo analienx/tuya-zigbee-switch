@@ -1029,6 +1029,8 @@ CANONICAL_OPTION_EDIT = (
     "D20;SLP;"
 )
 SWAPPED_OPTION_EDIT = SWAPPED_CONFIG + "D20;"
+# Swapped IC2/IC3 drive mains: inverting one is a different map, not an option.
+SWAPPED_MAINS_INVERTED = SWAPPED_CONFIG.replace(";IC2;", ";IC2i;")
 # Structurally valid for the guard (unique pins, 3/3/3/1), different pin map.
 REORDERED_CONFIG = (
     "iedhxgyi;TS0726-3-BS;LC4;SB1u;RC3;IC0;SB7u;RC2;ID7;SB4u;RD2;IB5;M;"
@@ -1093,6 +1095,7 @@ def test_ts0726_guard_rejects_pin_maps_the_migration_would_block() -> None:
         for tx, candidate, accepted in (
             (21, CANONICAL_OPTION_EDIT, True),
             (22, REORDERED_CONFIG, False),
+            (23, SWAPPED_MAINS_INVERTED, False),
         ):
             data = candidate.encode()
             with booted(CANONICAL_CONFIG) as device:
@@ -1107,5 +1110,33 @@ def test_ts0726_guard_rejects_pin_maps_the_migration_would_block() -> None:
                 assert read_config_file() == (
                     candidate if accepted else CANONICAL_CONFIG
                 )
+
+        # The rule is for commits only: a map older firmware stored on an
+        # unmigrated device still parses at boot instead of the default.
+        nv_path(NV_MARKER_ITEM).unlink(missing_ok=True)
+        seed_config(REORDERED_CONFIG)
+        with booted() as device:
+            assert read_config(device) == REORDERED_CONFIG
     finally:
         build_stub()
+
+
+def test_forward_resumes_swapped_option_edit(forward_stub: None) -> None:
+    # SAFE_PARTIAL devices (in progress, swapped map) may commit option edits.
+    build_forward_image()  # a preceding revert test may have swapped the binary
+    seed_config(SWAPPED_OPTION_EDIT)
+    seed_marker(MIG_FORWARD_IN_PROGRESS)
+
+    with booted() as device:
+        assert_forward_complete(device)
+
+
+def test_revert_accepts_canonical_option_edit() -> None:
+    run_forward_migration()
+    seed_config(CANONICAL_OPTION_EDIT)
+    build_revert_image()
+
+    with booted() as device:
+        assert read_config(device) == SWAPPED_CONFIG
+        assert read_marker() is None
+        assert device.get_gpio(MAINS_LEFT_PIN, refresh=True)

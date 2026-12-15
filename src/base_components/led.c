@@ -107,7 +107,9 @@ void led_blink(led_t *led, uint16_t on_time_ms, uint16_t off_time_ms,
     if (led->blink_task.handler == led_blink_handler)
         hal_tasks_unschedule(&led->blink_task);
 
-    led->blink_restore_on = led->on && times != LED_BLINK_FOREVER;
+    // A new blink in the previous one's final off phase keeps its restore.
+    led->blink_restore_on = (led->blink_restore_on || led->on) &&
+                            times != LED_BLINK_FOREVER;
     led_drive(led, 1);
     led->on = 1;
     led->blink_times_left   = times;

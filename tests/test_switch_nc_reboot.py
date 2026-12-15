@@ -2,7 +2,10 @@
 
 from tests.client import StubProc
 from tests.conftest import Device
-from tests.zcl_consts import ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY_NC
+from tests.zcl_consts import (
+    ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY,
+    ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY_NC,
+)
 
 DEVICE_CONFIG = "X;Y;SA0u;RB0;"
 SWITCH_EP = 1
@@ -27,3 +30,23 @@ def test_nc_polarity_survives_reboot() -> None:
 
         d.release_button(PIN)  # high: pressed under NC
         assert d.zcl_switch_get_multistate_value(SWITCH_EP) == "1"
+
+
+def test_mode_flip_does_not_report_a_held_press() -> None:
+    with StubProc(device_config=DEVICE_CONFIG) as proc:
+        d = Device(proc)
+        d.zcl_switch_mode_set(
+            SWITCH_EP, ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY_NC)
+        d.press_button(PIN)  # low: an NC contact at rest
+        assert d.zcl_switch_get_multistate_value(SWITCH_EP) == "0"
+        relay = d.zcl_relay_get(RELAY_EP)
+
+        # The same low level reads pressed under NO polarity. Before the fix
+        # this reported a long press (hold) and its release a level stop.
+        d.zcl_switch_mode_set(
+            SWITCH_EP, ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY)
+        assert d.zcl_switch_get_multistate_value(SWITCH_EP) == "0"
+
+        d.release_button(PIN)
+        assert d.zcl_switch_get_multistate_value(SWITCH_EP) == "0"
+        assert d.zcl_relay_get(RELAY_EP) == relay
