@@ -777,8 +777,12 @@ def check_parallel_topology(site, wave, peer_names=None):
         if (live.get('friendly_name'), live.get('type')) != (profile['device'], profile['preflash_role']):
             raise Refused(f'{profile["device"]}: live identity or role changed before parallel OTA')
         if live['type'] == 'Router':
-            neighbors = read_neighbor_table(site['mqtt_config'], site['broker'], profile['ieee'],
-                                            live['network_address'], require_complete=True)
+            try:
+                neighbors = read_neighbor_table(site['mqtt_config'], site['broker'], profile['ieee'],
+                                                live['network_address'], require_complete=True)
+            except (ValueError, OSError) as error:  # ZDO error, partial table or timeout
+                raise TopologyUnavailable(
+                    f'{profile["device"]}: live neighbor table unavailable ({error})') from error
             if not neighbors:
                 raise TopologyUnavailable(f'{profile["device"]}: live neighbor table unavailable')
             for neighbor in neighbors:

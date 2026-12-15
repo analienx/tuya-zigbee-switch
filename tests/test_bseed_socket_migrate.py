@@ -385,6 +385,12 @@ def test_parallel_wave_detects_router_child_conflict(monkeypatch):
         'RouterA lists another member as its child'
     )
 
+    def busy(*_args, **_kwargs):  # a Router busy with a transfer answers with a ZDO error
+        raise ValueError('ZDO Mgmt_Lqi failed: timeout')
+    monkeypatch.setattr('bseed_zdo_live.read_neighbor_table', busy)
+    with pytest.raises(mig.TopologyUnavailable, match='Mgmt_Lqi failed'):
+        mig.check_parallel_topology({'mqtt_config': 'config', 'broker': 'broker'}, profiles)
+
 
 def test_complete_neighbor_scan_rejects_a_repeated_page_or_changed_table():
     children = [{'relationship': 1}, {'relationship': 2}]
