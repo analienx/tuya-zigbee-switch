@@ -972,8 +972,6 @@ def run_rolling_queue(site, args, pending, publications):
                                 break
                             continue
                         waiting_for_slot = True
-                        if time.monotonic() < topology_retry_at.get(target[0].device, 0):
-                            continue
                         try:
                             owners = queue_owners(site)
                         except FileNotFoundError:
@@ -983,15 +981,21 @@ def run_rolling_queue(site, args, pending, publications):
                         peers = queue_peer_names(target, owners, running.values())
                         conflict = None
                         if peers:
-                            try:
-                                conflict = check_parallel_topology(site, [target], peers)
-                            except (TopologyUnavailable, OSError) as error:  # a busy Router did not answer
-                                conflict = str(error)
+                            # Throttle only a repeat against the same peers: a solo start
+                            # (no peers) or a changed peer set is checked at once.
+                            retry_key = (target[0].device, frozenset(peers))
+                            if time.monotonic() < topology_retry_at.get(retry_key, 0):
+                                conflict = 'topology retry cooldown'
+                            else:
+                                try:
+                                    conflict = check_parallel_topology(site, [target], peers)
+                                except (TopologyUnavailable, OSError) as error:  # a busy Router did not answer
+                                    conflict = str(error)
+                                if conflict:
+                                    print('QUEUE_TOPOLOGY_DEFER', target[0].device, conflict, flush=True)
+                                    topology_retry_at[retry_key] = (
+                                        time.monotonic() + QUEUE_TOPOLOGY_RETRY_SECONDS)
                         if peers is None or conflict:
-                            if conflict:
-                                print('QUEUE_TOPOLOGY_DEFER', target[0].device, conflict, flush=True)
-                                topology_retry_at[target[0].device] = (
-                                    time.monotonic() + QUEUE_TOPOLOGY_RETRY_SECONDS)
                             if transition:
                                 break
                             continue

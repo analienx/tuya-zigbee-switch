@@ -293,7 +293,8 @@ def test_queue_refills_one_slot_while_other_transfers_keep_running(tmp_path, mon
     assert all(event.is_set() for event in started.values())
 
 
-def _two_peer_queue(tmp_path, monkeypatch, topology, run, candidate=lambda _target: None):
+def _two_peer_queue(tmp_path, monkeypatch, topology, run, candidate=lambda _target: None,
+                    retry_seconds=0):
     """A and B may transfer together; returns the queue result and released devices."""
     addresses = {device: f'0x{idx:016x}' for idx, device in enumerate('AB', start=1)}
     targets = [
@@ -316,7 +317,7 @@ def _two_peer_queue(tmp_path, monkeypatch, topology, run, candidate=lambda _targ
     monkeypatch.setattr(mig, 'run_queue_target', run)
     monkeypatch.setattr(mig, 'QUEUE_STAGGER_SECONDS', 0)
     monkeypatch.setattr(mig, 'QUEUE_POLL_SECONDS', 0.01)
-    monkeypatch.setattr(mig, 'QUEUE_TOPOLOGY_RETRY_SECONDS', 0)
+    monkeypatch.setattr(mig, 'QUEUE_TOPOLOGY_RETRY_SECONDS', retry_seconds)
     result = mig.run_rolling_queue({}, SimpleNamespace(lease_wait_seconds=15), targets, publications)
     return result, released
 
@@ -342,6 +343,25 @@ def test_queue_defers_unanswered_topology_and_releases_despite_a_failed_peer(tmp
 
     result, released = _two_peer_queue(tmp_path, monkeypatch, topology, run, candidate)
     assert result == 2 and topology_calls == ['B', 'B'] and released == ['B']
+
+
+
+def test_topology_cooldown_does_not_block_a_solo_start(tmp_path, monkeypatch):
+    topology_calls, deferred = [], Event()
+
+    def topology(_site, wave, _peers):
+        topology_calls.append(wave[0][0].device)
+        deferred.set()
+        raise mig.TopologyUnavailable('A: busy Router did not answer')
+
+    def run(_site, _args, target):
+        if target[0].device == 'A':
+            assert deferred.wait(5)  # A finishes only after B deferred against it
+        return 0
+
+    # A long cooldown: B must still start as soon as A leaves, not after 1 h or a slot timeout.
+    result, released = _two_peer_queue(tmp_path, monkeypatch, topology, run, retry_seconds=3600)
+    assert result == 0 and topology_calls == ['B'] and released == ['A', 'B']
 
 
 def test_identity_refusal_stops_new_starts_but_releases_running(tmp_path, monkeypatch):
