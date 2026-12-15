@@ -8,6 +8,8 @@ the fade, so motion control works without a Home Assistant automation.
 
 [Wired flash guide](../../docs/flashing/zg204zl_launcher.md) · [Configure native lighting](#configure-native-lighting) · [Download v0156](https://github.com/analienx/tuya-zigbee-switch/releases/tag/zg204zl-v0156)
 
+**Development:** [v0157 adaptive architecture and qualification gates](ADAPTIVE_DEVELOPMENT.md) ([draft PR #175](https://github.com/analienx/tuya-zigbee-switch/pull/175)). The following released instructions apply to v0156, not an unreleased candidate.
+
 ## Hardware and firmware
 
 | | |

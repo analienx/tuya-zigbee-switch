@@ -64,7 +64,7 @@ def test_one_backup_and_one_readback_with_full_preservation(bench):
     assert state['bootVerified'] is False
 
 
-CUSTOM_VARIANTS = [(version, version) for version in ('v0145', 'v0146', 'v0147', 'v0148')]
+CUSTOM_VARIANTS = [(version, version) for version in ('v0145', 'v0146', 'v0147', 'v0148', 'v0157')]
 
 
 @pytest.mark.parametrize('bench,version', CUSTOM_VARIANTS, indirect=['bench'])
@@ -387,9 +387,56 @@ def application_only(bench, monkeypatch):
     return events
 
 
-@pytest.mark.parametrize('bench', ['v0156'], indirect=True)
-def test_skip_backup_reads_only_layout_then_verifies_app_once(application_only):
-    launcher.run('COM3', 20, 'v0156', launcher.IMAGE, skip_backup=True)
+APP_ONLY_VARIANTS = [(version, version) for version in ('v0156', 'v0157')]
+
+
+@pytest.mark.parametrize('bench', ['v0157'], indirect=True)
+def test_v0157_retries_tentative_divider_before_layout_checks(application_only, monkeypatch):
+    seen = []
+
+    def capture(*_args, preferred_divider, **_kwargs):
+        seen.append(preferred_divider)
+        if len(seen) == 1:
+            raise launcher.swire.RecoveryError('third reply missing', code='SWIRE_RESPONSE_TIMEOUT',
+                                               details={'candidateDivider': 54})
+        return {'divider': 52, 'cpuControls': [5, 5]}
+
+    def pause(port, reader, *, halt_check, **_kwargs):
+        with pytest.raises(launcher.swire.RecoveryError):
+            halt_check(port, reader, None)
+        assert application_only == []
+        return halt_check(port, reader, None)
+
+    monkeypatch.setattr(launcher.swire, 'verify_cpu_halted', capture)
+    monkeypatch.setattr(launcher.swire, 'await_cpu_halted', pause)
+    launcher.run('COM3', 20, 'v0157', launcher.IMAGE, skip_backup=True)
+    assert seen == [None, 54]
+    assert application_only[-2:] == ['write', (0, 0x20000)]
+
+
+@pytest.mark.parametrize('bench', ['v0157'], indirect=True)
+def test_v0157_echo_fault_preserves_prewrite_receipt(bench, monkeypatch):
+    events, *_ = bench
+
+    def failed_pause(*_args, stop_on_unstable_echo, **_kwargs):
+        assert stop_on_unstable_echo
+        raise launcher.swire.RecoveryError('UART echo incomplete', code='UART_ECHO_TIMEOUT',
+                                           details={'expectedBytes': 70, 'receivedBytes': 60})
+
+    monkeypatch.setattr(launcher.swire, 'await_cpu_halted', failed_pause)
+    with pytest.raises(launcher.swire.RecoveryError, match='UART echo incomplete'):
+        launcher.run('COM3', 20, 'v0157', launcher.IMAGE, skip_backup=True)
+    outcome = launcher.swire.read_json(next(launcher.RUNS.glob('*/summary.json')))
+    assert events == []
+    assert outcome['phase'] == 'FAILED' and outcome['failedPhase'] == 'LAYOUT_CHECK'
+    assert not outcome['writeAttempted']
+    assert outcome['errorCode'] == 'UART_ECHO_TIMEOUT'
+    assert outcome['errorDetails'] == {'expectedBytes': 70, 'receivedBytes': 60}
+
+
+@pytest.mark.parametrize('bench,version', APP_ONLY_VARIANTS, indirect=['bench'])
+def test_skip_backup_reads_only_layout_then_verifies_app_once(application_only, version):
+    launcher.run('COM3', 20, version, launcher.IMAGE, skip_backup=True)
     assert application_only == [(0, 32), (0x20000, 32), (0x40000, 32), (0x76000, 8),
                                 'write', (0, 0x20000)]
     summary = next(launcher.RUNS.glob('*/summary.json'))
@@ -400,9 +447,9 @@ def test_skip_backup_reads_only_layout_then_verifies_app_once(application_only):
     assert not result['preservationVerified'] and not result['bootVerified']
 
 
-@pytest.mark.parametrize('bench', ['v0156'], indirect=True)
+@pytest.mark.parametrize('bench,version', APP_ONLY_VARIANTS, indirect=['bench'])
 @pytest.mark.parametrize('bad_address', [0, 0x20000, 0x40000, 0x76000])
-def test_skip_backup_rejects_unsafe_layout(application_only, monkeypatch, bad_address):
+def test_skip_backup_rejects_unsafe_layout(application_only, monkeypatch, bad_address, version):
     original = launcher.readback
 
     def readback(*args, address=0, size=launcher.FLASH_BYTES):
@@ -417,12 +464,12 @@ def test_skip_backup_rejects_unsafe_layout(application_only, monkeypatch, bad_ad
 
     monkeypatch.setattr(launcher, 'readback', readback)
     with pytest.raises(RuntimeError, match='Inspect before writing'):
-        launcher.run('COM3', 20, 'v0156', launcher.IMAGE, skip_backup=True)
+        launcher.run('COM3', 20, version, launcher.IMAGE, skip_backup=True)
     assert 'write' not in application_only
 
 
-@pytest.mark.parametrize('bench', ['v0156'], indirect=True)
-def test_skip_backup_resume_rejects_other_sensor_then_verifies_without_rewrite(application_only, monkeypatch):
+@pytest.mark.parametrize('bench,version', APP_ONLY_VARIANTS, indirect=['bench'])
+def test_skip_backup_resume_rejects_other_sensor_then_verifies_without_rewrite(application_only, monkeypatch, version):
     original = launcher.readback
 
     def readback(*args, address=0, size=launcher.FLASH_BYTES):
@@ -432,7 +479,7 @@ def test_skip_backup_resume_rejects_other_sensor_then_verifies_without_rewrite(a
 
     monkeypatch.setattr(launcher, 'readback', readback)
     with pytest.raises(RuntimeError, match='Resume with --verify-only'):
-        launcher.run('COM3', 20, 'v0156', launcher.IMAGE, skip_backup=True)
+        launcher.run('COM3', 20, version, launcher.IMAGE, skip_backup=True)
 
     def other_sensor(*args, address=0, size=launcher.FLASH_BYTES):
         assert (address, size) == (0x76000, 8)
