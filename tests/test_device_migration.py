@@ -1134,18 +1134,26 @@ def test_forward_resumes_swapped_option_edit(forward_stub: None) -> None:
 def test_forward_complete_bounds_a_corrupt_config_size(
     forward_stub: None,
 ) -> None:
-    # A size field past the 128-byte buffer must neither widen the pin-map
-    # scan into adjacent RAM nor be classified as a known map that the
-    # parser then replaces with its default: fail closed, NVM untouched.
+    # A size field past the 128-byte buffer must not widen the pin-map scan
+    # into adjacent RAM: the string up to its NUL classifies, as strcmp did.
     run_forward_migration()
-    payload = struct.pack("<H", 0x100) + SWAPPED_CONFIG.encode()
+    payload = struct.pack("<H", 0x100) + CANONICAL_CONFIG.encode()
     write_nv(NV_CONFIG_ITEM, payload.ljust(NV_CONFIG_SIZE, b"\x00"))
-    watched = (NV_CONFIG_ITEM, NV_PHYSICAL_MODE_BASE, NV_MARKER_ITEM)
-    before = {item: read_nv(item) for item in watched}
+
+    with booted() as device:
+        assert device.p.exec("zcl_read 1 0x0000 0xFF00").ok
+        assert read_marker() == MIG_FORWARD_COMPLETE
+
+
+def test_forward_complete_blocks_a_corrupt_trimmed_suffix(
+    forward_stub: None,
+) -> None:
+    # Pin-map trimming must not let a byte the parser rejects match a map.
+    run_forward_migration()
+    seed_config(CANONICAL_CONFIG.replace(";SB1u;", ";SB1\x07;"))
 
     with booted() as device:
         assert_blocked_no_parse(device)
-    assert {item: read_nv(item) for item in watched} == before
 
 
 def test_revert_accepts_canonical_option_edit() -> None:

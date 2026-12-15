@@ -65,6 +65,9 @@ def test_leaving_toggle_mode_does_not_report_a_closed_rocker() -> None:
         d.zcl_switch_mode_set(
             SWITCH_EP, ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY)
         assert d.zcl_switch_get_multistate_value(SWITCH_EP) == "0"
+        d.step_time(1000)  # past the long press armed while still toggle
+        assert d.zcl_switch_get_multistate_value(SWITCH_EP) == "0"
+        assert d.zcl_relay_get(RELAY_EP) == relay
 
         d.release_button(PIN)  # rocker OFF: no action for an unseen press
         assert d.zcl_switch_get_multistate_value(SWITCH_EP) == "0"

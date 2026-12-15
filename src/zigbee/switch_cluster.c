@@ -476,9 +476,10 @@ void synchronize_multistate_state(zigbee_switch_cluster *cluster) {
     } else if (cluster->multistate_state == MULTISTATE_POSITION_ON ||
                cluster->multistate_state == MULTISTATE_POSITION_OFF) {
         // Momentary state tracks the presses this cluster saw. A contact
-        // already closed when leaving toggle mode is not one, and its release
-        // is ignored, as for a contact held at boot or across a polarity flip.
-        cluster->multistate_state = MULTISTATE_NOT_PRESSED;
+        // already closed when leaving toggle mode is not one: its pending
+        // long press is cancelled and its release ignored, as at boot.
+        cluster->button->long_pressed = cluster->button->pressed;
+        cluster->multistate_state     = MULTISTATE_NOT_PRESSED;
     }
     hal_zigbee_notify_attribute_changed(cluster->endpoint,
                                         ZCL_CLUSTER_MULTISTATE_INPUT_BASIC,
