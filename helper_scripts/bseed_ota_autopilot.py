@@ -67,7 +67,8 @@ FORCE_MIN_TIMEOUT_MS = 1800000
 
 
 def multi_slot(profile: dict[str, Any]) -> bool:
-    return int(profile.get("parallel_ota_max", 1) or 1) > 1
+    from bseed_network_campaign_lock import independent_policy
+    return independent_policy(profile) or int(profile.get("parallel_ota_max", 1) or 1) > 1
 
 
 def validate_policy(profile: dict[str, Any]) -> list[str]:
@@ -389,19 +390,33 @@ MAX_PARALLEL = MAX_SLOTS
 
 
 def validate_group(profiles: list[dict[str, Any]]) -> None:
-    """Every member of a parallel group must allow every other member."""
-    if not 1 <= len(profiles) <= MAX_PARALLEL:
-        raise ValueError("run-many takes 1..%d profiles" % MAX_PARALLEL)
+    """Validate shared capacity and distinct targets before launching workers."""
+    if not profiles:
+        raise ValueError("run-many needs at least one profile")
     ieees = [p["ieee"].lower() for p in profiles]
     if len(set(ieees)) != len(ieees):
         raise ValueError("run-many needs distinct sockets")
     if len(profiles) == 1:
         return
+    from bseed_network_campaign_lock import independent_policy
+    independent = [independent_policy(p) for p in profiles]
+    if any(independent) and not all(independent):
+        raise ValueError("A parallel group must not mix independent and explicit policies")
+    if not any(independent) and len(profiles) > MAX_PARALLEL:
+        raise ValueError("Explicit run-many takes 1..%d profiles" % MAX_PARALLEL)
+    if all(independent):
+        if len({(p["network_id"], str(Path(p["network_lock_dir"]).resolve())) for p in profiles}) != 1:
+            raise ValueError("Independent group must share one coordinator authority")
     for p in profiles:
-        slots = int(p.get("parallel_ota_max", 1) or 1)
-        if slots < len(profiles):
+        from bseed_network_campaign_lock import fleet_slot_limit
+        slots = fleet_slot_limit(p) if independent_policy(p) else int(p.get("parallel_ota_max", 1) or 1)
+        if slots and slots < len(profiles):
             raise ValueError("%s: parallel_ota_max=%d is below the group size %d"
                              % (p["device"], slots, len(profiles)))
+        if independent_policy(p):
+            from bseed_network_campaign_lock import require_profile_authority
+            require_profile_authority(p)
+            continue
         allowed = {str(i).lower() for i in p.get("concurrent_ota_ieees") or []}
         missing = set(ieees) - {p["ieee"].lower()} - allowed
         if missing:
@@ -430,7 +445,7 @@ def release_lease(pilot: "Autopilot", authority: str) -> dict[str, Any]:
 
 
 def run_many(profile_paths: list[Path], confirm_ieees: list[str], *, extra: list[str],
-             stagger_seconds: float = 20, poll_seconds: float = 30,
+             stagger_seconds: float = 0, poll_seconds: float = 30,
              launch: Callable[[list[str], Path], int] = sup.launch_logged,
              alive: Callable[[int], bool] = sup.process_alive,
              sleep: Callable[[float], None] = time.sleep) -> list[dict[str, Any]]:
@@ -451,8 +466,8 @@ def run_many(profile_paths: list[Path], confirm_ieees: list[str], *, extra: list
     pids = []
     stamp = dt.datetime.now().strftime("%Y%m%dT%H%M%S")
     for index, (path, profile) in enumerate(zip(profile_paths, profiles)):
-        if index:
-            sleep(stagger_seconds)  # one admission at a time on the coordinator
+        if index and stagger_seconds > 0:
+            sleep(stagger_seconds)  # optional pacing, not a peer qualification gate
         cmd = [sys.executable, "-u", str(Path(__file__).resolve()), "run", "--profile", str(path),
                "--confirm-ieee", profile["ieee"], *extra]
         log = Path(profile["workdir"]) / f"autopilot_run_many_{stamp}.log"
@@ -504,10 +519,10 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--min-gain", type=float, default=0.5)
     run.add_argument("--peer-wait-seconds", type=float, default=60)
     run.add_argument("--peer-wait-budget-seconds", type=float, default=1800)
-    many = sub.add_parser("run-many", help="up to %d sockets in parallel, one autopilot each" % MAX_PARALLEL)
+    many = sub.add_parser("run-many", help="one autopilot per socket; independent policy supports unlimited targets")
     many.add_argument("--profile", action="append", required=True)
     many.add_argument("--confirm-ieee", action="append", required=True)
-    many.add_argument("--stagger-seconds", type=float, default=20)
+    many.add_argument("--stagger-seconds", type=float, default=0)
     many.add_argument("--max-attempts", type=int, default=12)
     many.add_argument("--max-stagnant", type=int, default=2)
     many.add_argument("--site", help="private site.json, passed to every autopilot")

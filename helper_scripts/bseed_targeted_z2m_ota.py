@@ -1,7 +1,7 @@
 """Fail-closed one-device Zigbee2MQTT OTA campaign. No images or credentials in git.
 
 First run --mode preflight, then --mode check (with a one-entry index),
-then --mode flash. Never run two OTA campaigns at once.
+then --mode flash. Shared authority controls independent OTA capacity.
 """
 # Live checks use explicit exceptions. Retain the conservative optimized-mode
 # refusal as defense in depth before imports, I/O or MQTT.
@@ -705,9 +705,12 @@ def main():
         ]
         active_updates = sorted(set(
             list(state['network_updates']) + inventory_updating))
+        from bseed_network_campaign_lock import independent_policy, independent_peer_ieees
+        allowed_peers = (independent_peer_ieees(source_profile)
+                         if independent_policy(source_profile)
+                         else source_profile.get('concurrent_ota_ieees') or [])
         active_updates = unexpected_active_updates(
-            active_updates, state['inventory'],
-            source_profile.get('concurrent_ota_ieees') or [], args.ieee)
+            active_updates, state['inventory'], allowed_peers, args.ieee)
         if active_updates:
             raise RuntimeError(
                 'Another Zigbee OTA is active on this network: ' +
@@ -723,7 +726,7 @@ def main():
         coordinator = (state['info'].get('coordinator') or {}).get('ieee_address')
         if not coordinator or source_profile['network_id'] != coordinator:
             raise ValueError('Network lock identity must match the live coordinator IEEE')
-        acquire_network_lock(
+        admission = acquire_network_lock(
             network_lock_path,
             network_id=source_profile['network_id'],
             token=token,
@@ -734,6 +737,7 @@ def main():
                 source_profile.get('concurrent_ota_ieees') or []
                 if source_profile.get('parallel_ota_max', 1) in (2, *MULTI_SLOTS) else None),
             parallel_ota_max=source_profile.get('parallel_ota_max', 1),
+            parallel_ota_policy=source_profile.get('parallel_ota_policy', 'explicit'),
             peer_work_locks=source_profile.get('peer_work_locks'),
             work_lock_path=str(lock),
             legacy_peer_work_lock=source_profile.get('legacy_peer_work_lock'),
@@ -741,6 +745,9 @@ def main():
             completed_peer_work_lock=source_profile.get('completed_peer_work_lock'),
         )
         network_lock_owned = True
+        if independent_policy(source_profile):
+            from bseed_network_campaign_lock import fleet_response_delay_ms
+            response_delay_ms = fleet_response_delay_ms(response_delay_ms or 0, admission["active_slots_at_admission"])
 
         if source_profile.get('require_pm') is True:
             from bseed_pm_telemetry_guard import begin
