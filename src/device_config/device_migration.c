@@ -218,16 +218,21 @@ static bool ensure_valid_or_default_power_relay_modes(void) {
     return true;
 }
 
-// The NV size field is unchecked until the parser preflight: bound the scan
-// by the buffer and its NUL, as the exact strcmp classification did.
+// Classify exactly the bytes the parser will use. The NV size field is
+// unchecked until the parser preflight: a size past the buffer or past an
+// embedded NUL is corrupt, so it fails closed as a foreign config.
 static bool config_matches_map(const char *reference, bool trim_inversion) {
-    uint16_t len = 0;
+    const uint16_t size = device_config_str.size;
 
-    while (len < sizeof(device_config_str.data) &&
-           device_config_str.data[len] != 0) {
-        len++;
+    if (size >= sizeof(device_config_str.data)) {
+        return false;
     }
-    return config_same_pin_map(device_config_str.data, len, reference,
+    for (uint16_t i = 0; i < size; i++) {
+        if (device_config_str.data[i] == 0) {
+            return false;
+        }
+    }
+    return config_same_pin_map(device_config_str.data, size, reference,
                                trim_inversion);
 }
 

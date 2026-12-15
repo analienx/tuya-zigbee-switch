@@ -473,14 +473,12 @@ void synchronize_multistate_state(zigbee_switch_cluster *cluster) {
         } else {
             cluster->multistate_state = MULTISTATE_POSITION_OFF;
         }
-    } else {
-        if (cluster->button->long_pressed) {
-            cluster->multistate_state = MULTISTATE_LONG_PRESS;
-        } else if (cluster->button->pressed) {
-            cluster->multistate_state = MULTISTATE_PRESS;
-        } else {
-            cluster->multistate_state = MULTISTATE_NOT_PRESSED;
-        }
+    } else if (cluster->multistate_state == MULTISTATE_POSITION_ON ||
+               cluster->multistate_state == MULTISTATE_POSITION_OFF) {
+        // Momentary state tracks the presses this cluster saw. A contact
+        // already closed when leaving toggle mode is not one, and its release
+        // is ignored, as for a contact held at boot or across a polarity flip.
+        cluster->multistate_state = MULTISTATE_NOT_PRESSED;
     }
     hal_zigbee_notify_attribute_changed(cluster->endpoint,
                                         ZCL_CLUSTER_MULTISTATE_INPUT_BASIC,
@@ -534,28 +532,15 @@ void switch_cluster_on_write_attr(zigbee_switch_cluster *cluster,
         button_t *button            = cluster->button;
         uint8_t   pressed_when_high =
             cluster->mode == ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY_NC;
-        // Leaving toggle positions or flipping polarity re-bases the contact.
-        bool rebased = cluster->multistate_state == MULTISTATE_POSITION_ON ||
-                       cluster->multistate_state == MULTISTATE_POSITION_OFF;
         if (button->pressed_when_high != pressed_when_high) {
             // Re-read the settled level under the new polarity, as btn_init
-            // does.
+            // does; as at boot, a contact closed now is not a press.
             button->pressed_when_high = pressed_when_high;
             button->pressed           = button->debounce_last_state == pressed_when_high;
             button->long_pressed      = button->pressed;
-            rebased = true;
-        }
-        if (rebased &&
-            cluster->mode != ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_TOGGLE) {
-            // As at boot: a contact already closed then is not a press, and
-            // its release is ignored. A press in progress keeps its state.
             cluster->multistate_state = MULTISTATE_NOT_PRESSED;
-            hal_zigbee_notify_attribute_changed(
-                cluster->endpoint, ZCL_CLUSTER_MULTISTATE_INPUT_BASIC,
-                ZCL_ATTR_MULTISTATE_INPUT_PRESENT_VALUE);
-        } else {
-            synchronize_multistate_state(cluster);
         }
+        synchronize_multistate_state(cluster);
     }
     switch_cluster_store_attrs_to_nv(cluster);
 }

@@ -46,8 +46,27 @@ def test_mode_flip_does_not_report_a_held_press() -> None:
         d.zcl_switch_mode_set(
             SWITCH_EP, ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY)
         assert d.zcl_switch_get_multistate_value(SWITCH_EP) == "0"
+        # A later same-mode rewrite (Z2M reconfigure) must not invent it.
+        d.zcl_switch_mode_set(
+            SWITCH_EP, ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY)
+        assert d.zcl_switch_get_multistate_value(SWITCH_EP) == "0"
 
         d.release_button(PIN)
+        assert d.zcl_switch_get_multistate_value(SWITCH_EP) == "0"
+        assert d.zcl_relay_get(RELAY_EP) == relay
+
+
+def test_leaving_toggle_mode_does_not_report_a_closed_rocker() -> None:
+    with StubProc(device_config=DEVICE_CONFIG) as proc:
+        d = Device(proc)
+        d.press_button(PIN)  # toggle (default): rocker ON
+        relay = d.zcl_relay_get(RELAY_EP)
+
+        d.zcl_switch_mode_set(
+            SWITCH_EP, ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY)
+        assert d.zcl_switch_get_multistate_value(SWITCH_EP) == "0"
+
+        d.release_button(PIN)  # rocker OFF: no action for an unseen press
         assert d.zcl_switch_get_multistate_value(SWITCH_EP) == "0"
         assert d.zcl_relay_get(RELAY_EP) == relay
 
