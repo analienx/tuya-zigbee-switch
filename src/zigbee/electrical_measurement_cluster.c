@@ -608,7 +608,7 @@ static void elec_meas_run_overload_protection(
                 relay->relay->on, 0u, 1u, 0u, relay->physical_relay_mode);
             const overload_config_t *cfg = &cluster->overload.cfg;
             uint16_t limit = 0u;
-            switch (cluster->overload.alarm) {
+            switch ((overload_alarm_t)cluster->overload.trip_reason) {
             case OVERLOAD_ALARM_POWER:
                 limit = cfg->power_limit_w;
                 break;
