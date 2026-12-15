@@ -60,6 +60,7 @@ bool device_config_prepare_for_parse(void);
 // SLP) or level suffixes (pull, inversion), i.e. drives the same pins.
 bool config_same_pin_map(const uint8_t *data, uint16_t size,
                          const char *reference);
+
 #endif
 
 void handle_version_changes();

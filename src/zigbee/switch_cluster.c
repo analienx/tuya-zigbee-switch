@@ -531,15 +531,15 @@ void switch_cluster_on_write_attr(zigbee_switch_cluster *cluster,
         }
     }
     if (attribute_id == ZCL_ATTR_ONOFF_CONFIGURATION_SWITCH_MODE) {
-        button_t *button = cluster->button;
+        button_t *button            = cluster->button;
         uint8_t   pressed_when_high =
             cluster->mode == ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY_NC;
         if (button->pressed_when_high != pressed_when_high) {
             // Re-read the settled level under the new polarity, as btn_init
             // does, so the flip itself is not reported as a press.
             button->pressed_when_high = pressed_when_high;
-            button->pressed      = button->debounce_last_state == pressed_when_high;
-            button->long_pressed = button->pressed;
+            button->pressed           = button->debounce_last_state == pressed_when_high;
+            button->long_pressed      = button->pressed;
         }
         synchronize_multistate_state(cluster);
     }

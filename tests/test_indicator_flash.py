@@ -88,10 +88,13 @@ def test_flash_restores_steady_on_indicator(indicator_device: Device) -> None:
     indicator_device.zcl_switch_relay_mode_set(1, ZCL_ONOFF_CONFIGURATION_RELAY_MODE_DETACHED)
     assert indicator_device.get_gpio("A1", refresh=True)
 
+    # The stub runs one blink phase per step (each phase reschedules from now).
     indicator_device.press_button("A0")
-    indicator_device.step_time(200)
+    indicator_device.step_time(100)
+    indicator_device.step_time(100)
     assert indicator_device.get_gpio("A1", refresh=True)
 
     indicator_device.release_button("A0")
-    indicator_device.step_time(200)
+    indicator_device.step_time(100)
+    indicator_device.step_time(100)
     assert indicator_device.get_gpio("A1", refresh=True)

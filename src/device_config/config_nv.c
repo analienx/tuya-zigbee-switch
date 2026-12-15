@@ -50,6 +50,7 @@ static bool config_digits_only(const uint8_t *data, uint16_t start,
 }
 
 #ifdef DEVICE_MIGRATION_FROM_CONFIG
+
 /* Next token that names hardware. Option tokens (D<ms> debounce, SLP) are
  * skipped and level suffixes (pull on S, inversion on L/I) are trimmed: none
  * of them changes which pin drives mains. Tokens 0/1 (identity) stay whole. */
@@ -95,8 +96,8 @@ bool config_same_pin_map(const uint8_t *data, uint16_t size,
         uint16_t       a_len, b_len;
         bool           has_a = config_next_pin_token(data, size, &pos, &index,
                                                      &a, &a_len);
-        bool           has_b = config_next_pin_token(ref, ref_size, &ref_pos,
-                                                     &ref_index, &b, &b_len);
+        bool has_b = config_next_pin_token(ref, ref_size, &ref_pos,
+                                           &ref_index, &b, &b_len);
         if (has_a != has_b) {
             return false;
         }
