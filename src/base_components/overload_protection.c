@@ -15,9 +15,9 @@ void overload_protection_init(overload_protection_t *op) {
     op->cfg.hard_power_w      = OVERLOAD_HARD_POWER_W;
     op->cfg.hard_current_ma   = OVERLOAD_HARD_CURRENT_MA;
 
-    op->alarm            = OVERLOAD_ALARM_NONE;
+    op->alarm = OVERLOAD_ALARM_NONE;
 #ifdef BSEED_INCIDENT_JOURNAL
-    op->trip_reason      = OVERLOAD_ALARM_NONE;
+    op->trip_reason = OVERLOAD_ALARM_NONE;
 #endif
     op->tripped          = 0;
     op->locked_out       = 0;
@@ -57,9 +57,9 @@ static uint8_t reached(uint32_t now, uint32_t target) {
 
 static overload_action_t trip(overload_protection_t *op, uint32_t now,
                               overload_alarm_t reason, uint8_t startup_mode) {
-    op->tripped          = 1;
+    op->tripped = 1;
 #ifdef BSEED_INCIDENT_JOURNAL
-    op->trip_reason      = (uint8_t)reason;
+    op->trip_reason = (uint8_t)reason;
 #endif
     op->over_since_ms    = 0;
     op->healthy_since_ms = 0;
