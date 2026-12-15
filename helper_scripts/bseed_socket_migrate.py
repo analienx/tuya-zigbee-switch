@@ -83,6 +83,10 @@ class Refused(ValueError):
     """The socket cannot be migrated by this flow; the message says why."""
 
 
+class TopologyUnavailable(Refused):
+    """A live neighbor table could not be read now; a later retry may succeed."""
+
+
 # ---------------------------------------------------------------- pure planning
 def choose_route(live, to):
     """live: Z2M inventory row. to: client|router|same. Returns the route dict."""
@@ -776,7 +780,7 @@ def check_parallel_topology(site, wave, peer_names=None):
             neighbors = read_neighbor_table(site['mqtt_config'], site['broker'], profile['ieee'],
                                             live['network_address'], require_complete=True)
             if not neighbors:
-                raise Refused(f'{profile["device"]}: live neighbor table unavailable')
+                raise TopologyUnavailable(f'{profile["device"]}: live neighbor table unavailable')
             for neighbor in neighbors:
                 child = (neighbor.get('eui64') or '').lower()
                 if neighbor.get('relationship') == 1 and child in peers - {ieee}:
@@ -930,7 +934,7 @@ def run_rolling_queue(site, args, pending, publications):
                         if not release_queue_candidates(site, args, [target]):
                             stopped = True
                         continue
-                except (OSError, ValueError, subprocess.SubprocessError, SystemExit) as error:
+                except (Exception, SystemExit) as error:
                     print('QUEUE_TARGET_FAILED', target[0].device, str(error), flush=True)
                     code = 2
                 result = code
@@ -953,45 +957,50 @@ def run_rolling_queue(site, args, pending, publications):
                 # An exclusive role transition is a barrier. Same-role publications
                 # and transfers ahead of it can complete independently.
                 waiting_for_slot = False
-                for index, target in enumerate(remaining):
-                    profile = target[2]
-                    transition = profile['preflash_role'] != profile['postflash_role']
-                    if transition and (index or running):
-                        break
-                    if target[0].device not in ready:
-                        if transition:
+                try:
+                    for index, target in enumerate(remaining):
+                        profile = target[2]
+                        transition = profile['preflash_role'] != profile['postflash_role']
+                        if transition and (index or running):
                             break
-                        continue
-                    waiting_for_slot = True
-                    if time.monotonic() < topology_retry_at.get(target[0].device, 0):
-                        continue
-                    try:
-                        owners = queue_owners(site)
-                    except FileNotFoundError:
-                        break  # a peer released its lease during the snapshot
-                    if owners is None:
-                        break  # serialized coordinator role recovery
-                    peers = queue_peer_names(target, owners, running.values())
-                    conflict = None
-                    if peers:
+                        if target[0].device not in ready:
+                            if transition:
+                                break
+                            continue
+                        waiting_for_slot = True
+                        if time.monotonic() < topology_retry_at.get(target[0].device, 0):
+                            continue
                         try:
-                            conflict = check_parallel_topology(site, [target], peers)
-                        except (ValueError, OSError) as error:  # e.g. a busy Router did not answer
-                            conflict = str(error)
-                    if peers is None or conflict:
-                        if conflict:
-                            print('QUEUE_TOPOLOGY_DEFER', target[0].device, conflict, flush=True)
-                            topology_retry_at[target[0].device] = (
-                                time.monotonic() + QUEUE_TOPOLOGY_RETRY_SECONDS)
-                        if transition:
-                            break
-                        continue
-                    running[transfers.submit(run_queue_target, site, args, target)] = target
-                    remaining.remove(target)
-                    next_start = time.monotonic() + QUEUE_STAGGER_SECONDS
-                    waiting_since = None
-                    waiting_for_slot = False
-                    break
+                            owners = queue_owners(site)
+                        except FileNotFoundError:
+                            break  # a peer released its lease during the snapshot
+                        if owners is None:
+                            break  # serialized coordinator role recovery
+                        peers = queue_peer_names(target, owners, running.values())
+                        conflict = None
+                        if peers:
+                            try:
+                                conflict = check_parallel_topology(site, [target], peers)
+                            except (TopologyUnavailable, OSError) as error:  # a busy Router did not answer
+                                conflict = str(error)
+                        if peers is None or conflict:
+                            if conflict:
+                                print('QUEUE_TOPOLOGY_DEFER', target[0].device, conflict, flush=True)
+                                topology_retry_at[target[0].device] = (
+                                    time.monotonic() + QUEUE_TOPOLOGY_RETRY_SECONDS)
+                            if transition:
+                                break
+                            continue
+                        running[transfers.submit(run_queue_target, site, args, target)] = target
+                        remaining.remove(target)
+                        next_start = time.monotonic() + QUEUE_STAGGER_SECONDS
+                        waiting_since = None
+                        waiting_for_slot = False
+                        break
+                except (Exception, SystemExit) as error:  # stop starting; still finish the running ones
+                    print('QUEUE_STOPPED', type(error).__name__, str(error), flush=True)
+                    result, stopped, waiting_for_slot = 2, True, False
+                    remaining.clear()
                 if waiting_for_slot and not running:
                     if waiting_since is None:
                         waiting_since = time.monotonic()

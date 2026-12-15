@@ -520,6 +520,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "run-many":
         paths = [Path(p).expanduser().resolve() for p in args.profile]
+        if args.release_authority and any(sup.campaign.load_profile(p).get("parallel_role_transition")
+                                          for p in paths):
+            raise SystemExit("--release-authority covers same-role groups only; "
+                             "release mixed-role members after transition-finalize")
         results = run_many(paths, args.confirm_ieee, stagger_seconds=args.stagger_seconds,
                            extra=["--max-attempts", str(args.max_attempts),
                                   "--max-stagnant", str(args.max_stagnant)] +

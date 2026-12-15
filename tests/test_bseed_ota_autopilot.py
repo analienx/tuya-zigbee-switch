@@ -379,6 +379,8 @@ def test_run_many_fails_while_an_asked_release_is_held(monkeypatch):
     rows = [{'device': 'A', 'state': 'installed', 'lease_released': True},
             {'device': 'B', 'state': 'installed', 'lease_released': False}]
     monkeypatch.setattr(ap, 'run_many', lambda *_args, **_kwargs: rows)
+    member = {}
+    monkeypatch.setattr(ap.sup.campaign, 'load_profile', lambda _path: member)
     plain = ['run-many', '--profile', 'a.json', '--confirm-ieee', IEEE]
     asked = [*plain, '--site', 's.json', '--release-authority', 'owner words']
     assert ap.main(asked) == 2
@@ -387,6 +389,9 @@ def test_run_many_fails_while_an_asked_release_is_held(monkeypatch):
     assert ap.main(plain) == 0  # no release asked: installed is enough
     rows[1]['lease_released'] = True
     assert ap.main(asked) == 0
+    member['parallel_role_transition'] = True  # finalize, not the child, ends these
+    with pytest.raises(SystemExit, match='same-role groups only'):
+        ap.main(asked)
 
 
 def test_release_authority_requires_a_site():

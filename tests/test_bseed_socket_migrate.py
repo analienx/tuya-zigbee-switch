@@ -293,10 +293,9 @@ def test_queue_refills_one_slot_while_other_transfers_keep_running(tmp_path, mon
     assert all(event.is_set() for event in started.values())
 
 
-def test_queue_defers_unanswered_topology_and_releases_despite_a_failed_peer(tmp_path, monkeypatch):
-    args = SimpleNamespace(lease_wait_seconds=15)
+def _two_peer_queue(tmp_path, monkeypatch, topology, run, candidate=lambda _target: None):
+    """A and B may transfer together; returns the queue result and released devices."""
     addresses = {device: f'0x{idx:016x}' for idx, device in enumerate('AB', start=1)}
-    started = {device: Event() for device in addresses}
     targets = [
         (SimpleNamespace(device=device), tmp_path, dict(
             device=device, ieee=ieee, preflash_role='EndDevice', postflash_role='EndDevice',
@@ -308,23 +307,7 @@ def test_queue_defers_unanswered_topology_and_releases_despite_a_failed_peer(tmp
         published = Future()
         published.set_result(0)
         publications[published] = target
-    topology_calls, released = [], []
-
-    def topology(_site, wave, peers):
-        topology_calls.append(wave[0][0].device)
-        if len(topology_calls) == 1:
-            raise mig.Refused('A: live neighbor table unavailable')
-
-    def run(_site, _args, target):
-        started[target[0].device].set()
-        if target[0].device == 'A':
-            assert started['B'].wait(5)
-        return 0
-
-    def candidate(target):
-        if target[0].device == 'A':
-            raise mig.Refused('A: no exact postflash candidate')
-
+    released = []
     monkeypatch.setattr(mig, 'queue_owners', lambda _site: {})
     monkeypatch.setattr(mig, 'check_parallel_topology', topology)
     monkeypatch.setattr(mig, 'check_queue_candidate', candidate)
@@ -334,8 +317,47 @@ def test_queue_defers_unanswered_topology_and_releases_despite_a_failed_peer(tmp
     monkeypatch.setattr(mig, 'QUEUE_STAGGER_SECONDS', 0)
     monkeypatch.setattr(mig, 'QUEUE_POLL_SECONDS', 0.01)
     monkeypatch.setattr(mig, 'QUEUE_TOPOLOGY_RETRY_SECONDS', 0)
-    assert mig.run_rolling_queue({}, args, targets, publications) == 2
-    assert topology_calls == ['B', 'B'] and released == ['B']
+    result = mig.run_rolling_queue({}, SimpleNamespace(lease_wait_seconds=15), targets, publications)
+    return result, released
+
+
+def test_queue_defers_unanswered_topology_and_releases_despite_a_failed_peer(tmp_path, monkeypatch):
+    started = {device: Event() for device in 'AB'}
+    topology_calls = []
+
+    def topology(_site, wave, peers):
+        topology_calls.append(wave[0][0].device)
+        if len(topology_calls) == 1:
+            raise mig.TopologyUnavailable('A: live neighbor table unavailable')
+
+    def run(_site, _args, target):
+        started[target[0].device].set()
+        if target[0].device == 'A':
+            assert started['B'].wait(5)
+        return 0
+
+    def candidate(target):
+        if target[0].device == 'A':
+            raise RuntimeError('A: supervisor already owns this workdir')
+
+    result, released = _two_peer_queue(tmp_path, monkeypatch, topology, run, candidate)
+    assert result == 2 and topology_calls == ['B', 'B'] and released == ['B']
+
+
+def test_identity_refusal_stops_new_starts_but_releases_running(tmp_path, monkeypatch):
+    checked, ran = Event(), []
+
+    def topology(_site, _wave, _peers):
+        checked.set()
+        raise mig.Refused('B: live identity or role changed before parallel OTA')
+
+    def run(_site, _args, target):
+        ran.append(target[0].device)
+        assert checked.wait(5)
+        return 0
+
+    result, released = _two_peer_queue(tmp_path, monkeypatch, topology, run)
+    assert result == 2 and ran == ['A'] and released == ['A']
 
 
 def test_mixed_queue_does_not_publish_if_one_role_plan_is_refused(monkeypatch):

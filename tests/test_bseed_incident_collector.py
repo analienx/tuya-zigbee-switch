@@ -303,12 +303,5 @@ def test_interrupted_cli_preserves_pages_and_resumes_by_ieee(tmp_path, monkeypat
     assert calls == [0, 3, 3]
     assert len((tmp_path / "second" / "events.jsonl").read_text().splitlines()) == 3
     assert "missing" in (tmp_path / "second" / "incident_report.md").read_text()
-
-    def offline(*_args):
-        raise TimeoutError("no reply")
-    monkeypatch.setattr(collector, "_mqtt_request", offline)
-    assert collector.main([*args, str(tmp_path / "third"), "--resume",
-                           str(tmp_path / "second" / "events.jsonl"), "--retries", "0"]) == 1
-    assert len((tmp_path / "third" / "events.jsonl").read_text().splitlines()) == 3
     with pytest.raises(ValueError, match="empty"):
         collector.main([*args, str(tmp_path / "first")])

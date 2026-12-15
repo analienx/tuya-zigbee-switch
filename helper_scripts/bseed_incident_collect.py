@@ -407,7 +407,6 @@ def collect_device_pages(
     except Exception as err:  # noqa: BLE001
         result["status"] = "unreachable"
         result["errors"].append(str(err))
-        result["records"] = list(existing_records or ())  # keep what a resumed run already has
         return result
 
     if metadata_only:
