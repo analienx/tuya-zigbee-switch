@@ -178,7 +178,7 @@ static hal_zigbee_cmd_result_t device_config_commit(
     }
 
     if (device_config_crc16(device_config_stage.data, total_len) != expected_crc ||
-        !device_config_is_valid(device_config_stage.data, total_len)) {
+        !device_config_commit_is_safe(device_config_stage.data, total_len)) {
         device_config_stage_reset();
         return HAL_ZIGBEE_INVALID_VALUE;
     }
@@ -235,8 +235,8 @@ void basic_cluster_callback_attr_write_trampoline(uint16_t attribute_id) {
         // Preserve the legacy writable attribute ABI for tools/debugging, but
         // never persist malformed or truncated input. Ordinary Z2M uses the
         // chunked commands above to avoid APS MESSAGE_TOO_LONG failures.
-        if (!device_config_is_valid(device_config_str.data,
-                                    device_config_str.size)) {
+        if (!device_config_commit_is_safe(device_config_str.data,
+                                          device_config_str.size)) {
             device_config_read_from_nv();
             return;
         }

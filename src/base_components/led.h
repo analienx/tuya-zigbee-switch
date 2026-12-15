@@ -9,6 +9,7 @@ typedef struct {
     hal_gpio_pin_t pin;
     uint8_t        on_high;
     uint8_t        on;
+    uint8_t        blink_restore_on; /* finite blink ends lit */
     uint16_t       blink_times_left;
     uint16_t       blink_time_on;
     uint16_t       blink_time_off;

@@ -9,9 +9,12 @@ from tests.conftest import Device
 from tests.zcl_consts import (
     ZCL_ATTR_ONOFF,
     ZCL_ATTR_ONOFF_INDICATOR_MODE,
+    ZCL_ATTR_ONOFF_PHYSICAL_RELAY_MODE,
     ZCL_CLUSTER_ON_OFF,
     ZCL_ONOFF_CONFIGURATION_RELAY_MODE_DETACHED,
+    ZCL_ONOFF_INDICATOR_MODE_PHYSICAL_OUTPUT,
     ZCL_ONOFF_INDICATOR_MODE_SAME,
+    ZCL_ONOFF_PHYSICAL_RELAY_MODE_DETACHED_ON,
 )
 
 
@@ -68,3 +71,55 @@ def test_flash_in_detached_mode(indicator_device: Device) -> None:
     assert not indicator_device.get_gpio("A1", refresh=True)
 
     indicator_device.release_button("A0")
+
+
+def test_flash_restores_steady_on_indicator(indicator_device: Device) -> None:
+    """Smart-bulb setup: the press flash must not leave a lit LED dark."""
+    relay_ep = 2
+
+    indicator_device.write_zigbee_attr(
+        relay_ep, ZCL_CLUSTER_ON_OFF, ZCL_ATTR_ONOFF_PHYSICAL_RELAY_MODE,
+        ZCL_ONOFF_PHYSICAL_RELAY_MODE_DETACHED_ON,
+    )
+    indicator_device.write_zigbee_attr(
+        relay_ep, ZCL_CLUSTER_ON_OFF, ZCL_ATTR_ONOFF_INDICATOR_MODE,
+        ZCL_ONOFF_INDICATOR_MODE_PHYSICAL_OUTPUT,
+    )
+    indicator_device.zcl_switch_relay_mode_set(1, ZCL_ONOFF_CONFIGURATION_RELAY_MODE_DETACHED)
+    assert indicator_device.get_gpio("A1", refresh=True)
+
+    # The stub runs one blink phase per step (each phase reschedules from now).
+    indicator_device.press_button("A0")
+    indicator_device.step_time(100)
+    indicator_device.step_time(100)
+    assert indicator_device.get_gpio("A1", refresh=True)
+
+    indicator_device.release_button("A0")
+    indicator_device.step_time(100)
+    indicator_device.step_time(100)
+    assert indicator_device.get_gpio("A1", refresh=True)
+
+
+def test_back_to_back_flashes_keep_restore(indicator_device: Device) -> None:
+    """A second flash in the first one's off phase must still restore ON."""
+    relay_ep = 2
+
+    indicator_device.write_zigbee_attr(
+        relay_ep, ZCL_CLUSTER_ON_OFF, ZCL_ATTR_ONOFF_PHYSICAL_RELAY_MODE,
+        ZCL_ONOFF_PHYSICAL_RELAY_MODE_DETACHED_ON,
+    )
+    indicator_device.write_zigbee_attr(
+        relay_ep, ZCL_CLUSTER_ON_OFF, ZCL_ATTR_ONOFF_INDICATOR_MODE,
+        ZCL_ONOFF_INDICATOR_MODE_PHYSICAL_OUTPUT,
+    )
+    indicator_device.zcl_switch_relay_mode_set(1, ZCL_ONOFF_CONFIGURATION_RELAY_MODE_DETACHED)
+
+    indicator_device.press_button("A0")  # press flash: on phase, 50 ms
+    indicator_device.step_time(10)
+    indicator_device.set_gpio("A0", 1)  # quick flip back: debounced at +50
+    indicator_device.step_time(40)  # first flash enters its final off phase
+    assert not indicator_device.get_gpio("A1", refresh=True)
+    indicator_device.step_time(10)  # release flash starts inside that phase
+    indicator_device.step_time(100)
+    indicator_device.step_time(100)
+    assert indicator_device.get_gpio("A1", refresh=True)

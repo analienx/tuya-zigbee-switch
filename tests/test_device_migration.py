@@ -1020,3 +1020,164 @@ def test_revert_zero_marker_leaves_device_untouched(forward_stub: None) -> None:
         assert read_marker() == 0
         assert {item: read_nv(item) for item in watched} == before
 
+
+
+# Option edits the TS0726 commit guard accepts: debounce, SLP, pull and
+# indicator inversion. None of them moves a relay or indicator pin.
+CANONICAL_OPTION_EDIT = (
+    "iedhxgyi;TS0726-3-BS;LC4;SB1d;RC2;IC0i;SB7u;RC3;ID7;SB4u;RD2;IB5;M;"
+    "D20;SLP;"
+)
+SWAPPED_OPTION_EDIT = SWAPPED_CONFIG + "D20;"
+# Swapped IC2/IC3 drive mains: inverting one is a different map, not an option.
+SWAPPED_MAINS_INVERTED = SWAPPED_CONFIG.replace(";IC2;", ";IC2i;")
+# Structurally valid for the guard (unique pins, 3/3/3/1), different pin map.
+REORDERED_CONFIG = (
+    "iedhxgyi;TS0726-3-BS;LC4;SB1u;RC3;IC0;SB7u;RC2;ID7;SB4u;RD2;IB5;M;"
+)
+
+
+def test_forward_complete_accepts_canonical_option_edit(
+    forward_stub: None,
+) -> None:
+    # Before the fix, exact strcmp classified this as foreign and blocked
+    # init on every boot: a permanent 300 ms reboot loop.
+    run_forward_migration()
+    seed_config(CANONICAL_OPTION_EDIT)
+    seed_physical_mode(0, ZCL_ONOFF_PHYSICAL_RELAY_MODE_DETACHED_OFF)
+
+    with booted() as device:
+        assert read_config(device) == CANONICAL_OPTION_EDIT
+        assert read_marker() == MIG_FORWARD_COMPLETE
+        assert (
+            read_physical_mode(device, RELAY_LEFT_ENDPOINT)
+            == ZCL_ONOFF_PHYSICAL_RELAY_MODE_DETACHED_OFF
+        )
+    assert read_config_file() == CANONICAL_OPTION_EDIT
+
+
+def test_forward_complete_swapped_option_edit_reproves_safety(
+    forward_stub: None,
+) -> None:
+    run_forward_migration()
+    seed_config(SWAPPED_OPTION_EDIT)
+    seed_relay_record(0, indicator_mode=INDICATOR_MODE_SAME)
+
+    with booted() as device:
+        assert read_config(device) == SWAPPED_OPTION_EDIT
+        assert (
+            read_indicator_mode(device, RELAY_LEFT_ENDPOINT)
+            == INDICATOR_MODE_MANUAL
+        )
+        assert device.get_gpio(MAINS_LEFT_PIN, refresh=True)
+
+
+def test_forward_complete_still_blocks_moved_relay_pins(
+    forward_stub: None,
+) -> None:
+    run_forward_migration()
+    seed_config(REORDERED_CONFIG)
+
+    with booted() as device:
+        assert_blocked_no_parse(device)
+
+
+def test_ts0726_guard_rejects_pin_maps_the_migration_would_block() -> None:
+    from tests.test_device_config_transport import commit_payload, stage
+    from tests.zcl_consts import ZCL_CMD_BASIC_DEVICE_CONFIG_COMMIT
+
+    build_stub(
+        MIGRATION_FROM_CONFIG=SWAPPED_CONFIG,
+        MIGRATION_TO_CONFIG=CANONICAL_CONFIG,
+        DEVICE_CONFIG_GUARD="BSEED_TS0726_3GANG",
+    )
+    try:
+        for tx, candidate, accepted in (
+            (21, CANONICAL_OPTION_EDIT, True),
+            (22, REORDERED_CONFIG, False),
+            (23, SWAPPED_MAINS_INVERTED, False),
+        ):
+            data = candidate.encode()
+            with booted(CANONICAL_CONFIG) as device:
+                stage(device, tx, data)
+                result = device.call_zigbee_cmd_raw(
+                    1,
+                    ZCL_CLUSTER_BASIC,
+                    ZCL_CMD_BASIC_DEVICE_CONFIG_COMMIT,
+                    commit_payload(tx, data),
+                )
+                assert (result["result"] != "INVALID_VALUE") == accepted
+                assert read_config_file() == (
+                    candidate if accepted else CANONICAL_CONFIG
+                )
+
+        # The rule is for commits only: a map older firmware stored on an
+        # unmigrated device still parses at boot instead of the default.
+        nv_path(NV_MARKER_ITEM).unlink(missing_ok=True)
+        seed_config(REORDERED_CONFIG)
+        with booted() as device:
+            assert read_config(device) == REORDERED_CONFIG
+
+        # Migration classification requires a valid config, which on the
+        # TS0726 image runs this board guard: both known maps must pass it.
+        seed_config(SWAPPED_CONFIG)
+        seed_marker(MIG_FORWARD_COMPLETE)
+        with booted() as device:
+            assert (
+                read_indicator_mode(device, RELAY_LEFT_ENDPOINT)
+                == INDICATOR_MODE_MANUAL
+            )
+            assert device.get_gpio(MAINS_LEFT_PIN, refresh=True)
+
+        seed_config(SWAPPED_OPTION_EDIT)
+        seed_marker(MIG_FORWARD_IN_PROGRESS)
+        with booted() as device:
+            assert_forward_complete(device)
+    finally:
+        build_stub()
+
+
+def test_forward_resumes_swapped_option_edit(forward_stub: None) -> None:
+    # SAFE_PARTIAL devices (in progress, swapped map) may commit option edits.
+    build_forward_image()  # a preceding revert test may have swapped the binary
+    seed_config(SWAPPED_OPTION_EDIT)
+    seed_marker(MIG_FORWARD_IN_PROGRESS)
+
+    with booted() as device:
+        assert_forward_complete(device)
+
+
+def test_forward_complete_bounds_a_corrupt_config_size(
+    forward_stub: None,
+) -> None:
+    # A size field past the 128-byte buffer must not widen the pin-map scan
+    # into adjacent RAM: the string up to its NUL classifies, as strcmp did.
+    run_forward_migration()
+    payload = struct.pack("<H", 0x100) + CANONICAL_CONFIG.encode()
+    write_nv(NV_CONFIG_ITEM, payload.ljust(NV_CONFIG_SIZE, b"\x00"))
+
+    with booted() as device:
+        assert device.p.exec("zcl_read 1 0x0000 0xFF00").ok
+        assert read_marker() == MIG_FORWARD_COMPLETE
+
+
+def test_forward_complete_blocks_a_corrupt_trimmed_suffix(
+    forward_stub: None,
+) -> None:
+    # Pin-map trimming must not let a byte the parser rejects match a map.
+    run_forward_migration()
+    seed_config(CANONICAL_CONFIG.replace(";SB1u;", ";SB1\x07;"))
+
+    with booted() as device:
+        assert_blocked_no_parse(device)
+
+
+def test_revert_accepts_canonical_option_edit() -> None:
+    run_forward_migration()
+    seed_config(CANONICAL_OPTION_EDIT)
+    build_revert_image()
+
+    with booted() as device:
+        assert read_config(device) == SWAPPED_CONFIG
+        assert read_marker() is None
+        assert device.get_gpio(MAINS_LEFT_PIN, refresh=True)

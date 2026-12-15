@@ -218,6 +218,22 @@ static bool ensure_valid_or_default_power_relay_modes(void) {
     return true;
 }
 
+// Classify the string the parser runs: up to its NUL inside the buffer, as
+// the exact strcmp did (the unchecked NV size field is left to the parser
+// preflight, as before). Only a valid config may match, so a corrupt byte in
+// a trimmed suffix or skipped option still fails closed as foreign.
+static bool config_matches_map(const char *reference, bool trim_inversion) {
+    uint16_t len = 0;
+
+    while (len < sizeof(device_config_str.data) &&
+           device_config_str.data[len] != 0) {
+        len++;
+    }
+    return device_config_is_valid(device_config_str.data, len) &&
+           config_same_pin_map(device_config_str.data, len, reference,
+                               trim_inversion);
+}
+
 #endif // DEVICE_MIGRATION_FROM_CONFIG || DEVICE_MIGRATION_REVERT
 
 #if defined(DEVICE_MIGRATION_FROM_CONFIG) && !defined(DEVICE_MIGRATION_REVERT)
@@ -233,12 +249,23 @@ static device_migration_result_t migrate_swapped_pins_to_canonical(void) {
 
     device_config_read_from_nv();
 
-    const bool is_swapped = strcmp((const char *)device_config_str.data,
-                                   DEVICE_MIGRATION_FROM_CONFIG_STR) == 0;
-    const bool is_canonical = strcmp((const char *)device_config_str.data,
-                                     DEVICE_MIGRATION_TO_CONFIG_STR) == 0;
+    const bool complete = marker == MARKER_VALID &&
+                          state == MIG_STATE_FORWARD_COMPLETE;
+    const bool resuming = marker == MARKER_VALID &&
+                          state == MIG_STATE_FORWARD_IN_PROGRESS;
+    // Under our marker, option edits the commit guard accepts (debounce, SLP,
+    // pull, canonical LED inversion) keep the pin map and must not be taken
+    // for a foreign config. A fresh migration still needs the exact string.
+    const bool is_swapped = (complete || resuming)
+        ? config_matches_map(DEVICE_MIGRATION_FROM_CONFIG_STR, false)
+        : strcmp((const char *)device_config_str.data,
+                 DEVICE_MIGRATION_FROM_CONFIG_STR) == 0;
+    const bool is_canonical = (complete || resuming)
+        ? config_matches_map(DEVICE_MIGRATION_TO_CONFIG_STR, true)
+        : strcmp((const char *)device_config_str.data,
+                 DEVICE_MIGRATION_TO_CONFIG_STR) == 0;
 
-    if (marker == MARKER_VALID && state == MIG_STATE_FORWARD_COMPLETE) {
+    if (complete) {
         // Completed-state invariant: never trust historical state - the
         // CURRENT config decides which side is mains right now.
         if (is_canonical) {
@@ -276,9 +303,6 @@ static device_migration_result_t migrate_swapped_pins_to_canonical(void) {
                "refuses to run\r\n");
         return DEVICE_MIGRATION_BLOCK_INIT;
     }
-
-    const bool resuming = marker == MARKER_VALID &&
-                          state == MIG_STATE_FORWARD_IN_PROGRESS;
 
     if (!is_swapped && !(is_canonical && resuming)) {
         if (resuming) {
@@ -368,10 +392,12 @@ static device_migration_result_t revert_swapped_pins_migration(void) {
     // marker must be left byte-for-byte untouched (protected invariant).
     device_config_read_from_nv();
 
-    const bool is_swapped = strcmp((const char *)device_config_str.data,
-                                   DEVICE_MIGRATION_FROM_CONFIG_STR) == 0;
-    const bool is_canonical = strcmp((const char *)device_config_str.data,
-                                     DEVICE_MIGRATION_TO_CONFIG_STR) == 0;
+    // Option edits keep the pin map (see the forward image); the writes
+    // below still restore exact strings.
+    const bool is_swapped =
+        config_matches_map(DEVICE_MIGRATION_FROM_CONFIG_STR, false);
+    const bool is_canonical =
+        config_matches_map(DEVICE_MIGRATION_TO_CONFIG_STR, true);
 
     // FORWARD_COMPLETE + swapped means the pin map is already back to the
     // swapped form; only the safety cleanup is performed (no config write).

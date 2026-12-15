@@ -6,13 +6,13 @@ import struct
 
 from bseed_ota_identity import IdentityError, parse_ota_header, require_embedded_string
 
-# 7-day autonomous incident recorder + compaction recovery + protection audit candidate.
-CLIENT = {'role': 'EndDevice', 'build': '1.2.5-bseedcli31',
-          'version': 0x1205302A, 'type': 65024, 'artifact': 'forward.ota',
-          'date': '20261212'}
-ROUTER = {'role': 'Router', 'build': '1.2.5-bseedr28',
-          'version': 0x1205302A, 'type': 43556, 'artifact': 'forward.ota',
-          'date': '20261212'}
+# r28/cli31 (incident recorder) + shared LED/ZCL/relay/switch audit fixes (PR #197).
+CLIENT = {'role': 'EndDevice', 'build': '1.2.5-bseedcli32',
+          'version': 0x1205302B, 'type': 65024, 'artifact': 'forward.ota',
+          'date': '20261215'}
+ROUTER = {'role': 'Router', 'build': '1.2.5-bseedr29',
+          'version': 0x1205302B, 'type': 43556, 'artifact': 'forward.ota',
+          'date': '20261215'}
 CANDIDATES = {'client': CLIENT, 'router': ROUTER}
 RELEASE_DATE = '20261003'  # Immutable input for this candidate set, not wall-clock build time.
 PM_OTA_MAX_BYTES = 0x34000  # Telink V3.7.2.0, 512 KiB layout, no bootloader.

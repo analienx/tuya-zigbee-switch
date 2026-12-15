@@ -416,6 +416,11 @@ void switch_cluster_on_button_release(zigbee_switch_cluster *cluster) {
         return;
     }
 
+    if (cluster->multistate_state == MULTISTATE_NOT_PRESSED) {
+        // Release of a press never seen (held since boot, see btn_init()).
+        return;
+    }
+
     if (cluster->multistate_state != MULTISTATE_LONG_PRESS) {
         if (cluster->relay_mode == ZCL_ONOFF_CONFIGURATION_RELAY_MODE_SHORT) {
             switch_cluster_relay_action_on(cluster);
@@ -468,14 +473,13 @@ void synchronize_multistate_state(zigbee_switch_cluster *cluster) {
         } else {
             cluster->multistate_state = MULTISTATE_POSITION_OFF;
         }
-    } else {
-        if (cluster->button->long_pressed) {
-            cluster->multistate_state = MULTISTATE_LONG_PRESS;
-        } else if (cluster->button->pressed) {
-            cluster->multistate_state = MULTISTATE_PRESS;
-        } else {
-            cluster->multistate_state = MULTISTATE_NOT_PRESSED;
-        }
+    } else if (cluster->multistate_state == MULTISTATE_POSITION_ON ||
+               cluster->multistate_state == MULTISTATE_POSITION_OFF) {
+        // Momentary state tracks the presses this cluster saw. A contact
+        // already closed when leaving toggle mode is not one: its pending
+        // long press is cancelled and its release ignored, as at boot.
+        cluster->button->long_pressed = cluster->button->pressed;
+        cluster->multistate_state     = MULTISTATE_NOT_PRESSED;
     }
     hal_zigbee_notify_attribute_changed(cluster->endpoint,
                                         ZCL_CLUSTER_MULTISTATE_INPUT_BASIC,
@@ -526,12 +530,18 @@ void switch_cluster_on_write_attr(zigbee_switch_cluster *cluster,
         }
     }
     if (attribute_id == ZCL_ATTR_ONOFF_CONFIGURATION_SWITCH_MODE) {
-        synchronize_multistate_state(cluster);
-        if (cluster->mode == ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY_NC) {
-            cluster->button->pressed_when_high = 1;
-        } else {
-            cluster->button->pressed_when_high = 0;
+        button_t *button            = cluster->button;
+        uint8_t   pressed_when_high =
+            cluster->mode == ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY_NC;
+        if (button->pressed_when_high != pressed_when_high) {
+            // Re-read the settled level under the new polarity, as btn_init
+            // does; as at boot, a contact closed now is not a press.
+            button->pressed_when_high = pressed_when_high;
+            button->pressed           = button->debounce_last_state == pressed_when_high;
+            button->long_pressed      = button->pressed;
+            cluster->multistate_state = MULTISTATE_NOT_PRESSED;
         }
+        synchronize_multistate_state(cluster);
     }
     switch_cluster_store_attrs_to_nv(cluster);
 }
@@ -620,6 +630,10 @@ void switch_cluster_load_attrs_from_nv(zigbee_switch_cluster *cluster) {
     }
     if (cluster->mode > ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY_NC) {
         cluster->mode = ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_TOGGLE;
+    }
+    // A written NC mode set this polarity; btn_init() runs after this load.
+    if (cluster->mode == ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY_NC) {
+        cluster->button->pressed_when_high = 1;
     }
     if (cluster->relay_mode > ZCL_ONOFF_CONFIGURATION_RELAY_MODE_SHORT) {
         cluster->relay_mode = ZCL_ONOFF_CONFIGURATION_RELAY_MODE_SHORT;

@@ -9,6 +9,10 @@ def test_client_and_pm_router_share_deferred_abort_requery():
     code=OTA.read_text(encoding='utf8')
     assert '#if defined(BSEED_MAINS_CLIENT) || defined(BSEED_PM_B28WRPVX)' in code
     assert '#define BSEED_OTA_DEFERRED_REQUERY' in code
+    # TS0726 dimmer Router: the Makefile turns DEVICE_CONFIG_GUARD into this macro.
+    assert 'defined(DEVICE_CONFIG_GUARD_BSEED_TS0726_3GANG)' in code
+    assert '-DDEVICE_CONFIG_GUARD_$(DEVICE_CONFIG_GUARD)' in (ROOT/'src/telink/Makefile').read_text(encoding='utf8')
+    assert 'DEVICE_CONFIG_GUARD=BSEED_TS0726_3GANG' in (ROOT/'make_scripts/build_bseed_ts0726_v8.sh').read_text(encoding='utf8')
     assert code.count('#ifdef BSEED_OTA_DEFERRED_REQUERY') >= 4
     assert 'hal_tasks_init(&ota_abort_query_retry_task)' in code
     assert 'hal_tasks_unschedule(&ota_abort_query_retry_task)' in code

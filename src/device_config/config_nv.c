@@ -49,6 +49,72 @@ static bool config_digits_only(const uint8_t *data, uint16_t start,
     return true;
 }
 
+#ifdef DEVICE_MIGRATION_FROM_CONFIG
+
+/* Next token that names hardware. Option tokens (D<ms> debounce, SLP) are
+ * skipped and level suffixes (pull on S, inversion on L, and on I when
+ * trim_inversion) are trimmed. Tokens 0/1 (identity) stay whole. */
+static bool config_next_pin_token(const uint8_t *data, uint16_t size,
+                                  uint16_t *pos, uint8_t *index,
+                                  const uint8_t **token, uint16_t *len,
+                                  bool trim_inversion) {
+    while (*pos < size) {
+        uint16_t start = *pos;
+        while (*pos < size && data[*pos] != ';') {
+            (*pos)++;
+        }
+        uint16_t n = *pos - start;
+        if (*pos < size) {
+            (*pos)++;
+        }
+        if ((*index)++ >= 2) {
+            if ((n == 3 && memcmp(&data[start], "SLP", 3) == 0) ||
+                (n >= 2 && data[start] == 'D' &&
+                 config_digits_only(data, start + 1, n - 1))) {
+                continue;
+            }
+            if (n > 3 && (data[start] == 'S' || data[start] == 'L' ||
+                          (trim_inversion && data[start] == 'I'))) {
+                n = 3;
+            }
+        }
+        *token = &data[start];
+        *len   = n;
+        return true;
+    }
+    return false;
+}
+
+bool config_same_pin_map(const uint8_t *data, uint16_t size,
+                         const char *reference, bool trim_inversion) {
+    const uint8_t *ref      = (const uint8_t *)reference;
+    uint16_t       ref_size = (uint16_t)strlen(reference);
+    uint16_t       pos = 0, ref_pos = 0;
+    uint8_t        index = 0, ref_index = 0;
+
+    for (;;) {
+        const uint8_t *a, *b;
+        uint16_t       a_len, b_len;
+        bool           has_a = config_next_pin_token(data, size, &pos, &index,
+                                                     &a, &a_len,
+                                                     trim_inversion);
+        bool has_b = config_next_pin_token(ref, ref_size, &ref_pos,
+                                           &ref_index, &b, &b_len,
+                                           trim_inversion);
+        if (has_a != has_b) {
+            return false;
+        }
+        if (!has_a) {
+            return true;
+        }
+        if (a_len != b_len || memcmp(a, b, a_len) != 0) {
+            return false;
+        }
+    }
+}
+
+#endif
+
 static bool config_decimal_fits(const uint8_t *data, uint16_t start,
                                 uint16_t len, uint32_t max_value) {
     if (!config_digits_only(data, start, len)) {
@@ -670,6 +736,24 @@ bool device_config_is_valid(const uint8_t *data, uint16_t size) {
     return bseed_ts0726_3gang_config_is_valid(data, size);
 #elif defined(BSEED_PM_B28WRPVX) || defined(DEVICE_CONFIG_GUARD_BSEED_TS011F_NONPM)
     return bseed_socket_board_config_is_valid(data, size);
+#else
+    return true;
+#endif
+}
+
+bool device_config_commit_is_safe(const uint8_t *data, uint16_t size) {
+    if (!device_config_is_valid(data, size)) {
+        return false;
+    }
+#if defined(DEVICE_CONFIG_GUARD_BSEED_TS0726_3GANG) && \
+    defined(DEVICE_MIGRATION_FROM_CONFIG)
+    /* The migration blocks init on any other pin map under its marker, so
+     * committing one would boot-loop. Swapped I tokens IC2/IC3 drive mains:
+     * inverting them is a different map. Boot still parses older maps. */
+    return config_same_pin_map(data, size,
+                               STRINGIFY(DEVICE_MIGRATION_TO_CONFIG), true) ||
+           config_same_pin_map(data, size,
+                               STRINGIFY(DEVICE_MIGRATION_FROM_CONFIG), false);
 #else
     return true;
 #endif

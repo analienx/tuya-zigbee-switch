@@ -51,19 +51,29 @@ void led_on(led_t *led) {
     led_drive(led, 1);
     led->on = 1;
     led->blink_times_left = 0;
+    led->blink_restore_on = 0;
 }
 
 void led_off(led_t *led) {
     led_drive(led, 0);
     led->on = 0;
     led->blink_times_left = 0;
+    led->blink_restore_on = 0;
 }
 
 static void led_blink_handler(void *arg) {
     led_t *led = (led_t *)arg;
 
-    if (led->blink_times_left == 0)
+    if (led->blink_times_left == 0) {
+        // A finite blink that ran to completion hands a steady-ON LED back
+        // lit; led_on()/led_off() clear the flag when an owner takes over.
+        if (led->blink_restore_on) {
+            led->blink_restore_on = 0;
+            led->on = 1;
+            led_drive(led, 1);
+        }
         return;
+    }
 
     if (led->on) {
         led->on = 0;
@@ -97,6 +107,9 @@ void led_blink(led_t *led, uint16_t on_time_ms, uint16_t off_time_ms,
     if (led->blink_task.handler == led_blink_handler)
         hal_tasks_unschedule(&led->blink_task);
 
+    // A new blink in the previous one's final off phase keeps its restore.
+    led->blink_restore_on = (led->blink_restore_on || led->on) &&
+                            times != LED_BLINK_FOREVER;
     led_drive(led, 1);
     led->on = 1;
     led->blink_times_left   = times;
