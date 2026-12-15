@@ -21,7 +21,7 @@ a local time and the relay action in Zigbee2MQTT.
 | Router `1.2.5-bseedr25` | Router `1.1.3-bseedr22` |
 | Mains Client `1.2.5-bseedcli28` | Mains Client `1.1.3-bseedc20` |
 
-The PM protection-audit candidates `1.2.5-bseedr26` / `1.2.5-bseedcli29` and the 7-day autonomous [PM incident recorder](docs/bseed_pm_incident_recorder.md) candidates `1.2.5-bseedr28` / `1.2.5-bseedcli31`, and their successors `1.2.5-bseedr29` / `1.2.5-bseedcli32` and non-PM `1.1.3-bseedr23` / `1.1.3-bseedc21` (dimmer-audit fixes, PR #197; PM also incident-journal fixes; unsealed), are not public and await hardware acceptance.
+The PM protection-audit candidates `1.2.5-bseedr26` / `1.2.5-bseedcli29` and the 7-day autonomous [PM incident recorder](docs/bseed_pm_incident_recorder.md) candidates `1.2.5-bseedr28` / `1.2.5-bseedcli31`, and their successors `1.2.5-bseedr29` / `1.2.5-bseedcli32` and non-PM `1.1.3-bseedr23` / `1.1.3-bseedc21` (dimmer-audit fixes, PR #197; PM also incident-journal fixes; sealed), are not public and await hardware acceptance.
 
 - **No Home Assistant automation required for execution:** after clock synchronization,
   the socket runs its saved schedule locally, with up to 18 hours of clock holdover
