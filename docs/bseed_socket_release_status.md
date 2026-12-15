@@ -44,14 +44,10 @@ Send `{"relay_schedule":[]}` to disable scheduling. Each entry must have a uniqu
 <!-- current-candidate-matrix:start -->
 | Board | Role | Current candidate | Native FILEVER | OTA image type | Publication / acceptance |
 | --- | --- | --- | --- | ---: | --- |
-| PM TS011F-BS-PM | Router | `1.2.5-bseedr28` | `0x1205302A` | 43556 | 7-day incident recorder & protection audit candidate · not public · hardware acceptance pending |
-| PM TS011F-BS-PM | mains Client | `1.2.5-bseedcli31` | `0x1205302A` | 65024 | 7-day incident recorder & protection audit candidate · not public · hardware acceptance pending |
-| non-PM TS011F-BS | Router | `1.1.3-bseedr22` | `0x11023021` | 43555 | Sealed 2026-12-02 from exact-SHA CI at `0fcf510b` (PR #177) · not public · hardware acceptance pending |
-| non-PM TS011F-BS | mains Client | `1.1.3-bseedc20` | `0x11023021` | 65026 | Sealed 2026-12-02 from exact-SHA CI at `0fcf510b` (PR #177) · not public · hardware acceptance pending |
-| PM TS011F-BS-PM | Router | `1.2.5-bseedr29` | `0x1205302B` | 43556 | Allocated 2026-12-15 for the shared dimmer-audit fixes (PR #197) · unsealed · not public |
-| PM TS011F-BS-PM | mains Client | `1.2.5-bseedcli32` | `0x1205302B` | 65024 | Allocated 2026-12-15 for the shared dimmer-audit fixes (PR #197) · unsealed · not public |
-| non-PM TS011F-BS | Router | `1.1.3-bseedr23` | `0x11023022` | 43555 | Allocated 2026-12-15 for the shared dimmer-audit fixes (PR #197) · unsealed · not public |
-| non-PM TS011F-BS | mains Client | `1.1.3-bseedc21` | `0x11023022` | 65026 | Allocated 2026-12-15 for the shared dimmer-audit fixes (PR #197) · unsealed · not public |
+| PM TS011F-BS-PM | Router | `1.2.5-bseedr29` | `0x1205302B` | 43556 | Allocated 2026-12-15 for the shared dimmer-audit fixes (PR #197), superseding sealed r28 · unsealed · not public |
+| PM TS011F-BS-PM | mains Client | `1.2.5-bseedcli32` | `0x1205302B` | 65024 | Allocated 2026-12-15 for the shared dimmer-audit fixes (PR #197), superseding sealed cli31 · unsealed · not public |
+| non-PM TS011F-BS | Router | `1.1.3-bseedr23` | `0x11023022` | 43555 | Allocated 2026-12-15 for the shared dimmer-audit fixes (PR #197), superseding sealed r22 · unsealed · not public |
+| non-PM TS011F-BS | mains Client | `1.1.3-bseedc21` | `0x11023022` | 65026 | Allocated 2026-12-15 for the shared dimmer-audit fixes (PR #197), superseding sealed c20 · unsealed · not public |
 <!-- current-candidate-matrix:end -->
 
 ## Sealed shared-recovery TS011F candidates — 2026-11-14
