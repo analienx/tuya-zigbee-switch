@@ -16,7 +16,6 @@ void overload_protection_init(overload_protection_t *op) {
     op->cfg.hard_current_ma   = OVERLOAD_HARD_CURRENT_MA;
 
     op->alarm            = OVERLOAD_ALARM_NONE;
-    op->trip_reason      = OVERLOAD_ALARM_NONE;
     op->tripped          = 0;
     op->locked_out       = 0;
     op->retry_count      = 0;
@@ -56,7 +55,6 @@ static uint8_t reached(uint32_t now, uint32_t target) {
 static overload_action_t trip(overload_protection_t *op, uint32_t now,
                               overload_alarm_t reason, uint8_t startup_mode) {
     op->tripped          = 1;
-    op->trip_reason      = (uint8_t)reason;
     op->over_since_ms    = 0;
     op->healthy_since_ms = 0;
 

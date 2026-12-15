@@ -321,12 +321,11 @@ static void prepare_empty_active_page(pool_state_t *pool, uint8_t slot,
     put16(pool->active_buf + 4, gen);
 }
 
-static bool flush_pool(pool_state_t *pool, uint32_t now_ms, bool force) {
+static bool flush_pool(pool_state_t *pool, uint32_t now_ms) {
     if (!pool->dirty || pool->active_buf[3] == 0u) {
         return true;
     }
-    if (!force && pool->write_failed &&
-        (uint32_t)(now_ms - pool->last_flush_ms) < 2000u) {
+    if (pool->write_failed && (uint32_t)(now_ms - pool->last_flush_ms) < 2000u) {
         refresh_meta_attr();
         return false;
     }
@@ -494,13 +493,6 @@ static bool should_flush_crit_immediately(incident_type_t type) {
            type == INCIDENT_TYPE_PROTECTION_REARM ||
            type == INCIDENT_TYPE_CONFIG_CHANGED ||
            type == INCIDENT_TYPE_SUMMARY_12H;
-}
-
-/* Records that must not wait out the 2 s retry backoff after a failed write. */
-static bool must_persist_now(incident_type_t type) {
-    return type == INCIDENT_TYPE_CONTROLLED_REBOOT ||
-           type == INCIDENT_TYPE_PROTECTION_TRIP ||
-           type == INCIDENT_TYPE_PROTECTION_LOCKOUT;
 }
 
 static bool can_coalesce_crit(incident_type_t type) {
@@ -874,7 +866,7 @@ void incident_journal_record(uint32_t now_ms, incident_type_t type,
 
     /* If active page is full, flush it if dirty and advance to the next slot. */
     if (count >= INCIDENT_PAGE_RECORDS) {
-        if (!flush_pool(pool, now_ms, must_persist_now(type))) {
+        if (!flush_pool(pool, now_ms)) {
             /* Preserve the dirty page and make the dropped event a sequence gap. */
             if (++g_j.next_seq == 0u) {
                 g_j.next_seq = 1u;
@@ -931,7 +923,7 @@ void incident_journal_record(uint32_t now_ms, incident_type_t type,
         if (should_flush_crit_immediately(type) ||
             (uint32_t)(now_ms - pool->last_flush_ms) >= 2000u ||
             pool->active_buf[3] == INCIDENT_PAGE_RECORDS) {
-            if (!flush_pool(pool, now_ms, must_persist_now(type))) {
+            if (!flush_pool(pool, now_ms)) {
                 return;
             }
             if (type == INCIDENT_TYPE_BOOT ||
@@ -949,7 +941,7 @@ void incident_journal_record(uint32_t now_ms, incident_type_t type,
     } else {
         if (pool->active_buf[3] == INCIDENT_PAGE_RECORDS &&
             (uint32_t)(now_ms - pool->last_flush_ms) >= TRANS_FLUSH_INTERVAL_MS) {
-            (void)flush_pool(pool, now_ms, false);
+            (void)flush_pool(pool, now_ms);
         } else {
             refresh_meta_attr();
         }
@@ -1008,11 +1000,11 @@ void incident_journal_tick(uint32_t now_ms, uint8_t relay_state_byte) {
 
     if (g_j.crit.dirty &&
         (uint32_t)(now_ms - g_j.crit.last_flush_ms) >= 2000u) {
-        (void)flush_pool(&g_j.crit, now_ms, false);
+        (void)flush_pool(&g_j.crit, now_ms);
     }
     if (g_j.trans.dirty &&
         (uint32_t)(now_ms - g_j.trans.last_flush_ms) >= TRANS_FLUSH_INTERVAL_MS) {
-        (void)flush_pool(&g_j.trans, now_ms, false);
+        (void)flush_pool(&g_j.trans, now_ms);
     }
 
     if ((uint32_t)(g_j.uptime_ds - g_j.last_summary_ds) >= SUMMARY_INTERVAL_DS) {
@@ -1064,8 +1056,8 @@ bool incident_journal_prepare_reboot(uint32_t now_ms,
         incident_journal_record(now_ms, INCIDENT_TYPE_CONTROLLED_REBOOT,
                                 INCIDENT_ORIGIN_SYSTEM, relay_state_byte, aux);
     }
-    bool ok_trans = flush_pool(&g_j.trans, now_ms, true);
-    bool ok_crit  = flush_pool(&g_j.crit, now_ms, true);
+    bool ok_trans = flush_pool(&g_j.trans, now_ms);
+    bool ok_crit  = flush_pool(&g_j.crit, now_ms);
     bool ok_meta  = ok_crit && save_meta_nv();
     return ok_trans && ok_crit && ok_meta;
 }

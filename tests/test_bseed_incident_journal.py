@@ -365,26 +365,6 @@ int main(void) {
     decode_record(g_j.trans.active_buf + INCIDENT_PAGE_HEADER_SIZE + 5 * INCIDENT_RECORD_SIZE, &tail);
     assert(tail.type == INCIDENT_TYPE_COMMAND_DENIED && tail.origin == INCIDENT_ORIGIN_SCHEDULE);
     assert(tail.flags & INCIDENT_FLAG_COALESCED);
-
-    /* A trip just after a failed full-page commit retries now instead of being dropped. */
-    while (g_j.crit.active_buf[3] != INCIDENT_PAGE_RECORDS - 1u)
-        incident_journal_record(3000u, INCIDENT_TYPE_CONFIG_CHANGED, INCIDENT_ORIGIN_SYSTEM, 0u, 0u);
-    fail_pages = 1;
-    incident_journal_record(3010u, INCIDENT_TYPE_CONFIG_CHANGED, INCIDENT_ORIGIN_SYSTEM, 0u, 0u);
-    assert(g_j.crit.dirty && g_j.crit.write_failed);
-    fail_pages = 0;
-    uint32_t trip_seq = g_j.next_seq;
-    incident_journal_record(3100u, INCIDENT_TYPE_PROTECTION_TRIP, INCIDENT_ORIGIN_PROTECTION, 0u, 0u);
-    assert(!g_j.crit.dirty && g_j.last_critical.seq == trip_seq);
-    assert(g_j.last_critical.type == INCIDENT_TYPE_PROTECTION_TRIP);
-
-    /* So does a controlled reboot inside the backoff window. */
-    fail_pages = 1;
-    incident_journal_record(3200u, INCIDENT_TYPE_CONFIG_CHANGED, INCIDENT_ORIGIN_SYSTEM, 0u, 0u);
-    assert(g_j.crit.dirty && g_j.crit.write_failed);
-    fail_pages = 0;
-    assert(incident_journal_prepare_reboot(3300u, 0u));
-    assert(!g_j.crit.dirty && g_j.last_critical.type == INCIDENT_TYPE_CONTROLLED_REBOOT);
     return 0;
 }
 '''
@@ -547,9 +527,7 @@ int main(void) {
     assert(g_j.last_critical.type == INCIDENT_TYPE_METER_SATURATED);
     assert(g_j.last_critical.aux == 34567u);
 
-    /* Hard power overload on the last retry -> lockout trip with GPIO OFF verified
-     * inside every NVM write; the record keeps the tripped limit, not 0. */
-    ecluster.overload.retry_count = OVERLOAD_MAX_RETRIES;
+    /* Hard power overload -> protection trip with GPIO OFF verified inside every NVM write! */
     uint32_t trip_seq = g_j.next_seq;
     step_window(&meter, 16000u, 34567u); /* hard CF power + rejected CF1 */
     observing_trip = 1;
@@ -562,7 +540,6 @@ int main(void) {
     decode_record(incident_journal_page_attr + 9, &trip);
     assert(trip.type == INCIDENT_TYPE_PROTECTION_TRIP);
     assert((trip.aux >> 16) == OVERLOAD_HARD_POWER_W && trip.power_w >= OVERLOAD_HARD_POWER_W);
-    assert((trip.aux & 0xFFu) == OVERLOAD_ALARM_LOCKED_OUT && ecluster.overload.locked_out);
 
     /* Local button ON denied while latched -> COMMAND_DENIED with LOCAL_BUTTON origin. */
     incident_journal_set_pending_origin(INCIDENT_ORIGIN_LOCAL_BUTTON);
