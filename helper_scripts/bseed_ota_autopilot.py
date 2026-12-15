@@ -415,6 +415,12 @@ def release_lease(pilot: "Autopilot", authority: str) -> dict[str, Any]:
     lock and lease, matching token, relay restored) still applies."""
     import bseed_socket_migrate as migrate
     try:
+        held = [p for p in migrate.active_leases(pilot.site)
+                if (migrate.read_json(p) or {}).get("ieee") == pilot.profile["ieee"]]
+        if not held and pilot.phase() in INSTALLED:
+            # A re-run after an earlier release: the broker retired the lease and
+            # left the lock installed, so there is nothing left to hold or retire.
+            return pilot.persist("installed", lease_released=True, release_note="no lease held")
         migrate.cmd_release(pilot.site, argparse.Namespace(device=pilot.profile["device"], authority=authority),
                             work=pilot.work)
     except (Exception, SystemExit) as error:  # any failure leaves the lease held and recorded

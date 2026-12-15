@@ -358,6 +358,23 @@ def test_installed_campaign_releases_its_own_slot_with_standing_words(tmp_path, 
     assert request['target'] == str(slot) and request['authority'].startswith('Owner 2026-12-14')
 
 
+
+def test_rerun_after_release_counts_as_released(tmp_path, monkeypatch):
+    pilot, slot, calls = lease_fixture(tmp_path, monkeypatch, 'postflash_candidate')
+    words = 'Owner 2026-12-14: verified build, fresh ~240 V -> accept'
+    assert ap.release_lease(pilot, words)['lease_released'] is True and not slot.exists()
+    again = ap.release_lease(pilot, words)  # run-many retried for a stalled peer
+    assert again['lease_released'] is True and calls == ['plan', 'execute']
+
+
+def test_unverified_campaign_without_lease_is_still_refused(tmp_path, monkeypatch):
+    pilot, slot, calls = lease_fixture(tmp_path, monkeypatch, 'ota_transfer_ok_postflash_unverified')
+    slot.unlink()
+    result = ap.release_lease(pilot, 'Owner 2026-12-14: verified build, fresh ~240 V -> accept')
+    assert result['lease_released'] is False and 'No single network lease' in result['release_refused']
+    assert calls == []
+
+
 def test_unverified_campaign_keeps_its_slot_and_reports_why(tmp_path, monkeypatch):
     pilot, slot, calls = lease_fixture(tmp_path, monkeypatch, 'ota_transfer_ok_postflash_unverified')
     result = ap.release_lease(pilot, 'Owner 2026-12-14: verified build, fresh ~240 V -> accept')
