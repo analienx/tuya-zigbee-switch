@@ -218,6 +218,19 @@ static bool ensure_valid_or_default_power_relay_modes(void) {
     return true;
 }
 
+// The NV size field is unchecked until the parser preflight: bound the scan
+// by the buffer and its NUL, as the exact strcmp classification did.
+static bool config_matches_map(const char *reference, bool trim_inversion) {
+    uint16_t len = 0;
+
+    while (len < sizeof(device_config_str.data) &&
+           device_config_str.data[len] != 0) {
+        len++;
+    }
+    return config_same_pin_map(device_config_str.data, len, reference,
+                               trim_inversion);
+}
+
 #endif // DEVICE_MIGRATION_FROM_CONFIG || DEVICE_MIGRATION_REVERT
 
 #if defined(DEVICE_MIGRATION_FROM_CONFIG) && !defined(DEVICE_MIGRATION_REVERT)
@@ -241,13 +254,11 @@ static device_migration_result_t migrate_swapped_pins_to_canonical(void) {
     // pull, canonical LED inversion) keep the pin map and must not be taken
     // for a foreign config. A fresh migration still needs the exact string.
     const bool is_swapped = (complete || resuming)
-        ? config_same_pin_map(device_config_str.data, device_config_str.size,
-                              DEVICE_MIGRATION_FROM_CONFIG_STR, false)
+        ? config_matches_map(DEVICE_MIGRATION_FROM_CONFIG_STR, false)
         : strcmp((const char *)device_config_str.data,
                  DEVICE_MIGRATION_FROM_CONFIG_STR) == 0;
     const bool is_canonical = (complete || resuming)
-        ? config_same_pin_map(device_config_str.data, device_config_str.size,
-                              DEVICE_MIGRATION_TO_CONFIG_STR, true)
+        ? config_matches_map(DEVICE_MIGRATION_TO_CONFIG_STR, true)
         : strcmp((const char *)device_config_str.data,
                  DEVICE_MIGRATION_TO_CONFIG_STR) == 0;
 
@@ -380,12 +391,10 @@ static device_migration_result_t revert_swapped_pins_migration(void) {
 
     // Option edits keep the pin map (see the forward image); the writes
     // below still restore exact strings.
-    const bool is_swapped = config_same_pin_map(
-        device_config_str.data, device_config_str.size,
-        DEVICE_MIGRATION_FROM_CONFIG_STR, false);
-    const bool is_canonical = config_same_pin_map(
-        device_config_str.data, device_config_str.size,
-        DEVICE_MIGRATION_TO_CONFIG_STR, true);
+    const bool is_swapped =
+        config_matches_map(DEVICE_MIGRATION_FROM_CONFIG_STR, false);
+    const bool is_canonical =
+        config_matches_map(DEVICE_MIGRATION_TO_CONFIG_STR, true);
 
     // FORWARD_COMPLETE + swapped means the pin map is already back to the
     // swapped form; only the safety cleanup is performed (no config write).

@@ -1131,6 +1131,20 @@ def test_forward_resumes_swapped_option_edit(forward_stub: None) -> None:
         assert_forward_complete(device)
 
 
+def test_forward_complete_bounds_a_corrupt_config_size(
+    forward_stub: None,
+) -> None:
+    # A size field past the 128-byte buffer must not widen the pin-map scan
+    # into adjacent RAM and block init; the parser preflight handles it.
+    run_forward_migration()
+    payload = struct.pack("<H", 0x100) + CANONICAL_CONFIG.encode()
+    write_nv(NV_CONFIG_ITEM, payload.ljust(NV_CONFIG_SIZE, b"\x00"))
+
+    with booted() as device:
+        assert device.p.exec("zcl_read 1 0x0000 0xFF00").ok
+        assert read_marker() == MIG_FORWARD_COMPLETE
+
+
 def test_revert_accepts_canonical_option_edit() -> None:
     run_forward_migration()
     seed_config(CANONICAL_OPTION_EDIT)
