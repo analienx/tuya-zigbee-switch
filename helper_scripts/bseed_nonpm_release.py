@@ -6,10 +6,10 @@ from bseed_ota_identity import IdentityError
 RELEASE_DATE = '20261003'
 BOARD = 'OUTLET_BSEED_TS011F'
 CONFIG = 'o1jzcxou;TS011F-BS;LC2;SB4u;RC3;ID2;M;'
-# r22/c20 (weekly schedules) + shared LED/ZCL/relay/switch audit fixes (PR #197).
-ROUTER = dict(role='Router', build='1.1.3-bseedr23', version=0x11023022, type=43555,
+# r23/c21 (audit fixes) + NC switch boot-polarity fix; Router OTA abort requery.
+ROUTER = dict(role='Router', build='1.1.3-bseedr24', version=0x11023023, type=43555,
               artifact='forward.ota', board=BOARD, config=CONFIG, date='20261215')
-CLIENT = dict(role='EndDevice', build='1.1.3-bseedc21', version=0x11023022, type=65026,
+CLIENT = dict(role='EndDevice', build='1.1.3-bseedc22', version=0x11023023, type=65026,
               artifact='forward.ota', board=BOARD, config=CONFIG, date='20261215')
 CANDIDATES = {'router': ROUTER, 'client': CLIENT}
 

@@ -44,11 +44,15 @@ Send `{"relay_schedule":[]}` to disable scheduling. Each entry must have a uniqu
 <!-- current-candidate-matrix:start -->
 | Board | Role | Current candidate | Native FILEVER | OTA image type | Publication / acceptance |
 | --- | --- | --- | --- | ---: | --- |
-| PM TS011F-BS-PM | Router | `1.2.5-bseedr29` | `0x1205302B` | 43556 | Allocated 2026-12-15 for the shared dimmer-audit fixes (PR #197) and the incident-journal fixes, superseding sealed r28 · sealed 2026-12-15 from run 49559635045 at `14b06e51` · not public · hardware acceptance pending |
-| PM TS011F-BS-PM | mains Client | `1.2.5-bseedcli32` | `0x1205302B` | 65024 | Allocated 2026-12-15 for the shared dimmer-audit fixes (PR #197) and the incident-journal fixes, superseding sealed cli31 · sealed 2026-12-15 from run 49559635045 at `14b06e51` · not public · hardware acceptance pending |
-| non-PM TS011F-BS | Router | `1.1.3-bseedr23` | `0x11023022` | 43555 | Allocated 2026-12-15 for the shared dimmer-audit fixes (PR #197), superseding sealed r22 · sealed 2026-12-15 from run 49559635045 at `14b06e51` · not public · hardware acceptance pending |
-| non-PM TS011F-BS | mains Client | `1.1.3-bseedc21` | `0x11023022` | 65026 | Allocated 2026-12-15 for the shared dimmer-audit fixes (PR #197), superseding sealed c20 · sealed 2026-12-15 from run 49559635045 at `14b06e51` · not public · hardware acceptance pending |
+| PM TS011F-BS-PM | Router | `1.2.5-bseedr30` | `0x1205302C` | 43556 | Allocated 2026-12-15 for the NC switch boot-polarity fix, superseding sealed r29 · unsealed · not public · hardware acceptance pending |
+| PM TS011F-BS-PM | mains Client | `1.2.5-bseedcli33` | `0x1205302C` | 65024 | Allocated 2026-12-15 for the NC switch boot-polarity fix, superseding sealed cli32 · unsealed · not public · hardware acceptance pending |
+| non-PM TS011F-BS | Router | `1.1.3-bseedr24` | `0x11023023` | 43555 | Allocated 2026-12-15 for the NC switch boot-polarity fix and the OTA abort requery, superseding sealed r23 · unsealed · not public · hardware acceptance pending |
+| non-PM TS011F-BS | mains Client | `1.1.3-bseedc22` | `0x11023023` | 65026 | Allocated 2026-12-15 for the NC switch boot-polarity fix, superseding sealed c21 · unsealed · not public · hardware acceptance pending |
 <!-- current-candidate-matrix:end -->
+
+## Sealed dimmer-audit candidates — 2026-12-15
+
+PM `1.2.5-bseedr29` / `1.2.5-bseedcli32` (`0x1205302B`) and non-PM `1.1.3-bseedr23` / `1.1.3-bseedc21` (`0x11023022`) carry the shared dimmer-audit fixes (PR #197); the PM images also carry the incident-journal fixes. Sealed from run 49559635045 at `14b06e51`. Not public; same-role canaries in progress, hardware acceptance pending. Sockets use normally-open buttons, so the NC boot-polarity fix in r30/cli33/r24/c22 does not change their behaviour.
 
 ## Sealed shared-recovery TS011F candidates — 2026-11-14
 

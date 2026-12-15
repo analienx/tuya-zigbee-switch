@@ -89,9 +89,10 @@ void telink_zigbee_hal_request_ota_query(void) {
 #endif
 
 /* The shared-OTA-timer abort race is role independent; the TS0726 dimmer
- * Router needs it as much as the sockets. */
+ * and non-PM Routers need it as much as the PM sockets and Clients. */
 #if defined(BSEED_MAINS_CLIENT) || defined(BSEED_PM_B28WRPVX) || \
-    defined(DEVICE_CONFIG_GUARD_BSEED_TS0726_3GANG)
+    defined(DEVICE_CONFIG_GUARD_BSEED_TS0726_3GANG) ||           \
+    defined(DEVICE_CONFIG_GUARD_BSEED_TS011F_NONPM)
 #define BSEED_OTA_DEFERRED_REQUERY    1
 #endif
 

@@ -631,9 +631,12 @@ void switch_cluster_load_attrs_from_nv(zigbee_switch_cluster *cluster) {
     if (cluster->mode > ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY_NC) {
         cluster->mode = ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_TOGGLE;
     }
-    // A written NC mode set this polarity; btn_init() runs after this load.
+    // A written NC mode sets this polarity. btn_init() already latched the
+    // contact under the config polarity, so re-latch it as btn_init() does.
     if (cluster->mode == ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY_NC) {
         cluster->button->pressed_when_high = 1;
+        cluster->button->pressed           = cluster->button->debounce_last_state == 1;
+        cluster->button->long_pressed      = cluster->button->pressed;
     }
     if (cluster->relay_mode > ZCL_ONOFF_CONFIGURATION_RELAY_MODE_SHORT) {
         cluster->relay_mode = ZCL_ONOFF_CONFIGURATION_RELAY_MODE_SHORT;

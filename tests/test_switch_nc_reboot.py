@@ -90,3 +90,23 @@ def test_mode_rewrite_keeps_a_press_in_progress() -> None:
 
         d.release_button(PIN)
         assert d.zcl_switch_get_multistate_value(SWITCH_EP) == "0"
+
+
+def test_nc_contact_closed_at_boot_takes_the_first_press() -> None:
+    # A pull-down pin boots low: an NC switch resting closed to ground.
+    config = DEVICE_CONFIG.replace("SA0u", "SA0d")
+    with StubProc(device_config=config) as proc:
+        Device(proc).zcl_switch_mode_set(
+            SWITCH_EP, ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY_NC)
+
+    with StubProc(device_config=config) as proc:
+        d = Device(proc)
+        assert d.zcl_switch_get_multistate_value(SWITCH_EP) == "0"
+
+        # btn_init() ran before the NV load; under the config polarity it
+        # latched this resting contact as pressed and dropped this press.
+        d.release_button(PIN)  # high: pressed under NC
+        assert d.zcl_switch_get_multistate_value(SWITCH_EP) == "1"
+
+        d.press_button(PIN)  # low: released
+        assert d.zcl_switch_get_multistate_value(SWITCH_EP) == "0"
