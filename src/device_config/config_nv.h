@@ -55,6 +55,13 @@ bool device_config_resources_are_safe(const uint8_t *data, uint16_t size);
 // compiled default in RAM without overwriting the suspect NVM.
 bool device_config_prepare_for_parse(void);
 
+#ifdef DEVICE_MIGRATION_FROM_CONFIG
+// True when `data` differs from `reference` only by option tokens (D<ms>,
+// SLP) or level suffixes (pull, inversion), i.e. drives the same pins.
+bool config_same_pin_map(const uint8_t *data, uint16_t size,
+                         const char *reference);
+#endif
+
 void handle_version_changes();
 
 #endif

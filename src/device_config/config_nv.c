@@ -49,6 +49,68 @@ static bool config_digits_only(const uint8_t *data, uint16_t start,
     return true;
 }
 
+#ifdef DEVICE_MIGRATION_FROM_CONFIG
+/* Next token that names hardware. Option tokens (D<ms> debounce, SLP) are
+ * skipped and level suffixes (pull on S, inversion on L/I) are trimmed: none
+ * of them changes which pin drives mains. Tokens 0/1 (identity) stay whole. */
+static bool config_next_pin_token(const uint8_t *data, uint16_t size,
+                                  uint16_t *pos, uint8_t *index,
+                                  const uint8_t **token, uint16_t *len) {
+    while (*pos < size) {
+        uint16_t start = *pos;
+        while (*pos < size && data[*pos] != ';') {
+            (*pos)++;
+        }
+        uint16_t n = *pos - start;
+        if (*pos < size) {
+            (*pos)++;
+        }
+        if ((*index)++ >= 2) {
+            if ((n == 3 && memcmp(&data[start], "SLP", 3) == 0) ||
+                (n >= 2 && data[start] == 'D' &&
+                 config_digits_only(data, start + 1, n - 1))) {
+                continue;
+            }
+            if (n > 3 && (data[start] == 'S' || data[start] == 'L' ||
+                          data[start] == 'I')) {
+                n = 3;
+            }
+        }
+        *token = &data[start];
+        *len   = n;
+        return true;
+    }
+    return false;
+}
+
+bool config_same_pin_map(const uint8_t *data, uint16_t size,
+                         const char *reference) {
+    const uint8_t *ref      = (const uint8_t *)reference;
+    uint16_t       ref_size = (uint16_t)strlen(reference);
+    uint16_t       pos = 0, ref_pos = 0;
+    uint8_t        index = 0, ref_index = 0;
+
+    for (;;) {
+        const uint8_t *a, *b;
+        uint16_t       a_len, b_len;
+        bool           has_a = config_next_pin_token(data, size, &pos, &index,
+                                                     &a, &a_len);
+        bool           has_b = config_next_pin_token(ref, ref_size, &ref_pos,
+                                                     &ref_index, &b, &b_len);
+        if (has_a != has_b) {
+            return false;
+        }
+        if (!has_a) {
+            return true;
+        }
+        if (a_len != b_len || memcmp(a, b, a_len) != 0) {
+            return false;
+        }
+    }
+}
+
+#endif
+
 static bool config_decimal_fits(const uint8_t *data, uint16_t start,
                                 uint16_t len, uint32_t max_value) {
     if (!config_digits_only(data, start, len)) {
@@ -565,8 +627,25 @@ static bool bseed_digits_only(const uint8_t *data, uint16_t start,
     return config_digits_only(data, start, len);
 }
 
+#ifdef DEVICE_MIGRATION_FROM_CONFIG
+#ifndef STRINGIFY
+#define _STRINGIFY(x)    #x
+#define STRINGIFY(x)     _STRINGIFY(x)
+#endif
+#endif
+
 static bool bseed_ts0726_3gang_config_is_valid(const uint8_t *data,
                                                uint16_t size) {
+#ifdef DEVICE_MIGRATION_FROM_CONFIG
+    /* The completed migration blocks init on any other pin map, so approving
+     * one here would commit a permanent boot loop. */
+    if (!config_same_pin_map(data, size,
+                             STRINGIFY(DEVICE_MIGRATION_TO_CONFIG)) &&
+        !config_same_pin_map(data, size,
+                             STRINGIFY(DEVICE_MIGRATION_FROM_CONFIG))) {
+        return false;
+    }
+#endif
     uint8_t  network_count   = 0;
     uint8_t  switch_count    = 0;
     uint8_t  relay_count     = 0;

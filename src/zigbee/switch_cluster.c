@@ -416,6 +416,11 @@ void switch_cluster_on_button_release(zigbee_switch_cluster *cluster) {
         return;
     }
 
+    if (cluster->multistate_state == MULTISTATE_NOT_PRESSED) {
+        // Release of a press never seen (held since boot, see btn_init()).
+        return;
+    }
+
     if (cluster->multistate_state != MULTISTATE_LONG_PRESS) {
         if (cluster->relay_mode == ZCL_ONOFF_CONFIGURATION_RELAY_MODE_SHORT) {
             switch_cluster_relay_action_on(cluster);
@@ -526,12 +531,17 @@ void switch_cluster_on_write_attr(zigbee_switch_cluster *cluster,
         }
     }
     if (attribute_id == ZCL_ATTR_ONOFF_CONFIGURATION_SWITCH_MODE) {
-        synchronize_multistate_state(cluster);
-        if (cluster->mode == ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY_NC) {
-            cluster->button->pressed_when_high = 1;
-        } else {
-            cluster->button->pressed_when_high = 0;
+        button_t *button = cluster->button;
+        uint8_t   pressed_when_high =
+            cluster->mode == ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY_NC;
+        if (button->pressed_when_high != pressed_when_high) {
+            // Re-read the settled level under the new polarity, as btn_init
+            // does, so the flip itself is not reported as a press.
+            button->pressed_when_high = pressed_when_high;
+            button->pressed      = button->debounce_last_state == pressed_when_high;
+            button->long_pressed = button->pressed;
         }
+        synchronize_multistate_state(cluster);
     }
     switch_cluster_store_attrs_to_nv(cluster);
 }
@@ -620,6 +630,10 @@ void switch_cluster_load_attrs_from_nv(zigbee_switch_cluster *cluster) {
     }
     if (cluster->mode > ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY_NC) {
         cluster->mode = ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_TOGGLE;
+    }
+    // A written NC mode set this polarity; btn_init() runs after this load.
+    if (cluster->mode == ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY_NC) {
+        cluster->button->pressed_when_high = 1;
     }
     if (cluster->relay_mode > ZCL_ONOFF_CONFIGURATION_RELAY_MODE_SHORT) {
         cluster->relay_mode = ZCL_ONOFF_CONFIGURATION_RELAY_MODE_SHORT;

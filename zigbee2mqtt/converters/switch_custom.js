@@ -331,7 +331,7 @@ const romasku = {
         enumLookup({
             name,
             endpointName,
-            lookup: { press_start: 1, short_press: 3, long_press: 2},
+            lookup: { disabled: 0, press_start: 1, short_press: 3, long_press: 2},
             cluster: "genOnOffSwitchCfg",
             attribute: { ID: 0xff05, type: 0x30 }, // Enum8
             label: "Bound-device trigger",

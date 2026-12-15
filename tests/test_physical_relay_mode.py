@@ -125,3 +125,18 @@ def test_detached_on_mode_survives_reboot() -> None:
         )
         assert device.zcl_relay_get(RELAY_ENDPOINT) == "0"
         assert device.get_gpio(RELAY_PIN, refresh=True)
+
+
+def test_invalid_mode_write_keeps_detached_on_powered(device: Device) -> None:
+    set_physical_mode(device, ZCL_ONOFF_PHYSICAL_RELAY_MODE_DETACHED_ON)
+    assert device.zcl_relay_get(RELAY_ENDPOINT) == "0"
+
+    # Out-of-range enum: previously coerced to ATTACHED, cutting the bulb.
+    set_physical_mode(device, 3)
+
+    assert device.get_gpio(RELAY_PIN, refresh=True)
+    assert int(
+        device.read_zigbee_attr(
+            RELAY_ENDPOINT, ZCL_CLUSTER_ON_OFF, ZCL_ATTR_ONOFF_PHYSICAL_RELAY_MODE
+        )
+    ) == ZCL_ONOFF_PHYSICAL_RELAY_MODE_DETACHED_ON

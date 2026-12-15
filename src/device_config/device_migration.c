@@ -240,8 +240,12 @@ static device_migration_result_t migrate_swapped_pins_to_canonical(void) {
 
     if (marker == MARKER_VALID && state == MIG_STATE_FORWARD_COMPLETE) {
         // Completed-state invariant: never trust historical state - the
-        // CURRENT config decides which side is mains right now.
-        if (is_canonical) {
+        // CURRENT config decides which side is mains right now. Option edits
+        // the commit guard accepts (debounce, SLP, pull, inversion) keep the
+        // pin map, so they must not be mistaken for a foreign config.
+        if (config_same_pin_map(device_config_str.data,
+                                device_config_str.size,
+                                DEVICE_MIGRATION_TO_CONFIG_STR)) {
             // Migration established DETACHED_ON as the safe default, but the
             // physical-policy attribute is a real persisted user setting.
             // Preserve any valid mode; repair only missing/corrupt slots.
@@ -250,7 +254,9 @@ static device_migration_result_t migrate_swapped_pins_to_canonical(void) {
                        "physical policy; blocking init\r\n");
                 return DEVICE_MIGRATION_BLOCK_INIT;
             }
-        } else if (is_swapped) {
+        } else if (config_same_pin_map(device_config_str.data,
+                                       device_config_str.size,
+                                       DEVICE_MIGRATION_FROM_CONFIG_STR)) {
             // LEFT/MIDDLE mains is the indicator side again: MANUAL + ON must
             // be re-proven. RIGHT remains a real relay under both maps, so the
             // three-channel permanent-power policy must also be re-proven.

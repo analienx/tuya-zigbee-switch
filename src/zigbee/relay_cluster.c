@@ -503,8 +503,10 @@ void relay_cluster_on_write_attr(zigbee_relay_cluster *cluster,
 #endif
         if (cluster->physical_relay_mode >
             ZCL_ONOFF_PHYSICAL_RELAY_MODE_DETACHED_OFF) {
-            cluster->physical_relay_mode =
-                ZCL_ONOFF_PHYSICAL_RELAY_MODE_ATTACHED;
+            // Keep the committed mode: coercing to ATTACHED would cut mains
+            // to a DETACHED_ON smart bulb whose virtual state is OFF.
+            relay_cluster_load_physical_mode_from_nv(cluster);
+            return;
         }
         relay_cluster_apply_physical_mode(cluster);
         relay_cluster_store_physical_mode_to_nv(cluster);
