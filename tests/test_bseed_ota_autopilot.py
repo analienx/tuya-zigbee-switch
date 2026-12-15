@@ -365,6 +365,30 @@ def test_unverified_campaign_keeps_its_slot_and_reports_why(tmp_path, monkeypatc
     assert 'postflash_candidate' in result['release_refused'] and calls == [] and slot.exists()
 
 
+def test_unexpected_release_error_is_recorded_not_raised(tmp_path, monkeypatch):
+    import bseed_socket_migrate as migrate
+    pilot, slot, _calls = lease_fixture(tmp_path, monkeypatch, 'postflash_candidate')
+    def broken(*_args, **_kwargs):
+        raise OSError('relay record unreadable')
+    monkeypatch.setattr(migrate, 'cmd_release', broken)
+    result = ap.release_lease(pilot, 'Owner 2026-12-14: verified build, fresh ~240 V -> accept')
+    assert result['lease_released'] is False and 'OSError' in result['release_refused'] and slot.exists()
+
+
+def test_run_many_fails_while_an_asked_release_is_held(monkeypatch):
+    rows = [{'device': 'A', 'state': 'installed', 'lease_released': True},
+            {'device': 'B', 'state': 'installed', 'lease_released': False}]
+    monkeypatch.setattr(ap, 'run_many', lambda *_args, **_kwargs: rows)
+    plain = ['run-many', '--profile', 'a.json', '--confirm-ieee', IEEE]
+    asked = [*plain, '--site', 's.json', '--release-authority', 'owner words']
+    assert ap.main(asked) == 2
+    rows[1]['lease_released'] = None  # the child crashed before recording a release
+    assert ap.main(asked) == 2
+    assert ap.main(plain) == 0  # no release asked: installed is enough
+    rows[1]['lease_released'] = True
+    assert ap.main(asked) == 0
+
+
 def test_release_authority_requires_a_site():
     with pytest.raises(SystemExit, match='needs --site'):
         ap.main(['run', '--profile', 'p.json', '--confirm-ieee', IEEE, '--release-authority', 'owner words'])

@@ -40,11 +40,12 @@ def settings_snapshot(record):
 
 
 def settings_drift(baseline, current):
-    """Changed settings; baselines saved before a runtime value was excluded still compare."""
+    """Changed settings; snapshots saved before a runtime value was excluded still compare."""
     if not isinstance(baseline, dict):raise ValueError('Baseline must be a settings dictionary')
-    old={k:_settings(k,v) if isinstance(v,dict) else v for k,v in baseline.items()}
-    return {k:{'previous':value,'current':current.get(k,'MISSING')}
-            for k,value in old.items() if value!={} and current.get(k)!=value}
+    old,new=({k:_settings(k,v) if isinstance(v,dict) else v for k,v in s.items()}
+             for s in (baseline,current))
+    return {k:{'previous':value,'current':new.get(k,'MISSING')}
+            for k,value in old.items() if value!={} and new.get(k)!=value}
 
 
 def check_persisted(record, ieee, build, role, coordinator):

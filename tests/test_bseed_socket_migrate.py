@@ -293,6 +293,51 @@ def test_queue_refills_one_slot_while_other_transfers_keep_running(tmp_path, mon
     assert all(event.is_set() for event in started.values())
 
 
+def test_queue_defers_unanswered_topology_and_releases_despite_a_failed_peer(tmp_path, monkeypatch):
+    args = SimpleNamespace(lease_wait_seconds=15)
+    addresses = {device: f'0x{idx:016x}' for idx, device in enumerate('AB', start=1)}
+    started = {device: Event() for device in addresses}
+    targets = [
+        (SimpleNamespace(device=device), tmp_path, dict(
+            device=device, ieee=ieee, preflash_role='EndDevice', postflash_role='EndDevice',
+            parallel_ota_max=2, concurrent_ota_ieees=list(set(addresses.values()) - {ieee})), False)
+        for device, ieee in addresses.items()
+    ]
+    publications = {}
+    for target in targets:
+        published = Future()
+        published.set_result(0)
+        publications[published] = target
+    topology_calls, released = [], []
+
+    def topology(_site, wave, peers):
+        topology_calls.append(wave[0][0].device)
+        if len(topology_calls) == 1:
+            raise mig.Refused('A: live neighbor table unavailable')
+
+    def run(_site, _args, target):
+        started[target[0].device].set()
+        if target[0].device == 'A':
+            assert started['B'].wait(5)
+        return 0
+
+    def candidate(target):
+        if target[0].device == 'A':
+            raise mig.Refused('A: no exact postflash candidate')
+
+    monkeypatch.setattr(mig, 'queue_owners', lambda _site: {})
+    monkeypatch.setattr(mig, 'check_parallel_topology', topology)
+    monkeypatch.setattr(mig, 'check_queue_candidate', candidate)
+    monkeypatch.setattr(mig, 'release_queue_candidates',
+                        lambda _site, _args, wave: released.append(wave[0][0].device) or True)
+    monkeypatch.setattr(mig, 'run_queue_target', run)
+    monkeypatch.setattr(mig, 'QUEUE_STAGGER_SECONDS', 0)
+    monkeypatch.setattr(mig, 'QUEUE_POLL_SECONDS', 0.01)
+    monkeypatch.setattr(mig, 'QUEUE_TOPOLOGY_RETRY_SECONDS', 0)
+    assert mig.run_rolling_queue({}, args, targets, publications) == 2
+    assert topology_calls == ['B', 'B'] and released == ['B']
+
+
 def test_mixed_queue_does_not_publish_if_one_role_plan_is_refused(monkeypatch):
     args = SimpleNamespace(target=['A=router', 'B=client'], device=None, to=None, max_resumes=3)
     def prepare(_site, target):

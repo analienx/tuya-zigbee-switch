@@ -71,6 +71,8 @@ FAILED_PHASES = ('update_error', 'update_timeout_or_unconfirmed')
 PLAN_RADIO = threading.Lock()
 QUEUE_POLL_SECONDS = 5
 QUEUE_STAGGER_SECONDS = 20
+# Re-read busy Routers' neighbor tables at most this often while a target waits.
+QUEUE_TOPOLOGY_RETRY_SECONDS = 60
 SSH_OPTIONS = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8',
                '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=2']
 PUBLISH_TIMEOUT = 60
@@ -913,20 +915,26 @@ def run_rolling_queue(site, args, pending, publications):
     result = 0
     next_start = 0
     waiting_since = None
+    topology_retry_at = {}
     with ThreadPoolExecutor(max_workers=MAX_SLOTS) as transfers:
         while remaining or running or publications:
             for future, target in list(running.items()):
                 if not future.done():
                     continue
                 del running[future]
-                code = future.result()
-                if code:
-                    result = code
-                    stopped = True
-                    continue
-                check_queue_candidate(target)
-                if not release_queue_candidates(site, args, [target]):
-                    stopped = True
+                # One target's failure must not skip verifying and releasing the others.
+                try:
+                    code = future.result()
+                    if not code:
+                        check_queue_candidate(target)
+                        if not release_queue_candidates(site, args, [target]):
+                            stopped = True
+                        continue
+                except (OSError, ValueError, subprocess.SubprocessError, SystemExit) as error:
+                    print('QUEUE_TARGET_FAILED', target[0].device, str(error), flush=True)
+                    code = 2
+                result = code
+                stopped = True
 
             for future, target in list(publications.items()):
                 if not future.done():
@@ -955,6 +963,8 @@ def run_rolling_queue(site, args, pending, publications):
                             break
                         continue
                     waiting_for_slot = True
+                    if time.monotonic() < topology_retry_at.get(target[0].device, 0):
+                        continue
                     try:
                         owners = queue_owners(site)
                     except FileNotFoundError:
@@ -962,7 +972,17 @@ def run_rolling_queue(site, args, pending, publications):
                     if owners is None:
                         break  # serialized coordinator role recovery
                     peers = queue_peer_names(target, owners, running.values())
-                    if peers is None or (peers and check_parallel_topology(site, [target], peers)):
+                    conflict = None
+                    if peers:
+                        try:
+                            conflict = check_parallel_topology(site, [target], peers)
+                        except (ValueError, OSError) as error:  # e.g. a busy Router did not answer
+                            conflict = str(error)
+                    if peers is None or conflict:
+                        if conflict:
+                            print('QUEUE_TOPOLOGY_DEFER', target[0].device, conflict, flush=True)
+                            topology_retry_at[target[0].device] = (
+                                time.monotonic() + QUEUE_TOPOLOGY_RETRY_SECONDS)
                         if transition:
                             break
                         continue
