@@ -116,7 +116,8 @@ def test_private_index_uses_both_board_filters_and_exact_legacy_version(router_c
     {'manufacturer': 'gzggw2ia'},  # Same old OTA image type, different hardware.
     {'manufacturer': 'mtnpt6ws', 'model': 'TS0002-AVB'},
     {'postflash_role': 'EndDevice'},
-    {'preflash_build': '1.1.2-av1r1'},  # Reject OTA to the version already installed.
+    # Reject OTA to the version already installed.
+    {'preflash_build': release.candidate('1g-router', release.load_registry())['build']},
     {'file_version': release.LEGACY_VERSION},
     {'force_test_transition': True},
     {'auto_relay_off': True},
