@@ -94,6 +94,10 @@ bseed/pm-matrix:
 bseed/router-pair:
 	$(PYTHON) helper_scripts/bseed_router_pair_contract.py
 
+.PHONY: avatto/matrix
+avatto/matrix:
+	$(PYTHON) helper_scripts/avatto_release.py build $(AVATTO_VARIANT)
+
 # Offline OTA identity gate: every checked-in BSEED image must match the
 # released-identity registry (no relabels, monotonic versions, strings match).
 bseed/identity-gate:
