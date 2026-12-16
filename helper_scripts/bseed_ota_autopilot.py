@@ -498,7 +498,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--max-stagnant", type=int, default=2)
     run.add_argument("--step-retries", type=int, default=2)
     run.add_argument("--step-retry-seconds", type=float, default=30)
-    run.add_argument("--postflash-retries", type=int, default=2)
+    run.add_argument("--postflash-retries", type=int, default=4)
     run.add_argument("--site", help="private site.json: lets the autopilot re-publish a missing image")
     run.add_argument("--release-authority", help="owner's standing acceptance words: retire the lease once installed (needs --site)")
     run.add_argument("--min-gain", type=float, default=0.5)

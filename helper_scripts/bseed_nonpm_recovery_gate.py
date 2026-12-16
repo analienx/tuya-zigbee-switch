@@ -7,6 +7,8 @@ import hashlib
 import json
 from pathlib import Path
 
+from bseed_ota_identity import DEFAULT_REGISTRY as SEALED_REGISTRY
+
 ROOT = Path(__file__).resolve().parents[1]
 METHOD = 'TLSR8258-SWire'
 BEDROOM_DEVICE = 'BedroomSocketCabinetRight'
@@ -87,44 +89,46 @@ PARALLEL_20261120_COMMON = {
 }
 
 
-# Owner-authorized 2026-12-16 ("Grant both", answering whether to add exact
-# operator-risk grants for WRSocketEntrance r21 -> r23 and BedroomSocketBalcony
-# c19 -> c21 without SWire readbacks, accepting the socket's loss). ONE
-# sequential same-role OTA per device with the sealed 14b06e51 image. Not a
-# recovery method, not fleet approval and not hardware acceptance. The relay
-# baseline is the campaign's live one; the load gate above still applies.
-OWNER_RISK_20261216_CANDIDATES = (
-    {
-        'device': 'WRSocketEntrance', 'ieee': '0xa4c1387b13e9436d',
-        'preflash_role': 'Router', 'postflash_role': 'Router',
-        'preflash_build': '1.1.3-bseedr21', 'postflash_build': '1.1.3-bseedr23',
-        'sha256': '956c9d087bc56ce37fddc2c40ea97a86859b06d81912482934a5dae65ca388e8',
-    },
-    {
-        'device': 'BedroomSocketBalcony', 'ieee': '0xa4c138ac993cc245',
-        'preflash_role': 'EndDevice', 'postflash_role': 'EndDevice',
-        'preflash_build': '1.1.3-bseedc19', 'postflash_build': '1.1.3-bseedc21',
-        'sha256': 'eba9911ac54482cfdc5556113837dfd92c25fb212869513da11245a5a3c46bca',
-    },
-)
-OWNER_RISK_20261216_COMMON = {
-    'manufacturer': 'o1jzcxou', 'model': 'TS011F-BS',
-    'preflash_relay_physical_mode': 'follow_state', 'relay_get_key': 'state_relay',
-    'require_pm': False, 'non_pm': True, 'force_test_transition': False,
-}
+# Owner standing rule 2026-12-16 ("Relax the gates", after "Grant both" for the
+# first two sockets): a SAME-ROLE non-PM OTA needs no per-device grant and no
+# SWire readback when the image is exactly a sealed registry entry for this
+# board's line, role and target build. The owner accepts the socket's loss.
+# Role changes, PM, FORCE and parallel transfers keep their own gates. Not a
+# recovery method and not hardware acceptance.
+NONPM_BOARD_KEY = 'o1jzcxou'
+NONPM_ROLE_LINES = {'Router': 'router', 'EndDevice': 'client'}
 
 
-def is_exact_owner_risk_20261216(profile, roles, transition):
-    """ONLY the two sealed sequential canaries above, never generic permission."""
-    if (transition or profile.get('parallel_ota_max') or profile.get('concurrent_ota_ieees')
-            or profile.get('expect_relay') not in ('ON', 'OFF')
-            or not all(profile.get(k) == v for k, v in OWNER_RISK_20261216_COMMON.items())):
-        return False
-    return any(
-        roles == (candidate['preflash_role'], candidate['postflash_role'])
-        and all(profile.get(key) == value for key, value in candidate.items())
-        for candidate in OWNER_RISK_20261216_CANDIDATES
-    )
+def sealed_same_role_image(profile, roles, transition):
+    """Return the sealed registry entry this exact image is, else None."""
+    if (transition or roles[0] != roles[1] or profile.get('require_pm') is not False
+            or profile.get('force_test_transition') is not False
+            or profile.get('parallel_ota_max') or profile.get('concurrent_ota_ieees')
+            or profile.get('relay_get_key') != 'state_relay'
+            or profile.get('expect_relay') not in ('ON', 'OFF')):
+        return None
+    image = profile.get('image')
+    if not isinstance(image, str) or not Path(image).is_file():
+        return None
+    blob = Path(image).read_bytes()
+    if hashlib.sha256(blob).hexdigest() != profile.get('sha256'):
+        return None
+    from bseed_ota_identity import IdentityError, load_registry, parse_ota_header
+    try:
+        header = parse_ota_header(blob)
+    except IdentityError:
+        return None
+    line = load_registry(SEALED_REGISTRY).get(header['image_type'])
+    if (not line or line.get('board_key') != NONPM_BOARD_KEY
+            or line.get('role') != NONPM_ROLE_LINES.get(roles[1])):
+        return None
+    digest = hashlib.sha512(blob).hexdigest()
+    for entry in line.get('versions', []):
+        if (entry.get('sha512') == digest
+                and entry.get('version_str') == profile.get('postflash_build')
+                and int(entry['file_version']) == header['file_version']):
+            return entry
+    return None
 
 
 def is_exact_parallel_owner_risk_20261120(profile, roles, transition):
@@ -194,9 +198,9 @@ def _verify_recovery(profile, *, confirm_unloaded=False,
                 'recovery_available': False, 'readback_verified': False,
                 'operator_risk_accepted': True, 'hardware_acceptance': False}
     if (not profile.get('recovery_evidence') and
-            is_exact_owner_risk_20261216(profile, roles, transition)):
+            sealed_same_role_image(profile, roles, transition)):
         return {'ieee': profile['ieee'],
-                'method': 'exact sequential owner-risk canary (2026-12-16)',
+                'method': 'sealed same-role owner-risk OTA (standing rule 2026-12-16)',
                 'recovery_available': False, 'readback_verified': False,
                 'operator_risk_accepted': True, 'hardware_acceptance': False,
                 'warning': 'No full chip readback. Loss of socket recoverability is possible.'}

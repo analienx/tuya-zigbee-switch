@@ -83,7 +83,8 @@ The autopilot repeats until the socket is installed or a stop rule applies:
      simply started again.
 4. **Post-flash.** A finished transfer whose post-flash check came back
    unconfirmed (`ota_transfer_ok_postflash_unverified`) gets up to
-   `--postflash-retries` re-runs of `postflash`.
+   `--postflash-retries` (default 4) re-runs of `postflash`. An idle PM socket can
+   go a whole 90 s window without an unprompted report.
 
 A flash that sends nothing is **not an attempt**. That covers being refused
 at slot admission (for example while a peer is between attempts) and being
