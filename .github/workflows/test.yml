@@ -22,6 +22,9 @@ jobs:
             base='${{ github.event.before }}'
             if [[ -z "$base" || "$base" =~ ^0+$ ]]; then
               base="HEAD^"
+            elif ! git merge-base --is-ancestor "$base" HEAD 2>/dev/null; then
+              # A force-push replaces history: compare with the default branch instead.
+              base="$(git merge-base 'origin/${{ github.event.repository.default_branch }}' HEAD)"
             fi
           fi
 
@@ -75,6 +78,9 @@ jobs:
             base='${{ github.event.before }}'
             if [[ -z "$base" || "$base" =~ ^0+$ ]]; then
               base="HEAD^"
+            elif ! git merge-base --is-ancestor "$base" HEAD 2>/dev/null; then
+              # A force-push replaces history: compare with the default branch instead.
+              base="$(git merge-base 'origin/${{ github.event.repository.default_branch }}' HEAD)"
             fi
           fi
           python3 helper_scripts/check_image_types.py device_db.yaml --changed-base "$base"
