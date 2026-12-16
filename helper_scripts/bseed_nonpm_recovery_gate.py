@@ -87,6 +87,46 @@ PARALLEL_20261120_COMMON = {
 }
 
 
+# Owner-authorized 2026-12-16 ("Grant both", answering whether to add exact
+# operator-risk grants for WRSocketEntrance r21 -> r23 and BedroomSocketBalcony
+# c19 -> c21 without SWire readbacks, accepting the socket's loss). ONE
+# sequential same-role OTA per device with the sealed 14b06e51 image. Not a
+# recovery method, not fleet approval and not hardware acceptance. The relay
+# baseline is the campaign's live one; the load gate above still applies.
+OWNER_RISK_20261216_CANDIDATES = (
+    {
+        'device': 'WRSocketEntrance', 'ieee': '0xa4c1387b13e9436d',
+        'preflash_role': 'Router', 'postflash_role': 'Router',
+        'preflash_build': '1.1.3-bseedr21', 'postflash_build': '1.1.3-bseedr23',
+        'sha256': '956c9d087bc56ce37fddc2c40ea97a86859b06d81912482934a5dae65ca388e8',
+    },
+    {
+        'device': 'BedroomSocketBalcony', 'ieee': '0xa4c138ac993cc245',
+        'preflash_role': 'EndDevice', 'postflash_role': 'EndDevice',
+        'preflash_build': '1.1.3-bseedc19', 'postflash_build': '1.1.3-bseedc21',
+        'sha256': 'eba9911ac54482cfdc5556113837dfd92c25fb212869513da11245a5a3c46bca',
+    },
+)
+OWNER_RISK_20261216_COMMON = {
+    'manufacturer': 'o1jzcxou', 'model': 'TS011F-BS',
+    'preflash_relay_physical_mode': 'follow_state', 'relay_get_key': 'state_relay',
+    'require_pm': False, 'non_pm': True, 'force_test_transition': False,
+}
+
+
+def is_exact_owner_risk_20261216(profile, roles, transition):
+    """ONLY the two sealed sequential canaries above, never generic permission."""
+    if (transition or profile.get('parallel_ota_max') or profile.get('concurrent_ota_ieees')
+            or profile.get('expect_relay') not in ('ON', 'OFF')
+            or not all(profile.get(k) == v for k, v in OWNER_RISK_20261216_COMMON.items())):
+        return False
+    return any(
+        roles == (candidate['preflash_role'], candidate['postflash_role'])
+        and all(profile.get(key) == value for key, value in candidate.items())
+        for candidate in OWNER_RISK_20261216_CANDIDATES
+    )
+
+
 def is_exact_parallel_owner_risk_20261120(profile, roles, transition):
     """ONLY reciprocal sealed no-readback canaries, never generic permission."""
     if transition or not all(profile.get(k) == v
@@ -153,6 +193,13 @@ def _verify_recovery(profile, *, confirm_unloaded=False,
                 'method': 'exact two-slot owner-risk canary (relay-OFF proof required)',
                 'recovery_available': False, 'readback_verified': False,
                 'operator_risk_accepted': True, 'hardware_acceptance': False}
+    if (not profile.get('recovery_evidence') and
+            is_exact_owner_risk_20261216(profile, roles, transition)):
+        return {'ieee': profile['ieee'],
+                'method': 'exact sequential owner-risk canary (2026-12-16)',
+                'recovery_available': False, 'readback_verified': False,
+                'operator_risk_accepted': True, 'hardware_acceptance': False,
+                'warning': 'No full chip readback. Loss of socket recoverability is possible.'}
     if (profile.get('device'), profile.get('ieee')) == (BEDROOM_DEVICE, BEDROOM_IEEE):
         # The exact Bedroom authorizations were approved at 32-byte blocks.
         if profile.get('block_bytes') != 32:
