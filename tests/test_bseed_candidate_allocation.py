@@ -48,8 +48,12 @@ def test_candidates_follow_canonical_board_allocator():
         own = [v for v in registry[role]['versions'] if v['file_version'] == ver]
         assert [v['version_str'] for v in own] == [build]
         assert own[0]['status'] == 'retired'
+    # rv5 is sealed at 0x11023016; replay the paired allocation without it.
+    local = copy.deepcopy(registry)
+    for line in (local[45577], local[65025]):
+        line['versions'] = [v for v in line['versions'] if v['file_version'] != 0x11023016]
     for role, build in ((45577, '1.1.9-bseedrv5'), (65025, '1.1.8-bseedcli7')):
-        allocation = emit_make_vars(registry, role, build)
+        allocation = emit_make_vars(local, role, build)
         assert int(allocation['FILE_VERSION'], 0) == 0x11023016
 
 
