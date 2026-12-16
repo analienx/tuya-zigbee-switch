@@ -651,7 +651,7 @@ def cmd_release(site, args, *, work=None):
     lock = read_json(work / 'ACTIVE_LOCK.json') or {}
     leases = [p for p in active_leases(site) if (read_json(p) or {}).get('ieee') == profile['ieee']]
     retired = False
-    if not leases:
+    if not leases and profile.get('network_lock_shared') is True:
         from bseed_network_campaign_lock import require_profile_authority, retired_postflash_path
         hold = retired_postflash_path(require_profile_authority(profile), profile['ieee'])
         if hold.is_file():

@@ -367,10 +367,10 @@ def role_recovery_window(profile):
     Preserve every per-device lease and its evidence. An unresolved transport
     (including a stale ota_running record) is not treated as completed.
     """
+    work = Path(profile['workdir']) / 'ACTIVE_LOCK.json'
     if not (profile.get('parallel_role_transition') or profile.get('stock_router_conversion') is True):
         # Legacy single-owner recovery keeps its original admission contract.
         # Watched leases and archived holds use the shared recovery marker.
-        work = Path(profile['workdir']) / 'ACTIVE_LOCK.json'
         if profile.get('network_lock_shared') is not True or not work.is_file():
             yield
             return
