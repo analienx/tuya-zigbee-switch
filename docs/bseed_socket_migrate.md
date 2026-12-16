@@ -137,3 +137,7 @@ rolling queue still respects the smallest capacity accepted by a current owner,
 including a different firmware family. Ten is a configurable ceiling, not a
 promise of measured mesh throughput. Do not edit active lease records to raise
 capacity; existing campaigns must finish or reconcile under their original contract.
+
+### Automatic stock identity refresh after same-role OTA
+
+After a transaction-matched successful transfer, the post-OTA interview accepts the exact pinned stock PM identity as **pre-interview metadata only**. Zigbee2MQTT may still show stock Basic fields even after the custom build boots. The script automatically requests a target-only interview; final acceptance requires fresh nonretained inventory, the successful target interview event, the intended custom manufacturer/model, role and build, and the existing postflash checks. No remove, factory reset, relay command, or duplicate flash is used. A failed refresh remains unconfirmed.
