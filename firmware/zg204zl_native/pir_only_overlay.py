@@ -89,9 +89,11 @@ def updates(root, build_id='3001-0159'):
 #endif''')
     if lux_diagnostics:
         # The shared attribute 4 stays readable and reports "no sample".
+        # Named sections keep COMMON for `nc` alone, which size_report.py measures.
         port = once(port, 'extern u32 zg_lux_sample_ms;',
                     'extern u32 zg_lux_sample_ms;\n#if !USE_SENSOR_LX\n'
-                    'u8 zg_lux_diag[9] = {8, 1};\nu32 zg_lux_sample_ms;\n#endif')
+                    'u8 zg_lux_diag[9] __attribute__((section(".data.zg_lux_diag"))) = {8, 1};\n'
+                    'u32 zg_lux_sample_ms __attribute__((section(".bss.zg_lux_sample_ms")));\n#endif')
     cb = once(read('zcl_appCb.c'),
               '#if defined(ZCL_ILLUMINANCE_LEVEL_SENSING) && defined(ZCL_OCCUPANCY_SENSING)',
               '#ifdef ZCL_OCCUPANCY_SENSING')
