@@ -44,15 +44,15 @@ Send `{"relay_schedule":[]}` to disable scheduling. Each entry must have a uniqu
 <!-- current-candidate-matrix:start -->
 | Board | Role | Current candidate | Native FILEVER | OTA image type | Publication / acceptance |
 | --- | --- | --- | --- | ---: | --- |
-| PM TS011F-BS-PM | Router | `1.2.5-bseedr30` | `0x1205302C` | 43556 | Allocated 2026-12-15 for the NC switch boot-polarity fix, superseding sealed r29 · unsealed · not public · hardware acceptance pending |
-| PM TS011F-BS-PM | mains Client | `1.2.5-bseedcli33` | `0x1205302C` | 65024 | Allocated 2026-12-15 for the NC switch boot-polarity fix, superseding sealed cli32 · unsealed · not public · hardware acceptance pending |
-| non-PM TS011F-BS | Router | `1.1.3-bseedr24` | `0x11023023` | 43555 | Allocated 2026-12-15 for the NC switch boot-polarity fix and the OTA abort requery, superseding sealed r23 · unsealed · not public · hardware acceptance pending |
-| non-PM TS011F-BS | mains Client | `1.1.3-bseedc22` | `0x11023023` | 65026 | Allocated 2026-12-15 for the NC switch boot-polarity fix, superseding sealed c21 · unsealed · not public · hardware acceptance pending |
+| PM TS011F-BS-PM | Router | `1.2.5-bseedr30` | `0x1205302C` | 43556 | NC switch boot-polarity and protection fixes, superseding r29 · sealed 2026-12-22 from run 51097522650 at `55724ce7` · not public · hardware acceptance pending |
+| PM TS011F-BS-PM | mains Client | `1.2.5-bseedcli33` | `0x1205302C` | 65024 | NC switch boot-polarity and protection fixes, superseding cli32 · sealed 2026-12-22 from run 51097522650 at `55724ce7` · not public · hardware acceptance pending |
+| non-PM TS011F-BS | Router | `1.1.3-bseedr24` | `0x11023023` | 43555 | NC switch boot-polarity and shared-hardening fixes, superseding r23 · sealed 2026-12-22 from run 51097522650 at `55724ce7` · not public · hardware acceptance pending |
+| non-PM TS011F-BS | mains Client | `1.1.3-bseedc22` | `0x11023023` | 65026 | NC switch boot-polarity and shared-hardening fixes, superseding c21 · sealed 2026-12-22 from run 51097522650 at `55724ce7` · not public · hardware acceptance pending |
 <!-- current-candidate-matrix:end -->
 
 ## Protection and shared-hardening fixes — 2026-12-22
 
-Unsealed, for r30/cli33 (PM), r24/c22 (non-PM) and TS0726 `1.1.9-bseedrv6` / `1.1.8-bseedcli8` (`0x11023017`, replacing sealed rv5 and the never-sealed cli7):
+In r30/cli33 (PM), r24/c22 (non-PM) and the TS0726 dimmer Router `1.1.9-bseedrv6` (`0x11023017`, replacing rv5). The four socket builds are sealed from run 51097522650 and rv6 from run 51097519141, all at `55724ce7`. None is public and hardware acceptance is pending. rv6 has never booted on a dimmer, so its first OTA needs wired recovery at hand. The experimental TS0726 Client `1.1.8-bseedcli8` stays unsealed.
 
 - PM: OFF, by command or schedule, during an overload reconnect countdown now keeps the socket OFF. A later ON withdraws it.
 - PM: writing 0 to Electrical Measurement `0xFF36` clears a trip or lockout and leaves the relay state OFF.

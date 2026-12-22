@@ -18,10 +18,10 @@ a local time and the relay action in Zigbee2MQTT.
 
 | PM sockets | Non-PM sockets |
 | --- | --- |
-| Router `1.2.5-bseedr25` | Router `1.1.3-bseedr22` |
-| Mains Client `1.2.5-bseedcli28` | Mains Client `1.1.3-bseedc20` |
+| Router `1.2.5-bseedr30` | Router `1.1.3-bseedr24` |
+| Mains Client `1.2.5-bseedcli33` | Mains Client `1.1.3-bseedc22` |
 
-The PM protection-audit candidates `1.2.5-bseedr26` / `1.2.5-bseedcli29` and the 7-day autonomous [PM incident recorder](docs/bseed_pm_incident_recorder.md) candidates `1.2.5-bseedr28` / `1.2.5-bseedcli31`, and their successors `1.2.5-bseedr29` / `1.2.5-bseedcli32` and non-PM `1.1.3-bseedr23` / `1.1.3-bseedc21` (dimmer-audit fixes, PR #197; PM also incident-journal fixes; sealed), and the next allocated `1.2.5-bseedr30` / `1.2.5-bseedcli33` and non-PM `1.1.3-bseedr24` / `1.1.3-bseedc22` (NC switch boot-polarity fix; unsealed), are not public and await hardware acceptance.
+The PM protection-audit candidates `1.2.5-bseedr26` / `1.2.5-bseedcli29` and the 7-day autonomous [PM incident recorder](docs/bseed_pm_incident_recorder.md) candidates `1.2.5-bseedr28` / `1.2.5-bseedcli31`, and their successors `1.2.5-bseedr29` / `1.2.5-bseedcli32` and non-PM `1.1.3-bseedr23` / `1.1.3-bseedc21` (dimmer-audit fixes, PR #197; PM also incident-journal fixes; sealed), and the newest `1.2.5-bseedr30` / `1.2.5-bseedcli33` and non-PM `1.1.3-bseedr24` / `1.1.3-bseedc22` (NC switch boot-polarity, overload and shared-hardening fixes; sealed), are not public and await hardware acceptance.
 
 - **No Home Assistant automation required for execution:** after clock synchronization,
   the socket runs its saved schedule locally, with up to 18 hours of clock holdover
@@ -41,7 +41,7 @@ For example, one schedule entry can turn a socket ON every weekday at 06:00:
 ```
 
 These four builds are sealed candidates, not newly published public OTA images.
-On 2026-12-02 both PM Router and Client canaries returned the new scheduling
+Scheduling first shipped in r25/cli28 and r22/c20. On 2026-12-02 both PM Router and Client canaries returned the new scheduling
 properties; the Router returned a saved daily ON action and a synchronized clock.
 The Client returned an empty schedule and was waiting for sync. This verifies
 read-back, not execution of a scheduled transition or full hardware acceptance.
