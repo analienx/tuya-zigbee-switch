@@ -546,10 +546,30 @@ def metadata_cmd(profile, confirmation, evidence):
             '--device', profile['device'], '--ieee', profile['ieee'], '--confirm-ieee', confirmation,
             '--expect-role', profile['postflash_role'], '--expect-build', profile['postflash_build'],
             '--mqtt-config', profile['mqtt_config'], '--broker', profile['broker'], '--output', str(evidence)]
-    if stock_router_conversion(profile):
-        cmd.extend(['--expect-manufacturer', profile['postflash_manufacturer'],
-                    '--expect-model', profile['postflash_model']])
+    if stock_router_conversion(profile) or stock_client_conversion(profile):
+        cmd.extend(['--expect-manufacturer', profile.get('postflash_manufacturer', 'b28wrpvx'),
+                    '--expect-model', profile.get('postflash_model', 'TS011F-BS-PM'),
+                    '--stock-repair'])
     return cmd
+
+
+def stock_rejoin_needed(profile, evidence):
+    """Only exhausted target-specific no-response probes may open joining."""
+    return (stock_router_conversion(profile)
+            and evidence.get('ieee') == profile['ieee']
+            and evidence.get('device') == profile['device']
+            and evidence.get('result') == 'unconfirmed'
+            and evidence.get('target_unreachable') is True
+            and evidence.get('all_attempts_unreachable') is True)
+
+
+def closed_stock_rejoin_can_repair(profile, receipt):
+    return ((stock_router_conversion(profile) or stock_client_conversion(profile))
+            and receipt.get('ieee') == profile['ieee']
+            and receipt.get('target') == profile['device']
+            and receipt.get('closed_verified') is True
+            and not receipt.get('foreign_join')
+            and not receipt.get('failure'))
 
 
 def postflash_cmd(profile, evidence):
@@ -918,16 +938,27 @@ def main():
         with role_recovery_window(profile):
             join_evidence = work / ('rejoin_' + uuid.uuid4().hex + '.json')
             joined = subprocess.call(rejoin_cmd(profile, args.confirm_ieee, join_evidence))
-            if joined: raise SystemExit(joined)
+            stock = stock_router or stock_client_conversion(profile)
+            metadata_evidence = work / ('metadata_' + uuid.uuid4().hex + '.json')
+            if joined:
+                # The target may have joined but retained the stock build ID in
+                # Z2M. Only attempt repair after the window is verified closed;
+                # a foreign join or permit-join failure remains a hard stop.
+                receipt = json.loads(join_evidence.read_text(encoding='utf8')) if join_evidence.is_file() else {}
+                if not closed_stock_rejoin_can_repair(profile, receipt):
+                    raise SystemExit(joined)
+            if stock:
+                refreshed = subprocess.call(metadata_cmd(profile, args.confirm_ieee, metadata_evidence))
+                if refreshed: raise SystemExit(refreshed)
             from bseed_stock_client_loaded_canary import restore_pinned_on_after_rejoin
             # A reboot may clear an ON relay even without any command from us.
             # Exact source/target role and firmware have been verified by rejoin.
             restore_pinned_on_after_rejoin(profile, "after_rejoin")
             from bseed_relay_postflash_restore import restore_preserved_on
             restore_preserved_on(profile, "after_rejoin")
-            metadata_evidence = work / ('metadata_' + uuid.uuid4().hex + '.json')
-            refreshed = subprocess.call(metadata_cmd(profile, args.confirm_ieee, metadata_evidence))
-            if refreshed: raise SystemExit(refreshed)
+            if not stock:
+                refreshed = subprocess.call(metadata_cmd(profile, args.confirm_ieee, metadata_evidence))
+                if refreshed: raise SystemExit(refreshed)
             import bseed_relay_auto_off
             if bseed_relay_auto_off.enabled(profile):
                 bseed_relay_auto_off.reassert_off_after_rejoin(profile)
@@ -986,6 +1017,16 @@ def main():
         interviewed = subprocess.call(reinterview_cmd(profile, args.confirm_ieee, interview))
         if interviewed:
             print('POSTOTA_INTERVIEW_UNCONFIRMED', interview, flush=True)
+            if stock_router_conversion(profile) and interview.is_file():
+                receipt = json.loads(interview.read_text(encoding='utf8'))
+                if stock_rejoin_needed(profile, receipt):
+                    print('STOCK_CONVERSION_REJOIN_REQUIRED', profile['ieee'], flush=True)
+                    # Use the existing exact-transfer/lease and sealed-image
+                    # rejoin gates. No OTA retry, no removal or factory reset.
+                    raise SystemExit(subprocess.call([
+                        sys.executable, '-u', str(Path(__file__).resolve()),
+                        '--profile', args.profile, '--mode', 'rejoin',
+                        '--confirm-ieee', args.confirm_ieee]))
             raise SystemExit(interviewed)  # No provisioning or hardware acceptance on stale build.
         from bseed_relay_postflash_restore import restore_preserved_on
         restore_preserved_on(profile, "after_rejoin")
