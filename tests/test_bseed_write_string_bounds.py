@@ -147,6 +147,8 @@ hal_nvm_status_t hal_nvm_delete(uint8_t item) { (void)item; return HAL_NVM_SUCCE
 void hal_zigbee_notify_attribute_changed(uint8_t ep, uint16_t cl, uint16_t at) {
     (void)ep; (void)cl; (void)at;
 }
+void relay_cluster_protection_rearm(zigbee_relay_cluster *c) { (void)c; }
+void overload_protection_reset(overload_protection_t *op) { (void)op; }
 
 static energy_meter_calibration_t live_cal = {1000, 1000, 1000};
 static void fake_get_cal(void *ctx, energy_meter_calibration_t *cal) {
