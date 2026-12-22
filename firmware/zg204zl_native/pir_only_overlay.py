@@ -1,6 +1,6 @@
-"""Backport upstream board 64 to the immutable v0159 build tree.
+"""Backport upstream board 64 to the v0159 or v0165 build tree.
 
-Run only after the parent overlay. The original BOARD_ZG204ZL source and
+Run only after the parent (v0159) or liveness (v0165) overlay. The original BOARD_ZG204ZL source and
 sealed image workflow are deliberately untouched. The result is a separate
 native target (0x1141/0x0240), with no illuminance hardware or fake readings.
 """
@@ -12,13 +12,16 @@ from pathlib import Path
 from native_release_overlay import once
 
 
-def updates(root):
+BASES = {'3001-0159': ('0x59', '0x01593001'), '3001-0165': ('0x65', '0x01653001')}
+
+
+def updates(root, build_id='3001-0159'):
     def read(name):
         return (root / 'src' / name).read_text(encoding='utf8')
 
     version = read('version_cfg.h')
-    if '#define APP_BUILD\t\t\t\t0x59' not in version:
-        raise ValueError('Expected v0159 parent overlay')
+    if f'#define APP_BUILD\t\t\t\t{BASES[build_id][0]}' not in version:
+        raise ValueError(f'Expected {build_id} source')
     version = once(version, '/* Board define */',
                    '#define BOARD_ZG204Z 64 // HOBEIAN PIR-only variant\n\n/* Board define */')
     app = once(read('app_cfg.h'), '#elif BOARD == BOARD_ZG204ZL',
@@ -71,8 +74,9 @@ def updates(root):
 }''')
     port = once(port, 'int nc_port_dark(void) {\n#ifdef GPIO_LED',
                 'int nc_port_dark(void) {\n#if USE_SENSOR_LX\n#ifdef GPIO_LED')
-    port = once(port, 'g_zcl_illuminanceAttrs.levelStatus == ILSC_ON_TARGET;\n}',
-                '''g_zcl_illuminanceAttrs.levelStatus == ILSC_ON_TARGET;
+    lux_diagnostics = build_id != '3001-0159'
+    end = 'g_zcl_illuminanceAttrs.levelStatus == ILSC_ON_TARGET' + (');' if lux_diagnostics else ';')
+    port = once(port, end + '\n}', end + '''
 #else
     return 0; /* Fail closed if a retained record asks for absent lux hardware. */
 #endif
@@ -83,6 +87,11 @@ def updates(root):
 #else
         nc_normal_poll(READ_SENSOR_TIMER_SEC * 4u);
 #endif''')
+    if lux_diagnostics:
+        # The shared attribute 4 stays readable and reports "no sample".
+        port = once(port, 'extern u32 zg_lux_sample_ms;',
+                    'extern u32 zg_lux_sample_ms;\n#if !USE_SENSOR_LX\n'
+                    'u8 zg_lux_diag[9] = {8, 1};\nu32 zg_lux_sample_ms;\n#endif')
     cb = once(read('zcl_appCb.c'),
               '#if defined(ZCL_ILLUMINANCE_LEVEL_SENSING) && defined(ZCL_OCCUPANCY_SENSING)',
               '#ifdef ZCL_OCCUPANCY_SENSING')
@@ -94,17 +103,18 @@ def updates(root):
 
 def apply(source, base_manifest):
     parent = json.loads(base_manifest.read_text())
-    if parent.get('build_id') != '3001-0159':
-        raise ValueError('Expected v0159 parent manifest')
-    # Verify the exact parent-overlay outputs before specializing the board.
+    build_id = parent.get('build_id')
+    if build_id not in BASES:
+        raise ValueError('Expected the v0159 or v0165 manifest')
+    # Verify the exact base-overlay outputs before specializing the board.
     for name, sha in parent['patched_source_sha256'].items():
         if hashlib.sha256((source / name).read_bytes()).hexdigest() != sha:
-            raise ValueError('Parent overlay source differs: ' + name)
-    changes = updates(source)
+            raise ValueError('Base overlay source differs: ' + name)
+    changes = updates(source, build_id)
     for name, value in changes.items():
         (source / 'src' / name).write_bytes(value.encode('utf8'))
     return {'board': 'ZG-204Z', 'board_id': 64, 'model': 'ZG-204Z-z',
-            'file_version': '0x01593001', 'image_type': '0x0240',
+            'file_version': BASES[build_id][1], 'image_type': '0x0240',
             'illuminance': False, 'battery_sample_seconds': 20,
             'parent_manifest_sha256': hashlib.sha256(base_manifest.read_bytes()).hexdigest(),
             'patched_source_sha256': {f'src/{n}': hashlib.sha256(v.encode()).hexdigest()
