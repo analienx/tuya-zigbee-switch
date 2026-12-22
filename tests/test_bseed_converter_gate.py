@@ -38,7 +38,7 @@ def serve(monkeypatch, text):
 
 def test_family_converter_accepts_future_builds_and_keeps_a_private_copy(tmp_path, monkeypatch):
     calls = serve(monkeypatch, FAMILY)
-    for build in ('1.2.5-bseedcli26', '1.2.5-bseedr23', '1.2.5-bseedcli99'):
+    for build in ('1.2.5-bseedcli26', '1.2.5-bseedr23', '1.2.5-bseedcli27'):
         record = real_gate(profile(tmp_path, build))
         assert record['accepted'] is True and record['build'] == build
     assert calls[0] == ('ha.invalid', 'root', gate.DEFAULT_CONVERTER_PATH)
@@ -103,10 +103,24 @@ def test_postflash_uses_the_gate_copy_unless_profile_pins_one(tmp_path):
 
 
 def test_optional_incident_summary_is_reported_separately_from_metering(tmp_path, monkeypatch, capsys):
-    serve(monkeypatch, FAMILY)
+    # Schedule markers present: this test isolates the optional incident summary.
+    serve(monkeypatch, FAMILY + '\n'.join(gate.SCHEDULE_MARKERS) + '\nbseedRelaySchedule(),\n')
     result = real_gate(profile(tmp_path, '1.2.5-bseedr28'))
     assert result['accepted'] and not result['incident_summary_markers']
     assert 'INCIDENT_SUMMARY_UNAVAILABLE' in capsys.readouterr().out
     serve(monkeypatch, (ROOT / 'zigbee2mqtt/converters/switch_custom.js').read_text(encoding='utf8'))
     assert real_gate(profile(tmp_path, '1.2.5-bseedcli31'))['incident_summary_markers']
     assert 'incident_summary_markers' not in real_gate(profile(tmp_path, '1.2.5-bseedcli29'))
+
+@pytest.mark.parametrize('build', ['1.2.5-bseedr25', '1.2.5-bseedcli28',
+                                  '1.1.3-bseedr22', '1.1.3-bseedc20', '1.2.5-bseedcli99'])
+def test_scheduling_build_requires_feature_compatible_converter(tmp_path, monkeypatch, build):
+    pm = build.startswith('1.2.5')
+    p = profile(tmp_path, build, require_pm=pm)
+    assert gate.required(p, 'flash')
+    serve(monkeypatch, FAMILY)
+    with pytest.raises(ValueError, match='lacks required scheduling capability'):
+        real_gate(p)
+    actual = (ROOT / 'zigbee2mqtt/converters/switch_custom.js').read_text(encoding='utf8')
+    serve(monkeypatch, actual)
+    assert real_gate(p)['accepted'] is True
