@@ -16,7 +16,7 @@
   - Factory-new `NO_SCAN_RESPONSE` is no longer misrouted into old-network rejoin recovery.
   - Keep this issue open until real TC32 CI and the already-custom Router canary prove the behavior on hardware; see [Telink Router reliability](router_reliability.md).
 - *momentary_nc* not working after power loss.  
-  (Apply the setting again)
+  (Apply the setting again; fixed in the current BSEED candidates)
 
 ### Power draw
 
