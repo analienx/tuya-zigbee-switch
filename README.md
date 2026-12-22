@@ -116,14 +116,22 @@ The public BSEED OTA index offers **Router** firmware and matching stock-convers
 
 ## What this fork adds
 
-| Area | What it provides |
-| --- | --- |
-| **Power monitoring** | BSEED PM hardware integration for voltage, current, active power and cumulative energy, with device-specific scaling and reporting gates |
-| **Weekly relay scheduling** | Eight local weekday/time ON/OFF entries, clock holdover and schedule read-back on supported socket candidates |
-| **Relay and button independence** | Configure logical Zigbee behavior separately from the physical relay, supporting smart-bulb and detached-switch use cases |
-| **Router resilience** | Telink recovery and child-parenting hardening, including a historically tested IKEA RODRET sleepy-child canary |
-| **Mains-Client recovery** | Failure-driven parent rejoin and rescan logic; no generic factory reset or forced reboot on every lost message |
-| **Safe maintenance** | Unique OTA image types, immutable firmware identity, GitHub-hosted builds and gated single-target update tools |
+Compared with [upstream](https://github.com/romasku/tuya-zigbee-switch) `main` at `c02f5ff5` (2026-11-30). This fork branched from upstream on 2026-07-25. The [status page](docs/bseed_socket_release_status.md) says which builds are public, sealed or still in testing.
+
+| Area | Upstream | This fork |
+| --- | --- | --- |
+| **Power monitoring** | Open pull requests ([#314](https://github.com/romasku/tuya-zigbee-switch/pull/314), [#491](https://github.com/romasku/tuya-zigbee-switch/pull/491), [#497](https://github.com/romasku/tuya-zigbee-switch/pull/497)) | Voltage, current, power and energy on BSEED PM sockets, with calibration stored per device |
+| **Overload protection** | — | PM sockets switch off above a power or current limit, reconnect after an optional delay and lock out after repeated trips. Voltage warnings. From r30/cli33 a trip can be cleared over Zigbee |
+| **Weekly schedule** | — | [Eight weekday/time ON/OFF entries](#device-local-weekly-scheduling) that run on the socket |
+| **Incident log** | — | [PM sockets record](docs/bseed_pm_incident_recorder.md) trips, reboots, relay changes and 12-hour summaries, sized for about a week |
+| **Relay and button independence** | Detached mode, press actions, outgoing binds | Also separates the Zigbee state from the physical relay, so smart bulbs can stay powered |
+| **LEDs** | Indicator modes and press confirmation | Also LED brightness on BSEED sockets, and a network blink limited to pairing and rejoining |
+| **Network recovery** | Telink SDK rejoin and join retry | [Coordinator checks, parent rescans and bounded recovery](docs/bseed_link_policy.md) for Routers and mains Clients, without a factory reset |
+| **Normally closed buttons** | [Known issue](https://github.com/romasku/tuya-zigbee-switch/blob/main/docs/known_issues.md): stops working after a power loss | Fixed in the current candidates |
+| **Motion sensors** | — | [ZG-204ZL firmware](firmware/zg204zl_native/README.md) that switches and dims bound lights directly, based on [pvvx/ZigbeeTLc](https://github.com/pvvx/ZigbeeTLc) |
+| **Updating** | Zigbee2MQTT and ZHA updates, wired flashing | Also [sealed builds](docs/contribute/release.md), a [checked single-device updater](docs/bseed_targeted_ota_runner.md) and [wired Telink recovery](docs/flashing/swire_recovery.md) that keeps pairing and calibration |
+
+**Upstream has, and this fork does not yet:** cover position control ([#408](https://github.com/romasku/tuya-zigbee-switch/pull/408)), adjustable pulse length and delay for latching relays ([#417](https://github.com/romasku/tuya-zigbee-switch/pull/417), [#570](https://github.com/romasku/tuya-zigbee-switch/pull/570)) and devices added since July 2026. For hardware not listed under [Firmware availability](#firmware-availability), use upstream.
 
 The newest parent/route policy uses measured failure and cooldowns rather than changing parents at every weak signal. [Read the design](docs/bseed_link_policy.md).
 
