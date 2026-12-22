@@ -80,7 +80,8 @@ void relay_cluster_add_to_endpoint(zigbee_relay_cluster *cluster,
     /* The protection-trip latch is boot-volatile: every boot starts unlatched
      * and applies the persisted startup/mode policy. A persistent overload
      * re-trips once metering-driven monitoring resumes. */
-    cluster->protection_tripped = 0;
+    cluster->protection_tripped       = 0;
+    cluster->protection_off_requested = 0;
     relay_cluster_load_attrs_from_nv(cluster);
     relay_cluster_load_physical_mode_from_nv(cluster);
     bool binding_intent_loaded =
@@ -358,7 +359,9 @@ void relay_cluster_on(zigbee_relay_cluster *cluster) {
 #endif
     if (cluster->protection_tripped) {
         /* Protection owns re-arm.  A user/binding command must never bypass a
-         * timed retry or lockout by clearing the physical safety latch. */
+         * timed retry or lockout by clearing the physical safety latch. It
+         * does withdraw an earlier OFF, so the timed retry restores ON. */
+        cluster->protection_off_requested = 0;
 #ifdef BSEED_INCIDENT_JOURNAL
         incident_journal_record(
             hal_millis(), INCIDENT_TYPE_COMMAND_DENIED, origin,
@@ -399,6 +402,8 @@ void relay_cluster_off(zigbee_relay_cluster *cluster) {
     uint8_t prev_log  = cluster->relay->on;
     uint8_t prev_phys = relay_cluster_is_physically_on(cluster);
 #endif
+    if (cluster->protection_tripped)
+        cluster->protection_off_requested = 1;
     if (cluster->physical_relay_mode == ZCL_ONOFF_PHYSICAL_RELAY_MODE_ATTACHED) {
         relay_off(cluster->relay);
     } else {
@@ -427,7 +432,8 @@ void relay_cluster_toggle(zigbee_relay_cluster *cluster) {
 }
 
 void relay_cluster_protection_trip(zigbee_relay_cluster *cluster) {
-    cluster->protection_tripped = 1;
+    cluster->protection_tripped       = 1;
+    cluster->protection_off_requested = 0;
 #ifdef BSEED_PM_B28WRPVX
     relay_drive_physical(cluster->relay, 0);
     /* The state callback can report attributes and compact flash synchronously. */
@@ -444,13 +450,24 @@ void relay_cluster_protection_rearm(zigbee_relay_cluster *cluster) {
         return;
 
     cluster->protection_tripped = 0;
-    if (cluster->physical_relay_mode == ZCL_ONOFF_PHYSICAL_RELAY_MODE_ATTACHED) {
+    if (cluster->protection_off_requested) {
+        cluster->protection_off_requested = 0;
+        relay_cluster_apply_physical_mode(cluster);
+    } else if (cluster->physical_relay_mode ==
+               ZCL_ONOFF_PHYSICAL_RELAY_MODE_ATTACHED) {
         relay_on(cluster->relay);
     } else {
         relay_cluster_set_virtual_state(cluster, 1);
         relay_cluster_apply_physical_mode(cluster);
     }
     sync_indicator_led(cluster);
+}
+
+void relay_clusters_cut_output(void) {
+    for (int i = 0; i < 10; i++) {
+        if (relay_cluster_by_endpoint[i] != NULL)
+            relay_drive_physical(relay_cluster_by_endpoint[i]->relay, 0);
+    }
 }
 
 void relay_cluster_on_relay_change(zigbee_relay_cluster *cluster,
@@ -485,6 +502,16 @@ void relay_cluster_set_binding_intent(zigbee_relay_cluster *cluster,
     if (cluster->indicator_led_mode ==
         ZCL_ONOFF_INDICATOR_MODE_BINDING_INTENT) {
         sync_indicator_led(cluster);
+    }
+}
+
+static void relay_cluster_sanitize_startup_mode(zigbee_relay_cluster *cluster) {
+    /* PREVIOUS is 0xFF; comparison against it accepts every uint8_t. */
+    if (cluster->startup_mode != ZCL_START_UP_ONOFF_SET_ONOFF_TO_OFF &&
+        cluster->startup_mode != ZCL_START_UP_ONOFF_SET_ONOFF_TO_ON &&
+        cluster->startup_mode != ZCL_START_UP_ONOFF_SET_ONOFF_TOGGLE &&
+        cluster->startup_mode != ZCL_START_UP_ONOFF_SET_ONOFF_TO_PREVIOUS) {
+        cluster->startup_mode = ZCL_START_UP_ONOFF_SET_ONOFF_TO_OFF;
     }
 }
 
@@ -526,6 +553,9 @@ void relay_cluster_on_write_attr(zigbee_relay_cluster *cluster,
         }
 #endif
     }
+
+    if (attribute_id == ZCL_ATTR_START_UP_ONOFF)
+        relay_cluster_sanitize_startup_mode(cluster);
 
 #ifdef BSEED_INCIDENT_JOURNAL
     if (attribute_id == ZCL_ATTR_START_UP_ONOFF) {
@@ -594,13 +624,7 @@ void relay_cluster_load_attrs_from_nv(zigbee_relay_cluster *cluster) {
         return;
 
     cluster->startup_mode = nv_config_buffer.startup_mode;
-    /* PREVIOUS is 0xFF; comparison against it accepts every uint8_t. */
-    if (cluster->startup_mode != ZCL_START_UP_ONOFF_SET_ONOFF_TO_OFF &&
-        cluster->startup_mode != ZCL_START_UP_ONOFF_SET_ONOFF_TO_ON &&
-        cluster->startup_mode != ZCL_START_UP_ONOFF_SET_ONOFF_TOGGLE &&
-        cluster->startup_mode != ZCL_START_UP_ONOFF_SET_ONOFF_TO_PREVIOUS) {
-        cluster->startup_mode = ZCL_START_UP_ONOFF_SET_ONOFF_TO_OFF;
-    }
+    relay_cluster_sanitize_startup_mode(cluster);
     cluster->indicator_led_mode = nv_config_buffer.indicator_led_mode;
     if (cluster->indicator_led_mode > ZCL_ONOFF_INDICATOR_MODE_MAX) {
         cluster->indicator_led_mode = ZCL_ONOFF_INDICATOR_MODE_MANUAL;

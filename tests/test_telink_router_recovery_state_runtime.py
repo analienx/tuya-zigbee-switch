@@ -106,7 +106,10 @@ int main(void) {
     assert(probes==0 && rejoin_calls==0 && rescue_calls==0);
     assert(!router_positive_seen && !router_inbound_seen);
     assert(router_last_positive_ms==0 && router_last_inbound_ms==0);
-    now=600000; telink_zigbee_hal_router_recovery_tick();
+    now+=ROUTER_FIRST_PROBE_MS-1000u; telink_zigbee_hal_router_recovery_tick();
+    assert(probes==0);
+    /* The first probe comes early: 30 s plus at most 120 s stagger. */
+    now+=122000u; telink_zigbee_hal_router_recovery_tick();
     assert(probes==1 && router_probe_pending);
     /* Wrong source NWK / stale sequence cannot reset this timeout. */
     zdo_zdpDataInd_t ind={0};

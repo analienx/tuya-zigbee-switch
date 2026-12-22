@@ -42,7 +42,10 @@ hardware-verified Client→Router path and is not part of this change.
 - Overload auto-reconnect follows the relay power-on setting, including after
   hard-limit trips, with a 5 s minimum delay.
 - Protection is inactive while the meter sample is invalid (sampler stall).
-- With power-on OFF, a trip clears only on reboot; there is no remote reset.
+- With power-on OFF, a trip never reconnects by itself. Until r29/cli32 only a
+  reboot cleared it; from r30/cli33 writing 0 to Electrical Measurement `0xFF36`
+  (`protection_reset` in Zigbee2MQTT) clears a trip or lockout and leaves the
+  relay state OFF.
 
 ## Candidate identities
 

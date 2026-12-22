@@ -160,6 +160,25 @@ def test_switch_cluster_attributes_preserved_via_nvm() -> None:
 
 
 
+@pytest.mark.parametrize(
+    "attr, fallback",
+    [
+        (ZCL_ATTR_ONOFF_CONFIGURATION_SWITCH_MODE, ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_TOGGLE),
+        (ZCL_ATTR_ONOFF_CONFIGURATION_SWITCH_RELAY_MODE, ZCL_ONOFF_CONFIGURATION_RELAY_MODE_SHORT),
+        (ZCL_ATTR_ONOFF_CONFIGURATION_SWITCH_BINDING_MODE, 0),
+    ],
+)
+def test_unsupported_mode_write_falls_back_like_boot(attr: int, fallback: int) -> None:
+    config = "A;B;SA0u;RB0;"
+    with StubProc(device_config=config) as proc:
+        device = Device(proc)
+        device.write_zigbee_attr(1, ZCL_CLUSTER_ON_OFF_SWITCH_CONFIG, attr, 200)
+        written = device.read_zigbee_attr(1, ZCL_CLUSTER_ON_OFF_SWITCH_CONFIG, attr)
+    with StubProc(device_config=config) as proc:
+        booted = Device(proc).read_zigbee_attr(1, ZCL_CLUSTER_ON_OFF_SWITCH_CONFIG, attr)
+    assert written == booted == str(fallback)
+
+
 def test_legacy_extended_switch_action_migrates_to_custom_binding_policy() -> None:
     """Old BSEED action=3 becomes custom binding mode 3 while standard action normalizes to Toggle."""
 

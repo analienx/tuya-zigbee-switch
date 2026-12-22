@@ -31,6 +31,10 @@ typedef struct {
      * Boot-volatile. Ordinary ON/OFF commands never clear it; only the
      * overload state machine's explicit reconnect path may rearm. */
     uint8_t              protection_tripped;
+
+    /* The last command while tripped was OFF: the reconnect clears the trip
+     * but leaves the relay OFF. */
+    uint8_t              protection_off_requested;
 } zigbee_relay_cluster;
 
 void relay_cluster_add_to_endpoint(zigbee_relay_cluster *cluster,
@@ -47,9 +51,14 @@ void relay_cluster_toggle(zigbee_relay_cluster *cluster);
 void relay_cluster_protection_trip(zigbee_relay_cluster *cluster);
 
 /* Called only by the overload state machine after its reconnect delay/retry
- * policy admits a retry. Clears the physical trip latch and restores ON using
- * the configured physical mode. */
+ * policy admits a retry, or by an explicit protection reset. Clears the
+ * physical trip latch and restores ON, or OFF if that was requested while
+ * tripped, using the configured physical mode. */
 void relay_cluster_protection_rearm(zigbee_relay_cluster *cluster);
+
+/* Open every relay contact without callbacks, reports or flash writes. For a
+ * fault path that never returns to the main loop. */
+void relay_clusters_cut_output(void);
 
 /* Effective physical energization: 0 while protection-tripped, otherwise the
  * mode-resolved output state. Protection monitoring must use this, never the

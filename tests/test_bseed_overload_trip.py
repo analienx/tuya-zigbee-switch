@@ -216,6 +216,32 @@ int main(void) {
     assert(monitor(now_ms, 100) == OVERLOAD_ACTION_NONE);
     now_ms += OVERLOAD_RETRY_FORGIVE_MS / 2 + 1000;
     assert(monitor(now_ms, 100) == OVERLOAD_ACTION_NONE && op.retry_count == 1);
+    /* OFF during the reconnect countdown wins; a later ON withdraws it. The
+     * retry still clears the trip, so an ordinary ON works afterwards. */
+    for (int later_on = 0; later_on <= 1; later_on++) {
+        setup(ZCL_ONOFF_PHYSICAL_RELAY_MODE_ATTACHED, 1,
+              ZCL_START_UP_ONOFF_SET_ONOFF_TO_ON);
+        relay_cluster_protection_trip(&cluster);
+        relay_cluster_off(&cluster);
+        if (later_on) relay_cluster_on(&cluster);
+        assert(gpio_level[RELAY_PIN] == 0 && cluster.protection_tripped);
+        relay_cluster_protection_rearm(&cluster);
+        assert(!cluster.protection_tripped && relay.on == later_on);
+        assert(gpio_level[RELAY_PIN] == later_on);
+        relay_cluster_on(&cluster);
+        assert(gpio_level[RELAY_PIN] == 1);
+    }
+    /* The OFF belongs to one trip only. */
+    relay_cluster_protection_trip(&cluster);
+    relay_cluster_protection_rearm(&cluster);
+    assert(relay.on == 1 && gpio_level[RELAY_PIN] == 1);
+    /* Always-on supplies power again; only the logical state stays OFF. */
+    setup(ZCL_ONOFF_PHYSICAL_RELAY_MODE_DETACHED_ON, 1,
+          ZCL_START_UP_ONOFF_SET_ONOFF_TO_ON);
+    relay_cluster_protection_trip(&cluster);
+    relay_cluster_off(&cluster);
+    relay_cluster_protection_rearm(&cluster);
+    assert(relay.on == 0 && gpio_level[RELAY_PIN] == 1);
     /* Untouched behavior: detached ON drives nothing new; toggle still flips. */
     setup(ZCL_ONOFF_PHYSICAL_RELAY_MODE_DETACHED_ON, 0,
           ZCL_START_UP_ONOFF_SET_ONOFF_TO_OFF);
@@ -241,6 +267,11 @@ int main(void) {
     cluster.protection_tripped = 1;
     relay_cluster_add_to_endpoint(&cluster, &endpoint);
     assert(cluster.protection_tripped == 0 && gpio_level[RELAY_PIN] == 0);
+    /* The counter-fault path opens the contact without touching any state. */
+    relay_cluster_on(&cluster);
+    assert(gpio_level[RELAY_PIN] == 1);
+    relay_clusters_cut_output();
+    assert(gpio_level[RELAY_PIN] == 0 && relay.on == 1);
     return 0;
 }
 '''

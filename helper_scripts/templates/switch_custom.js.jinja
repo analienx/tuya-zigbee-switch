@@ -756,6 +756,32 @@ Changing this setting can immediately switch mains power. The setting is stored 
         }
         return result;
     },
+    protectionReset: () => {
+        // Electrical Measurement 0xFF36 is the overload alarm; writing 0 clears a
+        // trip or lockout. Older PM builds keep the attribute read-only.
+        const exposes = require("zigbee-herdsman-converters/lib/exposes");
+        const first = {r: 30, cli: 33};
+        const supported = device => {
+            const match = /^1\.2\.5-bseed(r|cli)(\d+)$/.exec(device?.softwareBuildID || "");
+            return Boolean(match) && Number(match[2]) >= first[match[1]];
+        };
+        const list = [new exposes.Enum("protection_reset", exposes.access.SET, ["reset"])
+            .withLabel("Reset overload protection")
+            .withDescription("Clears an overload trip or lockout without a power cycle. The relay state stays OFF until you switch it on. In Always on mode the output is powered again immediately.")
+            .withCategory("config")];
+        return {
+            isModernExtend: true,
+            toZigbee: [{
+                key: ["protection_reset"],
+                convertSet: async (entity, key, value, meta) => {
+                    if (value !== "reset") throw new Error("protection_reset accepts only: reset");
+                    if (!supported(meta.device)) throw new Error("Protection reset is unavailable on this firmware");
+                    await meta.device.getEndpoint(1).write("haElectricalMeasurement", {0xff36: {value: 0, type: 0x30}});
+                },
+            }],
+            exposes: [(device, options) => !device || supported(device) ? list : []],
+        };
+    },
     deviceConfig: (name, endpointName) =>
         withExposeLabel(text({
             name,
@@ -1011,6 +1037,7 @@ const definitions = [
             {% endif %}
             {% if device.incident_diagnostics %}
             romasku.incidentDiagnostics(),
+            romasku.protectionReset(),
             {% endif %}
             {% if device.has_dedicated_net_led %}
             romasku.networkIndicator("network_led", "{{first_endpoint}}"),

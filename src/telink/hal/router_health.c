@@ -7,6 +7,9 @@
 #include "hal/firmware_health.h"
 #include "hal/timer.h"
 #include "patch_sdk/mgmt_rtg_codec.h"
+#ifdef BSEED_PM_B28WRPVX
+#include "zigbee/relay_cluster.h"
+#endif
 
 /* SDK counters retain their native widths and wrap. App counters saturate.
 * No reports, probes, persistence or route mutations are generated here. */
@@ -60,12 +63,17 @@ void hal_telink_counter_retry(void) {
 
 /* The native callers ignore errors. Fail closed synchronously, including at
  * boot, rather than letting them transmit with an uncommitted counter.
- * Preserve GPIO/relay output; neither reset nor factory-new recovery is safe.
+ * Neither reset nor factory-new recovery is safe. The PM socket opens its
+ * relay first, because nothing monitors overload after this; other boards
+ * have no protection to lose and keep their output.
  * There is no automatic watchdog/reboot loop on failing storage. */
 void __attribute__((noreturn)) hal_telink_counter_fault(uint8_t status) {
     firmware_health_increment(&counter_failures);
     firmware_runtime_snapshot[4] = status;
     drv_disable_irq();
+#ifdef BSEED_PM_B28WRPVX
+    relay_clusters_cut_output();
+#endif
     rf_set_tx_rx_off();
     wd_stop();
     while (1) {

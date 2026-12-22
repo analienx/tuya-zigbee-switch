@@ -50,6 +50,17 @@ Send `{"relay_schedule":[]}` to disable scheduling. Each entry must have a uniqu
 | non-PM TS011F-BS | mains Client | `1.1.3-bseedc22` | `0x11023023` | 65026 | Allocated 2026-12-15 for the NC switch boot-polarity fix, superseding sealed c21 · unsealed · not public · hardware acceptance pending |
 <!-- current-candidate-matrix:end -->
 
+## Protection and shared-hardening fixes — 2026-12-22
+
+Unsealed, for r30/cli33 (PM), r24/c22 (non-PM) and TS0726 `1.1.9-bseedrv6` / `1.1.8-bseedcli8` (`0x11023017`, replacing sealed rv5 and the never-sealed cli7):
+
+- PM: OFF, by command or schedule, during an overload reconnect countdown now keeps the socket OFF. A later ON withdraws it.
+- PM: writing 0 to Electrical Measurement `0xFF36` clears a trip or lockout and leaves the relay state OFF.
+- PM: a counter-storage fault opens the relay before the firmware stops, because overload protection stops with it.
+- All: unsupported button, relay, binding and power-on settings are corrected when written, not only after a restart.
+- All: the first coordinator check comes 30 s (plus stagger) after boot or a rejoin, so held meter reports resume sooner.
+- Every build restarts OTA queries from its own timer after an aborted update; previously only the BSEED builds did.
+
 ## Sealed dimmer-audit candidates — 2026-12-15
 
 PM `1.2.5-bseedr29` / `1.2.5-bseedcli32` (`0x1205302B`) and non-PM `1.1.3-bseedr23` / `1.1.3-bseedc21` (`0x11023022`) carry the shared dimmer-audit fixes (PR #197); the PM images also carry the incident-journal fixes. Sealed from run 49559635045 at `14b06e51`. Not public; same-role canaries in progress, hardware acceptance pending. Sockets use normally-open buttons, so the NC boot-polarity fix in r30/cli33/r24/c22 does not change their behaviour.

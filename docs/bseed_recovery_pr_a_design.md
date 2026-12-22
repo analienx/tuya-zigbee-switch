@@ -73,6 +73,9 @@ link time. Only standard server attribute reports in Electrical Measurement
 (0x0B04) and Metering (0x0702) qualify. Failed coordinator probes, sustained
 request rejection or being unjoined latch the hold; only a subsequent matched
 coordinator reply releases it. JOINED or local enqueue success cannot do so.
+The first probe after boot or a rejoin therefore comes after 30 seconds plus the
+role's stagger (Client up to 30 s, Router up to 120 s) instead of a full probe
+interval; the failure counts and quiet times that start a recovery are unchanged.
 
 During the hold, bindings are enumerated without changing the table. Reports
 to known coordinator 0x0000 destinations are coalesced; other IEEE recipients

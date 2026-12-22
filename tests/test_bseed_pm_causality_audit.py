@@ -691,6 +691,27 @@ int main(void) {
     mock_cf_pulses = 4000u;
     electrical_measurement_cluster_update(&ecluster);
     assert(gpio_level[RELAY_PIN] == 0 && rcluster.protection_tripped == 1);
+
+    /* Writing 0 to the alarm resets the trip and leaves the relay OFF. Any
+     * other value is ignored and the real alarm is shown again. */
+    g_elec_cluster = &ecluster;
+    ecluster.overload_alarm = OVERLOAD_ALARM_VOLTAGE_LOW;
+    electrical_measurement_cluster_callback_attr_write_trampoline(
+        ecluster.endpoint, ZCL_ATTR_ELEC_MEAS_CUST_OVERLOAD_ALARM);
+    assert(rcluster.protection_tripped && ecluster.overload.tripped);
+    assert(ecluster.overload_alarm == (uint8_t)ecluster.overload.alarm);
+    ecluster.overload.locked_out = 1;
+    ecluster.overload.retry_count = OVERLOAD_MAX_RETRIES;
+    ecluster.overload_alarm = OVERLOAD_ALARM_NONE;
+    electrical_measurement_cluster_callback_attr_write_trampoline(
+        ecluster.endpoint, ZCL_ATTR_ELEC_MEAS_CUST_OVERLOAD_ALARM);
+    assert(!rcluster.protection_tripped && !ecluster.overload.tripped);
+    assert(!ecluster.overload.locked_out && !ecluster.overload.retry_count);
+    assert(ecluster.overload_alarm == OVERLOAD_ALARM_NONE);
+    assert(ecluster.overload.cfg.reconnect_delay_s == 5);
+    assert(relay.on == 0 && gpio_level[RELAY_PIN] == 0);
+    relay_cluster_on(&rcluster);
+    assert(gpio_level[RELAY_PIN] == 1);
     return 0;
 }
 '''
