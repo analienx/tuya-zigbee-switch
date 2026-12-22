@@ -57,6 +57,7 @@ typedef struct {
 } overload_protection_t;
 
 void overload_protection_init(overload_protection_t *op);
+
 /* Clear a trip or lockout and its retries; the limits stay as configured. */
 void overload_protection_reset(overload_protection_t *op);
 void overload_protection_set_current_limits(overload_protection_t *op,
