@@ -7,6 +7,7 @@ import argparse
 import datetime
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -148,19 +149,67 @@ def programmer_clock(divider):
     return clock_mhz
 
 
-def writer(reader, image, port, folder, report, *, divider=None):
+# The upstream CLI accepts integer MHz only. A qualified divider such as 53
+# at 921600 baud is 24.4224 MHz and cannot be expressed by that CLI.
+# Load the unchanged, hash-pinned programmer in a child and replace only its
+# auto-speed callback with an exact, fail-closed speed/CPU check. No fallback.
+EXACT_CLOCK_CHILD = r"""
+import hashlib
+import importlib.util
+import sys
+from pathlib import Path
+path, divider, sha, *args = sys.argv[1:]
+divider = int(divider)
+if not 1 <= divider <= 127 or hashlib.sha256(Path(path).read_bytes()).hexdigest() != sha:
+    raise SystemExit('Invalid divider or pinned programmer hash')
+spec = importlib.util.spec_from_file_location('pinned_pvvx', path)
+pinned = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(pinned)
+def qualify(port):
+    if port.baudrate != 921600:
+        return False
+    if not pinned.set_sws_speed(port, port.baudrate * divider / 2):
+        return False
+    if any(pinned.sws_read_data(port, 0xB2) != [divider] for _ in range(2)):
+        return False
+    if any(pinned.sws_read_data(port, 0x602) != [5] for _ in range(2)):
+        return False
+    print(f'QUALIFIED SWIRE DIVIDER {divider}; CPU STOPPED', flush=True)
+    return True
+pinned.set_sws_auto_speed = qualify
+sys.argv = [path, *args]
+pinned.main()
+"""
+
+
+def exact_clock_command(command, divider):
+    if type(divider) is not int or not 1 <= divider <= 127:
+        raise RuntimeError('Invalid qualified SWire divider.')
+    return [command[0], '-u', '-c', EXACT_CLOCK_CHILD, command[1], str(divider),
+            swire.READER_SHA256, *command[2:]]
+
+
+def clock_marker(divider):
+    return f'QUALIFIED SWIRE DIVIDER {divider}; CPU STOPPED'
+
+
+def writer(reader, image, port, folder, report, *, divider=None, exact_clock=False):
     # No activation/reset/run flags: the preflight left the CPU stopped.
     if digest(reader.read_bytes()) != swire.READER_SHA256:
         raise RuntimeError('Pinned programmer changed; write cancelled.')
-    timing = []
+    command = [sys.executable, str(reader), '-p', port, '-b', '921600', 'wf', '0x0', str(image)]
     if divider is not None:
-        clock_mhz = programmer_clock(divider)
         confirm_stopped(port, divider)
-        timing = ['-c', str(clock_mhz)]
-        report(f'  Writing at qualified SWire divider {divider} (-c {clock_mhz}).')
+        # Always pin the actual divider before the first destructive command;
+        # the upstream integer-clock path otherwise silently tries fallbacks.
+        command = exact_clock_command(command, divider)
+        report(f'  Writing at qualified SWire divider {divider}; no clock fallback.')
+    elif exact_clock:
+        raise RuntimeError('Exact-clock write requires a qualified divider.')
+    else:
+        command.insert(1, '-u')
     with (folder / 'write.log').open('x', encoding='utf-8') as log:
-        child = subprocess.Popen([sys.executable, '-u', str(reader), '-p', port, '-b', '921600',
-                                  *timing, 'wf', '0x0', str(image)], stdout=log, stderr=subprocess.STDOUT,
+        child = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT,
                                  creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         started = last_change = last_report = time.monotonic()
         previous = None
@@ -189,9 +238,10 @@ def writer(reader, image, port, folder, report, *, divider=None):
                     child.wait()
         if child.returncode:
             raise RuntimeError(f'Programmer exited {child.returncode}. See write.log; do not retry the write.')
-    if timing and f'SWire speed for CLK {clock_mhz:.1f} MHz... ok.' not in (
-            folder / 'write.log').read_text(encoding='utf-8', errors='replace'):
-        raise RuntimeError('Programmer did not confirm the qualified clock. Inspect write.log.')
+    if divider is not None:
+        log = (folder / 'write.log').read_text(encoding='utf-8', errors='replace')
+        if clock_marker(divider) not in log or 'Done!' not in log:
+            raise RuntimeError('Programmer did not confirm the qualified clock and completion. Inspect write.log.')
 
 
 def confirm_stopped(port, divider):
@@ -204,24 +254,31 @@ def confirm_stopped(port, divider):
             raise RuntimeError('CPU is no longer stopped; no reset or flash read attempted.')
 
 
-def readback(port, output, reader, backup_receipt, report, *, address=0, size=FLASH_BYTES):
+def readback(port, output, reader, backup_receipt, report, *, address=0, size=FLASH_BYTES,
+             exact_clock=True):
     """Reuse the preflight's confirmed SWire divider."""
     checks = backup_receipt.get('haltChecks', [])
     if not checks or checks[-1].get('cpuControls') != [5, 5]:
         raise RuntimeError('Preflight has no confirmed stopped-CPU/divider evidence.')
     divider = checks[-1]['divider']
-    clock_mhz = programmer_clock(divider)
+    try:
+        clock_mhz = programmer_clock(divider)
+    except RuntimeError:
+        exact_clock = True
+        clock_mhz = None
     confirm_stopped(port, divider)
-    report(f'  Reusing qualified divider {divider} (-c {clock_mhz}); no reset or activation.')
+    report(f'  Reusing qualified divider {divider}; no reset or activation.')
     def runner(command, **_kwargs):
         # Only rf is permitted; no -t, -r or write/erase command is added.
-        command = [*command[:2], '-c', str(clock_mhz), *command[2:]]
+        command = (exact_clock_command(command, divider) if exact_clock else
+                   [*command[:2], '-c', str(clock_mhz), *command[2:]])
         result = swire.run_reader_with_progress(command, log_path=output.with_name(output.name + '.clock.log'),
                                                 size=size, label='Verify read', out=report)
         # Upstream may silently fall back to another clock after -c fails.
         # Keep that as failed evidence rather than claiming this timing worked.
         log = output.with_name(output.name + '.clock.log').read_text(encoding='utf-8', errors='replace')
-        expected = f'SWire speed for CLK {clock_mhz:.1f} MHz... ok.'
+        expected = (clock_marker(divider) if exact_clock else
+                    f'SWire speed for CLK {clock_mhz:.1f} MHz... ok.')
         if result.returncode == 0 and expected not in log:
             raise RuntimeError('Pinned reader did not confirm the saved timing; inspect its clock log.')
         return result
@@ -405,6 +462,156 @@ def verify_only(port):
             report('Evidence: ' + str(folder))
 
 
+def qualify_stopped(port):
+    """Find a fresh divider without activation or reset, and require HALT."""
+    with swire.open_port(port, timeout=0.02, baud=921600) as connection:
+        probe = swire.SwireDiagnostic(connection, 921600)
+        divider = probe.find_divider()
+        controls = [probe.read_register(0x602)[0] for _ in range(2)]
+        if controls != [5, 5]:
+            raise RuntimeError('CPU is not halted. Re-establish SWire HALT explicitly before recovery.')
+        return {'divider': divider, 'cpuControls': controls, 'haltVerified': True,
+                'statistics': dict(probe.stats)}
+
+
+def fresh_recovery(port, *, rewrite=False, reacquire_seconds=None):
+    """Explicit application-only recovery of the same saved failed operation.
+
+    No automatic write retry, full-chip erase, lock deletion or MQTT action.
+    Activation/HALT is allowed only by explicit reacquire_seconds.
+    Verify-only never calls the writer, even when the bytes differ.
+    """
+    state_path = swire.STATE_ROOT / 'zg204zl' / (swire.port_key(port) + '.json')
+    with swire.PortGuard(port):
+        state = swire.read_json(state_path)
+        if (state.get('device'), state.get('port'), state.get('phase'),
+                state.get('verificationScope'), state.get('writeAttempted')) not in {
+                ('ZG-204ZL', port, phase, 'application', True)
+                for phase in ('FAILED', 'WRITING', 'READBACK', 'COMPARISON')}:
+            raise RuntimeError('Fresh recovery requires an unresolved application-only sensor write.')
+        folder = swire.private_output(state['folder'])
+        if swire.read_json(folder / 'summary.json') != state:
+            raise RuntimeError('Saved operation records disagree; inspect before recovery.')
+        authority = swire.authority_path(port)
+        if authority.exists() and swire.read_json(authority)['phase'] not in swire.HALT_READ_PHASES:
+            raise RuntimeError('An existing recovery owns this port.')
+        firmware = firmware_profiles().get(state.get('imageVersion'))
+        if firmware is None or firmware.sha256 != state.get('imageSha256'):
+            raise RuntimeError('Saved firmware pin is unsupported.')
+        snapshot = folder / firmware.filename
+        image = snapshot.read_bytes()
+        if len(image) != firmware.size or len(image) > ERASE_END or digest(image) != firmware.sha256:
+            raise RuntimeError('Saved firmware evidence changed.')
+        preflight_data = (folder / 'preflight.json').read_bytes()
+        if digest(preflight_data) != state.get('preflightSha256'):
+            raise RuntimeError('Saved preflight evidence changed.')
+        preflight = json.loads(preflight_data)
+        identity = (folder / 'identity.bin').read_bytes()
+        if (len(identity) != 8 or identity in (b'\x00' * 8, b'\xff' * 8)
+                or digest(identity) != preflight.get('identitySha256')):
+            raise RuntimeError('Saved sensor identity evidence changed.')
+        attempt_dir = folder / ('recovery-' + datetime.datetime.now().strftime('%Y%m%d-%H%M%S-')
+                                + uuid.uuid4().hex[:6])
+        attempt_dir.mkdir()
+        swire.atomic_json(attempt_dir / 'previous-summary.json', state)
+        attempt = {'folder': str(attempt_dir), 'status': 'STARTED',
+                   'mode': 'rewrite' if rewrite else 'verify-only',
+                   'cpuResetRequested': False, 'flashWriteAttempted': False,
+                   'originalFailedPhase': state.get('failedPhase'),
+                   'originalError': state.get('lastError')}
+        state.setdefault('recoveryAttempts', []).append(attempt)
+
+        def report(message):
+            print(message, file=sys.stderr, flush=True)
+            with (folder / 'progress.log').open('a', encoding='utf-8') as stream:
+                stream.write(datetime.datetime.now().isoformat(timespec='seconds') + ' ' + message + '\n')
+
+        def save(phase=None):
+            if phase is not None:
+                state['phase'] = phase
+            swire.atomic_json(folder / 'summary.json', state)
+            swire.atomic_json(state_path, state)
+
+        save()
+        try:
+            reader = Path(swire.ensure_reader(out=report)['reader'])
+            report('RECOVERY REWRITE requested.' if rewrite else
+                   'VERIFICATION ONLY: no erase or flash programming.')
+            report('Keep the same qualified sensor powered and attached.')
+            if reacquire_seconds is not None:
+                attempt['activationRequested'] = True
+                # pvvx activation toggles RTS (unwired on the qualified setup)
+                # and sends stop commands. It does not request CPU run.
+                attempt['cpuResetRequested'] = True
+                save()
+                halt = swire.await_cpu_halted(port, reader, retry_seconds=reacquire_seconds, out=report)
+            else:
+                halt = qualify_stopped(port)
+            receipt = {'haltChecks': [halt]}
+            attempt['haltCheck'] = halt
+            report(f'Fresh CPU pause confirmed; divider {halt["divider"]}.')
+            save()
+
+            def read(name, address, size):
+                output = attempt_dir / name
+                readback(port, output, reader, receipt, report, address=address, size=size,
+                         exact_clock=True)
+                data = output.read_bytes()
+                if len(data) != size:
+                    raise RuntimeError('Recovery read was incomplete.')
+                return data
+
+            if read('identity.bin', IDENTITY_ADDRESS, 8) != identity:
+                raise RuntimeError('Attached sensor differs from the recorded identity.')
+            for address in ALTERNATE_SLOTS:
+                require_inactive_header(read(f'header-{address:05x}.bin', address, 32), address)
+
+            if rewrite:
+                # Inspect the failed application's first sector twice. Do not
+                # require its old header to survive a partial erase/write.
+                sample = read('application-sector-first.bin', 0, 0x1000)
+                if read('application-sector-second.bin', 0, 0x1000) != sample:
+                    raise RuntimeError('Application sector reads differ; recovery write refused.')
+                attempt['sampleSha256'] = digest(sample)
+                attempt['sampleMatchesCandidate'] = sample == image[:0x1000]
+                if read('identity-before-write.bin', IDENTITY_ADDRESS, 8) != identity:
+                    raise RuntimeError('Attached sensor changed before recovery write.')
+                if digest(snapshot.read_bytes()) != firmware.sha256:
+                    raise RuntimeError('Saved firmware changed before recovery write.')
+                attempt['flashWriteAttempted'] = True
+                save('WRITING')
+                report('Writing saved pinned application at 0x00000; erasing only application sectors.')
+                writer(reader, snapshot, port, attempt_dir, report, divider=halt['divider'], exact_clock=True)
+                save('READBACK')
+                halt = qualify_stopped(port)
+                receipt = {'haltChecks': [halt]}
+                attempt['postWriteHaltCheck'] = halt
+                save()
+                if read('identity-before-verify.bin', IDENTITY_ADDRESS, 8) != identity:
+                    raise RuntimeError('Attached sensor changed after recovery write.')
+
+            after = read('after.bin', 0, ERASE_END)
+            if read('identity-after.bin', IDENTITY_ADDRESS, 8) != identity:
+                raise RuntimeError('Attached sensor changed during verification.')
+            verify_application(after, image)
+            attempt.update(status='VERIFIED', afterSha256=digest(after))
+            state.update(afterSha256=digest(after), preservationVerified=False, bootVerified=False,
+                         verifiedReadback=str(attempt_dir / 'after.bin'))
+            state.pop('failedPhase', None)
+            state.pop('lastError', None)
+            save('VERIFIED')
+            report('SUCCESS: application and erased tail verified. CPU still stopped.')
+            report('Power-cycle only after disconnecting the programmer, then check actual Zigbee boot.')
+        except BaseException as error:
+            attempt.update(status='FAILED', error=str(error))
+            if attempt['flashWriteAttempted']:
+                state.update(failedPhase=state['phase'], lastError=str(error))
+            save('FAILED')
+            raise
+        finally:
+            report('Recovery evidence: ' + str(attempt_dir))
+
+
 def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False, auto_refresh=False):
     from serial.tools import list_ports
     if skip_backup and version != NATIVE_VERSION:
@@ -442,7 +649,8 @@ def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False, a
         if state_path.exists():
             previous = swire.read_json(state_path)
             if previous.get('writeAttempted') and previous.get('phase') != 'VERIFIED':
-                raise RuntimeError('Previous sensor write requires inspection: ' + previous['folder'])
+                raise RuntimeError('Previous sensor write requires inspection: ' + previous['folder']
+                                   + '. Use --verify-only; for an explicit native recovery rewrite use --recover-write.')
         save('PREPARING')
         try:
             reader = Path(swire.ensure_reader(out=report)['reader'])
@@ -455,7 +663,15 @@ def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False, a
                 save('LAYOUT_CHECK')
                 receipt = preflight_without_backup(port, reader, folder, report, retry_seconds)
                 state['preflightSha256'] = digest((folder / 'preflight.json').read_bytes())
-                writer_options['divider'] = receipt['haltChecks'][-1]['divider']
+                # Requalify before destructive access; the CPU must still be halted.
+                halt = qualify_stopped(port)
+                receipt = {'haltChecks': [halt]}
+                state['preWriteHaltCheck'] = halt
+                readback(port, folder / 'identity-before-write.bin', reader, receipt, report,
+                         address=IDENTITY_ADDRESS, size=8)
+                if (folder / 'identity-before-write.bin').read_bytes() != (folder / 'identity.bin').read_bytes():
+                    raise RuntimeError('Attached sensor changed before write.')
+                writer_options['divider'] = halt['divider']
             else:
                 report('[1/4] Reading your sensor backup ONCE (512 KiB).')
                 save('BACKUP')
@@ -479,7 +695,21 @@ def run(port, seconds, version='v0140', image_path=None, *, skip_backup=False, a
             size = ERASE_END if skip_backup else FLASH_BYTES
             report(f'[3/4] Reading back ONCE ({size // 1024} KiB), keeping the CPU stopped.')
             save('READBACK')
+            if skip_backup:
+                halt = qualify_stopped(port)
+                state['postWriteHaltCheck'] = halt
+                receipt = {'haltChecks': [halt]}
+                save('READBACK')
+                readback(port, folder / 'identity-before-verify.bin', reader, receipt, report,
+                         address=IDENTITY_ADDRESS, size=8)
+                if (folder / 'identity-before-verify.bin').read_bytes() != (folder / 'identity.bin').read_bytes():
+                    raise RuntimeError('Attached sensor changed after write.')
             readback(port, folder / 'after.bin', reader, receipt, report, size=size)
+            if skip_backup:
+                readback(port, folder / 'identity-after-verify.bin', reader, receipt, report,
+                         address=IDENTITY_ADDRESS, size=8)
+                if (folder / 'identity-after-verify.bin').read_bytes() != (folder / 'identity.bin').read_bytes():
+                    raise RuntimeError('Attached sensor changed during verification.')
             save('COMPARISON')
             after = (folder / 'after.bin').read_bytes()
             if skip_backup:
@@ -554,6 +784,14 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--verify-only', action='store_true',
                       help='read and verify the last write on this port without rewriting or resetting')
+    mode.add_argument('--recover-write', action='store_true',
+                      help='explicitly rewrite and verify the saved failed application on the same halted sensor')
+    parser.add_argument('--fresh-clock', action='store_true',
+                        help='compatibility alias: fresh clock is default for app-only verification')
+    parser.add_argument('--reacquire', action='store_true',
+                        help='explicitly allow activation/HALT and bounded link retries for native recovery')
+    parser.add_argument('--native', action='store_true',
+                        help='native launcher defaults (v0156, app-only; recovery modes use saved evidence)')
     mode.add_argument('--write-saved', action='store_true',
                       help='resume the last complete backup stopped before writing; then verify once')
     mode.add_argument('--skip-backup', action='store_true',
@@ -562,8 +800,24 @@ def main():
                       help='after power-cycle, verify the last v0156 device and refresh its Zigbee2MQTT interview')
     parser.add_argument('--mqtt-config', type=Path, help='private broker YAML or site JSON. For v0156, refresh automatically after flashing.')
     args = parser.parse_args()
+    if args.native:
+        if args.version is not None or args.image is not None:
+            parser.error('--native uses the pinned native image; omit --version and --image.')
+        if not (args.verify_only or args.recover_write or args.write_saved or args.refresh_z2m):
+            args.version = NATIVE_VERSION
+            args.skip_backup = True
+        if (args.skip_backup or args.refresh_z2m) and args.mqtt_config is None:
+            config = os.environ.get('ZG204ZL_MQTT_CONFIG')
+            if config:
+                args.mqtt_config = Path(config)
+    if args.reacquire and not (args.verify_only or args.recover_write):
+        parser.error('--reacquire requires --verify-only or --recover-write.')
     if not 1 <= args.seconds <= 900 or not re.fullmatch(r'COM\d+', args.port, re.I):
         parser.error('use a COM port and --seconds 1..900')
+    if args.fresh_clock and not args.verify_only:
+        parser.error('--fresh-clock requires --verify-only.')
+    if args.recover_write and (args.version is not None or args.image is not None):
+        parser.error('--recover-write uses the saved operation. Omit --version and --image.')
     if args.verify_only and (args.version is not None or args.image is not None):
         parser.error('--verify-only uses the saved image. Omit --version and --image.')
     if args.write_saved and (args.version is not None or args.image is not None):
@@ -573,7 +827,7 @@ def main():
     if args.refresh_z2m:
         if args.mqtt_config is None or args.version is not None or args.image is not None:
             parser.error('--refresh-z2m requires --mqtt-config and uses the saved v0156 flash receipt.')
-    elif args.mqtt_config is not None and (args.verify_only or args.write_saved or args.version != NATIVE_VERSION):
+    elif args.mqtt_config is not None and (args.verify_only or args.write_saved or args.recover_write or args.version != NATIVE_VERSION):
         parser.error('--mqtt-config requires --version v0156 for a flash or --refresh-z2m for recovery.')
     try:
         if args.mqtt_config is not None:
@@ -584,8 +838,18 @@ def main():
             refresh_zigbee2mqtt(args.port.upper(), args.mqtt_config)
         elif args.write_saved:
             write_saved(args.port.upper())
+        elif args.recover_write:
+            fresh_recovery(args.port.upper(), rewrite=True,
+                           reacquire_seconds=args.seconds if args.reacquire else None)
         elif args.verify_only:
-            verify_only(args.port.upper())
+            port = args.port.upper()
+            state = swire.read_json(swire.STATE_ROOT / 'zg204zl' / (swire.port_key(port) + '.json'))
+            if state.get('verificationScope') == 'application' and state.get('phase') != 'VERIFIED':
+                fresh_recovery(port, reacquire_seconds=args.seconds if args.reacquire else None)
+            elif args.fresh_clock or args.reacquire:
+                raise RuntimeError('Fresh-clock recovery is only for unresolved native application writes.')
+            else:
+                verify_only(port)
         else:
             folder = run(args.port.upper(), args.seconds, args.version or 'v0140', args.image,
                 skip_backup=args.skip_backup, auto_refresh=args.mqtt_config is not None)
