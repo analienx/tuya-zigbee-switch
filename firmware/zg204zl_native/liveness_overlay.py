@@ -1,4 +1,4 @@
-"""Apply the v0164 liveness candidate over verified v0160 sources."""
+"""Apply the v0165 liveness candidate over verified v0160 sources."""
 import argparse
 import hashlib
 import json
@@ -77,7 +77,20 @@ def parent_header(s):
     return s[:start] + s[battery:types] + s[function:end] + '#endif\n'
 
 
+def tx_source(s):
+    """Lighting waits for the Time request's APS confirm, not for its reply."""
+    s = once(s, 'nc.clock.pending || nc.clock.sending || ', 'nc.clock.sending || ')
+    return once(s, ' && !nc.clock.pending && !nc.clock.sending', ' && !nc.clock.sending')
+
+
+def port_source(s):
+    s = once(s, 'zg_parent_link[17]', 'zg_parent_link[22]')
+    return once(s, 'app_fastPollWindow(3000)', 'app_fastPollWindow(10000)')
+
+
 def time_source(s):
+    # One APS retry or a busy coordinator outlasts 3 s.
+    s = once(s, 'nc_port_now() + 3000;', 'nc_port_now() + 10000;')
     s = once(s, '    if (nc.clock.sending == 1 && nc_due(nc_port_now(), nc.clock.tx_deadline))\n'
                  '        nc.clock.sending = 2;',
              """    /* Once the app deadline passes, let lighting resume. The SDK
@@ -131,11 +144,12 @@ def apply(source, base_manifest):
         'src/zb_appCb.c': app_source,
         'src/parent_runtime.inc': lambda _: parent_source(),
         'src/parent_policy.h': parent_header,
-        'src/nc_port_tlsr.c': lambda s: once(s, 'zg_parent_link[17]', 'zg_parent_link[22]'),
+        'src/nc_port_tlsr.c': port_source,
+        'src/nc_tx.c': tx_source,
         'src/nc.h': time_header,
         'src/nc_time.c': time_source,
         'src/version_cfg.h': lambda s: once(s, '#define APP_BUILD\t\t\t\t0x60',
-                                           '#define APP_BUILD\t\t\t\t0x64'),
+                                           '#define APP_BUILD\t\t\t\t0x65'),
         MAIN: boot_source,
         APP_CFG: lambda s: once(s, '#define MODULE_WATCHDOG_ENABLE' + '\t' * 6 + '0',
                                 '#define MODULE_WATCHDOG_ENABLE' + '\t' * 6 + '1'),
@@ -162,7 +176,7 @@ int nc_port_time_inflight(uint8_t aps) {
         data = content.encode()
         hashes[name] = hashlib.sha256(data).hexdigest()
         (source / name).write_bytes(data)
-    print(json.dumps({'build_id': '3001-0164', 'file_version': '0x01643001',
+    print(json.dumps({'build_id': '3001-0165', 'file_version': '0x01653001',
                       'base_manifest_sha256': hashlib.sha256(base_manifest.read_bytes()).hexdigest(),
                       'patched_source_sha256': hashes}, sort_keys=True, indent=2))
 

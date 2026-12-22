@@ -20,12 +20,23 @@ permissions:
 
 jobs:
   build:
+    name: build ${{ matrix.variant }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: v0159
+            file-version: '01593001'
+            base: parent-overlay
+          - variant: v0165
+            file-version: '01653001'
+            base: liveness-overlay
     env:
       CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
-      VARIANT: v0159
-      FILE_VERSION: '01593001'
+      VARIANT: ${{ matrix.variant }}
+      FILE_VERSION: ${{ matrix.file-version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -53,19 +64,16 @@ jobs:
           python control/firmware/zg204zl_native/startup_diagnostic.py --source upstream --profile v0156-safe-switches > evidence/diagnostic-overlay.json
           python control/firmware/zg204zl_native/adaptive_overlay.py --source upstream > evidence/adaptive-overlay.json
           python control/firmware/zg204zl_native/adaptive_crc.py --source upstream > evidence/adaptive-crc.json
-          if [ "$VARIANT" = v0158 ] || [ "$VARIANT" = v0159 ]; then
-            python control/firmware/zg204zl_native/release_overlay.py --source upstream > evidence/release-overlay.json
+          python control/firmware/zg204zl_native/release_overlay.py --source upstream > evidence/release-overlay.json
+          python control/firmware/zg204zl_native/parent_overlay.py --source upstream --base-manifest evidence/release-overlay.json > evidence/parent-overlay.json
+          if [ "$VARIANT" = v0165 ]; then
+            python control/firmware/zg204zl_native/next_candidate_overlay.py --source upstream --base-manifest evidence/parent-overlay.json > evidence/next-overlay.json
+            python control/firmware/zg204zl_native/liveness_overlay.py --source upstream --base-manifest evidence/next-overlay.json > evidence/liveness-overlay.json
           fi
-          if [ "$VARIANT" = v0159 ]; then
-            python control/firmware/zg204zl_native/parent_overlay.py --source upstream --base-manifest evidence/release-overlay.json > evidence/parent-overlay.json
-          fi
-          python control/firmware/zg204zl_native/pir_only_overlay.py --source upstream --base-manifest evidence/parent-overlay.json > evidence/pir-only-overlay.json
+          python control/firmware/zg204zl_native/pir_only_overlay.py --source upstream --base-manifest evidence/${{ matrix.base }}.json > evidence/pir-only-overlay.json
       - name: Compile adaptive candidate
         run: |
-          link_flags="--gc-sections -nostartfiles -Map=build/ZG204Z.map"
-          if [ "$VARIANT" = v0159 ]; then
-            link_flags="$link_flags --wrap=af_aps_data_entry"
-          fi
+          link_flags="--gc-sections -nostartfiles -Map=build/ZG204Z.map --wrap=af_aps_data_entry"
           make -C upstream -f makefile \
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/sdk-size.mk" \
             -f "$GITHUB_WORKSPACE/control/firmware/zg204zl_native/app-size.mk" \
@@ -90,12 +98,12 @@ jobs:
           PY
       - name: Verify native and OTA image integrity, linked code and RAM
         run: |
-          python control/firmware/zg204zl_native/verify_pir_only.py --directory evidence --source-commit "$CANDIDATE"
+          python control/firmware/zg204zl_native/verify_pir_only.py --variant "$VARIANT" --directory evidence --source-commit "$CANDIDATE"
           python -m unittest discover -s control/firmware/zg204zl_native -p 'test_pir_only.py' -v
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: zg204z-v0159-evidence-${{ env.CANDIDATE }}
+          name: zg204z-${{ matrix.variant }}-evidence-${{ env.CANDIDATE }}
           path: |
             evidence/*.json
             evidence/*.log
@@ -105,10 +113,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: zg204z-v0159-build-${{ env.CANDIDATE }}
+          name: zg204z-${{ matrix.variant }}-build-${{ env.CANDIDATE }}
           path: |
-            evidence/ZG204Z_v0159.bin
-            evidence/1141-0240-01593001-ZG204Z.zigbee
+            evidence/ZG204Z_${{ matrix.variant }}.bin
+            evidence/1141-0240-${{ matrix.file-version }}-ZG204Z.zigbee
             evidence/manifest.json
             evidence/size.json
             evidence/pir-only-overlay.json

@@ -257,17 +257,17 @@ try {
             assert.ok(supported.some(expose => expose.property === property), property);
         }
     }
-    for (const softwareBuildID of ['3001-0157', '3001-0158', '3001-0159', '3001-0160', '3001-0161', '3001-0162', '3001-0163', '3001-0164']) {
+    for (const softwareBuildID of ['3001-0157', '3001-0158', '3001-0159', '3001-0160', '3001-0161', '3001-0162', '3001-0163', '3001-0164', '3001-0165']) {
         const candidateSensor = {...sensor, softwareBuildID};
         const selected = await findByDevice(candidateSensor);
         assert.equal(selected?.externalConverterName, converterName);
         for (const key of ['brightness_mode','responsiveness_mode','native_config_status'])
             assert.ok(properties(selected, candidateSensor).some(expose => expose.property === key), key);
         assert.equal(properties(selected, candidateSensor).some(expose => expose.property === 'parent_link'),
-            ['3001-0159', '3001-0160', '3001-0161', '3001-0162', '3001-0163', '3001-0164'].includes(softwareBuildID));
+            ['3001-0159', '3001-0160', '3001-0161', '3001-0162', '3001-0163', '3001-0164', '3001-0165'].includes(softwareBuildID));
         for (const key of ['condition_mode', 'lux_qualified', 'lux_diagnostics'])
             assert.equal(properties(selected, candidateSensor).some(expose => expose.property === key),
-                ['3001-0160', '3001-0161', '3001-0162', '3001-0163', '3001-0164'].includes(softwareBuildID));
+                ['3001-0160', '3001-0161', '3001-0162', '3001-0163', '3001-0164', '3001-0165'].includes(softwareBuildID));
         const diagnosticsConverter = selected.fromZigbee.find(c => c.cluster === 'nativeControl');
         const diagnostics = Buffer.from([1, 9 << 2, 0, 0, 0, 0xff, 0xff, 0x10, 0, 0, 6, 0]);
         const decode = () => JSON.parse(diagnosticsConverter.convert(null, {data: {diagnostics}}).native_diagnostics);
@@ -285,11 +285,15 @@ try {
     assert.deepEqual(schedule.features.map(x => x.property), ['time_enabled','start','end','fade_in','fade_out']);
     for (const property of ['occupancy','remote_on_off','pir_timeout','parent_link','native_config_status'])
         assert.ok(pirExposes.some(x => x.property === property), property);
+    const pirRecovery = {...noLux, softwareBuildID: '3001-0165'};
+    const recoveryExposes = properties(await findByDevice(pirRecovery), pirRecovery).map(x => x.property);
+    assert.ok(['parent_link', 'responsiveness_mode'].every(x => recoveryExposes.includes(x)));
+    assert.ok(!['condition_mode', 'lux_diagnostics', 'illuminance'].some(x => recoveryExposes.includes(x)));
     const pirSetter = pirOnlyDefinition.toZigbee.find(c => c.key.includes('native_lighting'));
     await assert.rejects(() => pirSetter.convertSet({},'native_lighting_schedule',{lux_enabled:true},{device:noLux}), /no illuminance sensor/);
     const stockPIR = await findByDevice({...noLux, modelID:'ZG-204Z', softwareBuildID:'0102012026'});
     assert.notEqual(stockPIR?.externalConverterName,converterName);
-    for (const softwareBuildID of ['3001-0148', '3001-0165', undefined]) {
+    for (const softwareBuildID of ['3001-0148', '3001-0166', undefined]) {
         const fallback = await findByDevice({...sensor, softwareBuildID});
         assert.ok(fallback);
         assert.notEqual(fallback.externalConverterName, converterName);

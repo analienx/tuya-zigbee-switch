@@ -460,3 +460,23 @@ shutdown. Check recovery without motion, with the old parent absent, and
 with only a weak parent accepting secured rejoins. Measure current and
 verify native OFF delivery, retention wake and OTA behavior. A cached
 occupancy event after bridge restart cannot establish device recovery.
+
+## v0165 Time window and PIR-only recovery
+
+Build `3001-0165`: ZG-204ZL `0x1141 / 0x0232 / 0x01653001` and PIR-only
+ZG-204Z `0x1141 / 0x0240 / 0x01653001`, both hardware-unqualified.
+
+A Time reply is accepted for 10 seconds instead of 3, with a matching
+fast-poll window. One APS retry or a busy coordinator could exceed 3 seconds,
+and time-based motion rules then waited 30 seconds or longer for the next
+request. Lighting now waits only for the Time request's APS confirmation, so
+the longer window does not delay a lamp.
+
+The PIR-only build previously stopped at v0159. It now takes the same v0160
+and liveness sources, including the coordinator probes, rejoin scheduling and
+last-resort reset. It has no light sensor: lux conditions stay refused and
+the lux diagnostics attribute reports no sample. The wired launcher still
+carries only v0159, so v0165 for the ZG-204Z is an OTA or bench image.
+
+On hardware, repeat the v0164 outage checks on a ZG-204Z, and confirm that
+motion during a Time request lights the lamp at once.

@@ -1,4 +1,4 @@
-"""Verify the PIR-only v0159 build, not a relabelled ZG-204ZL binary."""
+"""Verify a PIR-only build, not a relabelled ZG-204ZL binary."""
 import argparse
 import hashlib
 import json
@@ -12,16 +12,19 @@ import verify_image
 from verify_native import verify_switch_dispatch, verify_parent_receive_hook
 
 
-def verify(directory, commit):
+def verify(directory, commit, variant='v0159'):
     if not re.fullmatch(r'[0-9a-f]{40}', commit):
         raise ValueError('Expected exact candidate commit')
     overlay = json.loads((directory / 'pir-only-overlay.json').read_text())
     if (overlay['board_id'], overlay['image_type'], overlay['illuminance']) != (64, '0x0240', False):
         raise ValueError('Wrong hardware specialization')
-    baseline.VARIANTS['v0159'] = baseline.Variant(0x01593001, 'RF_POWER_INDEX_P3p01dBm', 3.01)
-    native = directory / 'ZG204Z_v0159.bin'
-    result = verify_image.verify(native, directory / '1141-0240-01593001-ZG204Z.zigbee',
-                                 'v0159', image_type=0x0240, board='ZG-204Z',
+    version = {'v0159': 0x01593001, 'v0165': 0x01653001}[variant]
+    if overlay['file_version'] != f'0x{version:08x}':
+        raise ValueError('Overlay and variant differ')
+    baseline.VARIANTS[variant] = baseline.Variant(version, 'RF_POWER_INDEX_P3p01dBm', 3.01)
+    native = directory / f'ZG204Z_{variant}.bin'
+    result = verify_image.verify(native, directory / f'1141-0240-{version:08X}-ZG204Z.zigbee',
+                                 variant, image_type=0x0240, board='ZG-204Z',
                                  model='ZG204Z')
     if result['native']['bytes'] > 0x20000 - 256:
         raise ValueError('PIR-only build exceeds 128 KiB application with 256 byte reserve')
@@ -35,6 +38,8 @@ def verify(directory, commit):
     # native control functions, and no linked illuminance implementation.
     symbols = set(re.findall(r'^[0-9a-f]+ <([^>]+)>:$', listing, re.MULTILINE))
     required = {'nc_motion', 'nc_absence', 'nc_service', 'nc_rx', 'nc_aps_confirm'}
+    if variant != 'v0159':
+        required |= {'drv_wd_start', 'drv_wd_clear', 'zb_zdoNodeDescReq', 'liveness_response'}
     if not required <= symbols:
         raise ValueError('Missing native motion/control symbols: ' + str(sorted(required-symbols)))
     if symbols & {'read_illumi_sensor', 'zcl_illuminanceLevelSensing_register',
@@ -54,5 +59,6 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--directory', type=Path, required=True)
     p.add_argument('--source-commit', required=True)
+    p.add_argument('--variant', choices=['v0159', 'v0165'], default='v0159')
     args = p.parse_args()
-    print(json.dumps(verify(args.directory,args.source_commit), indent=2))
+    print(json.dumps(verify(args.directory, args.source_commit, args.variant), indent=2))

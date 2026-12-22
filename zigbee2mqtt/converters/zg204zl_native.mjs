@@ -35,9 +35,9 @@ const profiles = ['legacy', 'battery_saver', 'balanced', 'responsive'];
 const conditionModes = ['all', 'any'];
 const ruleProperties = ['condition_mode', 'lux_qualified'];
 const pirOnly = (device) => device?.modelID === 'ZG-204Z-z';
-const hasLuxRules = (device) => device?.modelID === 'ZG-204ZL-z' && ['3001-0160', '3001-0161', '3001-0162', '3001-0163', '3001-0164'].includes(device.softwareBuildID);
-const adaptive = (device) => hasLuxRules(device) || ['3001-0157', '3001-0158', '3001-0159'].includes(device?.softwareBuildID);
-const hasParentLink = (device) => hasLuxRules(device) || device?.softwareBuildID === '3001-0159';
+const hasLuxRules = (device) => device?.modelID === 'ZG-204ZL-z' && ['3001-0160', '3001-0161', '3001-0162', '3001-0163', '3001-0164', '3001-0165'].includes(device.softwareBuildID);
+const adaptive = (device) => hasLuxRules(device) || ['3001-0157', '3001-0158', '3001-0159', '3001-0165'].includes(device?.softwareBuildID);
+const hasParentLink = (device) => hasLuxRules(device) || ['3001-0159', '3001-0165'].includes(device?.softwareBuildID);
 const candidateOptions = {...options, timeout: 8000};
 // Let converter readback govern retries instead of herdsman queueing or recovery.
 const singleCommandAttempt = {sendPolicy: 'immediate', disableRecovery: true};
@@ -370,7 +370,8 @@ function makeDefinition(pir = false) {
 return {
     // These exact builds share the native-control wire format. Other builds
     // continue to use the built-in device definition.
-    fingerprint: pir ? [{modelID: 'ZG-204Z-z', manufacturerName: 'HOBEIAN', softwareBuildID: '3001-0159'}] : [
+    fingerprint: pir ? [{modelID: 'ZG-204Z-z', manufacturerName: 'HOBEIAN', softwareBuildID: '3001-0159'},
+        {modelID: 'ZG-204Z-z', manufacturerName: 'HOBEIAN', softwareBuildID: '3001-0165'}] : [
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0149'},
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0156'},
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0157'},
@@ -381,6 +382,7 @@ return {
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0162'},
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0163'},
         {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0164'},
+        {modelID: 'ZG-204ZL-z', softwareBuildID: '3001-0165'},
     ],
     model: pir ? 'ZG-204Z-z' : 'ZG-204ZL-z', vendor: 'Custom devices (DiY)',
     description: pir ? 'PIR-only motion sensor with native time rules and fades' : 'Luminance motion sensor with native conditional binding and fades',

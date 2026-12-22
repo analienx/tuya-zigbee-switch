@@ -30,11 +30,13 @@ class Native(unittest.TestCase):
                 path.write_text(content)
             apply(source / 'native')
             if os.environ.get('ZG204ZL_TEST_LIVENESS'):
-                from liveness_overlay import time_header, time_source
+                from liveness_overlay import time_header, time_source, tx_source
                 header = source / 'native/nc.h'
                 header.write_text(time_header(header.read_text()))
                 time = source / 'native/nc_time.c'
                 time.write_text(time_source(time.read_text()))
+                sender = source / 'native/nc_tx.c'
+                sender.write_text(tx_source(sender.read_text()))
                 host = source / 'host/nc_port_host.c'
                 with host.open('a') as out:
                     out.write('static int time_inflight;\n'
@@ -404,6 +406,25 @@ class Native(unittest.TestCase):
         self.assertEqual(self.fw.host_inflight(), 0)
         self.assertFalse(self.diag()[7] & 8)
         self.fw.host_time_inflight(0)
+
+    @unittest.skipUnless(os.environ.get('ZG204ZL_TEST_LIVENESS'), 'v0165 hosted gate')
+    def test_late_time_reply_is_used_and_does_not_hold_lighting(self):
+        self.config(flags=1); self.fw.host_bind(0, 123, 1, 2, 0); self.fw.nc_service()
+        self.receive_clock()
+        self.advance(3630000)
+        self.assertEqual((self.fw.host_count(), self.fw.host_cluster(1)), (2, 10))
+        self.event('nc_motion')
+        self.assertEqual(self.fw.host_count(), 2)  # the request still owns APS
+        self.ack(1)
+        self.assertEqual((self.fw.host_count(), self.fw.host_cluster(2)), (3, 8))
+        self.ack(2)
+        self.fw.host_advance(9999)
+        self.receive_clock(self.clock_payload(utc=849459600 + 3639), request=1)
+        self.advance(300000)  # past the first reply's validity
+        self.assertGreaterEqual(self.fw.nc_local_minute(), 0)
+        self.fw.host_reset(); self.config(flags=1); self.fw.nc_service()
+        self.ack(0); self.fw.host_advance(10000); self.receive_clock()
+        self.assertEqual(self.fw.nc_local_minute(), -1)
 
     def test_full_binding_table_replacement_is_seen_in_one_scan(self):
         self.config()
