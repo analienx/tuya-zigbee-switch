@@ -22,13 +22,13 @@ jobs:
             image_type: 45577
           - variant: recovery
             channel: link-policy-candidate
-            build: 1.1.9-bseedrv5
-            version: '0x11023016'
+            build: 1.1.9-bseedrv6
+            version: '0x11023017'
             image_type: 45577
           - variant: client
             channel: ''
-            build: 1.1.8-bseedcli7
-            version: '0x11023016'
+            build: 1.1.8-bseedcli8
+            version: '0x11023017'
             image_type: 65025
     env:
       EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}

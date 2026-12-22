@@ -343,15 +343,15 @@ void relay_schedule_tick(uint32_t now) {
         return;
 
     last_handled_wall_minute = next_event.wall_minute;
-    if (target->physical_relay_mode == ZCL_ONOFF_PHYSICAL_RELAY_MODE_ATTACHED &&
-        !target->protection_tripped) {
+    if (target->physical_relay_mode == ZCL_ONOFF_PHYSICAL_RELAY_MODE_ATTACHED) {
+        // While tripped the relay cluster only records which state to restore.
         bool on = relay_cluster_is_physically_on(target);
         if (next_event.action && !on) {
 #ifdef BSEED_INCIDENT_JOURNAL
             incident_journal_set_pending_origin(INCIDENT_ORIGIN_SCHEDULE);
 #endif
             relay_cluster_on(target);
-        } else if (!next_event.action && on) {
+        } else if (!next_event.action && (on || target->protection_tripped)) {
 #ifdef BSEED_INCIDENT_JOURNAL
             incident_journal_set_pending_origin(INCIDENT_ORIGIN_SCHEDULE);
 #endif

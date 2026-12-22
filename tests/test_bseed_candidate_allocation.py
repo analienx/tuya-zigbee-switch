@@ -55,6 +55,9 @@ def test_candidates_follow_canonical_board_allocator():
     for role, build in ((45577, '1.1.9-bseedrv5'), (65025, '1.1.8-bseedcli7')):
         allocation = emit_make_vars(local, role, build)
         assert int(allocation['FILE_VERSION'], 0) == 0x11023016
+    # Their successors are still unsealed and allocate from the live registry.
+    for role, build in ((45577, '1.1.9-bseedrv6'), (65025, '1.1.8-bseedcli8')):
+        assert int(emit_make_vars(registry, role, build)['FILE_VERSION'], 0) == 0x11023017
 
 
 def test_retired_pm_return_tuple_stays_reserved_without_being_a_candidate():

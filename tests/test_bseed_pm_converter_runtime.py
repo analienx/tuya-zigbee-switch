@@ -367,6 +367,36 @@ for (const k of keys) assert.ok(tz.key.includes(k), k);
                    check=True, capture_output=True, text=True)
 
 
+def test_protection_reset_is_gated_by_firmware(tmp_path):
+    converter = tmp_path / 'switch_custom.js'
+    converter.write_text(_render())
+    script = r'''
+const assert = require('node:assert/strict');
+const {prepareDefinition} = require('zigbee-herdsman-converters');
+const definitions = require(process.argv[1]);
+const find = name => prepareDefinition(definitions.find(d => d.zigbeeModel?.includes(name)));
+const pm = find('TS011F-BS-PM');
+const shown = build => pm.exposes({softwareBuildID: build, endpoints: []}, {})
+    .some(e => e.property === 'protection_reset');
+assert.ok(shown('1.2.5-bseedr30') && shown('1.2.5-bseedcli33'));
+assert.ok(!shown('1.2.5-bseedr29') && !shown('1.2.5-bseedcli32') && !shown(undefined));
+const tz = pm.toZigbee.find(t => t.key?.includes('protection_reset'));
+assert.ok(!find('TS011F-BS').toZigbee.some(t => t.key?.includes('protection_reset')));
+(async () => {
+    const writes = [];
+    const ep1 = {ID: 1, write: async (c, a) => writes.push([c, a])};
+    const meta = build => ({device: {softwareBuildID: build, getEndpoint: id => id === 1 ? ep1 : null}});
+    await assert.rejects(tz.convertSet(ep1, 'protection_reset', 'reset', meta('1.2.5-bseedr29')), /unavailable/);
+    await assert.rejects(tz.convertSet(ep1, 'protection_reset', 'none', meta('1.2.5-bseedr30')), /accepts only/);
+    assert.deepEqual(writes, []);
+    await tz.convertSet(ep1, 'protection_reset', 'reset', meta('1.2.5-bseedr30'));
+    assert.deepEqual(writes, [['haElectricalMeasurement', {0xff36: {value: 0, type: 0x30}}]]);
+})().catch(e => {console.error(e); process.exit(1);});
+'''
+    subprocess.run(['node', '-e', script, str(converter)], cwd=ROOT,
+                   check=True, capture_output=True, text=True)
+
+
 def test_incident_backend_pins_device_and_awaits_write():
     subprocess.run(["node", "-e", r"""
 const assert = require('node:assert/strict');

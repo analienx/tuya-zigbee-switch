@@ -17,8 +17,9 @@ def test_router_power_guard_compiler(power, rx, passed):
     assert (result.returncode == 0) is passed, result.stderr
 
 
+@pytest.mark.parametrize('pm', [0, 1])
 @pytest.mark.parametrize('router', [0, 1])
-def test_runtime_snapshot_sdk_widths_irq_timing_and_fault_stop(tmp_path, router):
+def test_runtime_snapshot_sdk_widths_irq_timing_and_fault_stop(tmp_path, router, pm):
     sdk = sdk_file('zigbee/common/includes/zb_common.h')
     diag = re.search(r'/\* diagnostics for stack \*/\s*(typedef struct \{.*?\} sys_diagnostics_t;)', sdk, re.S).group(1)
     shim = r'''
@@ -63,8 +64,14 @@ static void af_powerDescriptorCopy(power_descriptor_t *p) {p->current_power_mode
     (tmp_path/'zb_api.h').write_text('#include "tl_common.h"\n')
     (tmp_path/'watchdog.h').write_text('#include "tl_common.h"\n')
     (tmp_path/'telink_size_t_hack.h').write_text('')
+    (tmp_path/'zigbee').mkdir()
+    (tmp_path/'zigbee/relay_cluster.h').write_text('void relay_clusters_cut_output(void);\n')
     code = '#include "' + (ROOT/'src/telink/hal/router_health.c').as_posix() + '"\n' + r'''
 uint32_t hal_millis(void) {return now;}
+static unsigned relay_cut;
+#ifdef BSEED_PM_B28WRPVX
+void relay_clusters_cut_output(void) {assert(irq_depth && !radio_off); relay_cut++;}
+#endif
 uint8_t telink_route_entry_count(bool active) {return active ? routes-1 : routes;}
 static u32 get32(u8 *p) {return p[0]|((u32)p[1]<<8)|((u32)p[2]<<16)|((u32)p[3]<<24);}
 int main(void) {
@@ -101,6 +108,11 @@ int main(void) {
 #endif
     if(!setjmp(fault)) {hal_telink_counter_fault(6);assert(0);}
     assert(irq_depth==1 && radio_off==1 && watchdog_stopped==1);
+#ifdef BSEED_PM_B28WRPVX
+    assert(relay_cut==1);
+#else
+    assert(relay_cut==0);
+#endif
     assert(counter_failures==1 && firmware_runtime_snapshot[4]==6);
     return 0;
 }
@@ -110,6 +122,7 @@ int main(void) {
     subprocess.run(['cc', '-std=c99', '-Wall', '-Werror', '-Wno-unused-function',
                     '-Wno-unused-variable', f'-DZB_ROUTER_ROLE={router}',
                     *(['-DROUTER=1'] if router else []),
+                    *(['-DBSEED_PM_B28WRPVX=1'] if pm else []),
                     '-I', str(tmp_path), '-I', str(ROOT/'src'),
                     '-I', str(ROOT/'src/telink'), str(c), '-o', str(exe)],
                    check=True, capture_output=True, text=True)

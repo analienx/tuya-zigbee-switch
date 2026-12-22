@@ -14,7 +14,10 @@ void overload_protection_init(overload_protection_t *op) {
     op->cfg.reconnect_delay_s = 60;
     op->cfg.hard_power_w      = OVERLOAD_HARD_POWER_W;
     op->cfg.hard_current_ma   = OVERLOAD_HARD_CURRENT_MA;
+    overload_protection_reset(op);
+}
 
+void overload_protection_reset(overload_protection_t *op) {
     op->alarm = OVERLOAD_ALARM_NONE;
 #ifdef BSEED_INCIDENT_JOURNAL
     op->trip_reason = OVERLOAD_ALARM_NONE;

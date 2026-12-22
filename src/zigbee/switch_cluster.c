@@ -486,9 +486,24 @@ void synchronize_multistate_state(zigbee_switch_cluster *cluster) {
                                         ZCL_ATTR_MULTISTATE_INPUT_PRESENT_VALUE);
 }
 
+// Unsupported values fall back the same way on a write as at boot, so a
+// setting never changes meaning after a restart.
+static void switch_cluster_sanitize_modes(zigbee_switch_cluster *cluster) {
+    if (cluster->mode > ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY_NC) {
+        cluster->mode = ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_TOGGLE;
+    }
+    if (cluster->relay_mode > ZCL_ONOFF_CONFIGURATION_RELAY_MODE_SHORT) {
+        cluster->relay_mode = ZCL_ONOFF_CONFIGURATION_RELAY_MODE_SHORT;
+    }
+    if (cluster->binded_mode > ZCL_ONOFF_CONFIGURATION_BINDED_MODE_SHORT) {
+        cluster->binded_mode = ZCL_ONOFF_CONFIGURATION_BINDED_MODE_DISABLED;
+    }
+}
+
 void switch_cluster_on_write_attr(zigbee_switch_cluster *cluster,
                                   uint16_t attribute_id) {
     printf("Index at write attr: %d\r\n", cluster->switch_idx);
+    switch_cluster_sanitize_modes(cluster);
 
     if (attribute_id == ZCL_ATTR_ONOFF_CONFIGURATION_BINDING_COMMAND_MODE) {
         if (cluster->binding_command_mode >
@@ -628,21 +643,13 @@ void switch_cluster_load_attrs_from_nv(zigbee_switch_cluster *cluster) {
     if (cluster->button->long_press_duration_ms < 100u) {
         cluster->button->long_press_duration_ms = 800u;
     }
-    if (cluster->mode > ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY_NC) {
-        cluster->mode = ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_TOGGLE;
-    }
+    switch_cluster_sanitize_modes(cluster);
     // A written NC mode sets this polarity. btn_init() already latched the
     // contact under the config polarity, so re-latch it as btn_init() does.
     if (cluster->mode == ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY_NC) {
         cluster->button->pressed_when_high = 1;
         cluster->button->pressed           = cluster->button->debounce_last_state == 1;
         cluster->button->long_pressed      = cluster->button->pressed;
-    }
-    if (cluster->relay_mode > ZCL_ONOFF_CONFIGURATION_RELAY_MODE_SHORT) {
-        cluster->relay_mode = ZCL_ONOFF_CONFIGURATION_RELAY_MODE_SHORT;
-    }
-    if (cluster->binded_mode > ZCL_ONOFF_CONFIGURATION_BINDED_MODE_SHORT) {
-        cluster->binded_mode = ZCL_ONOFF_CONFIGURATION_BINDED_MODE_DISABLED;
     }
     // Validate relay_index to prevent out-of-bounds access.
     if (relay_clusters_cnt == 0) {

@@ -28,4 +28,5 @@ jobs:
       - name: Allocate next recovery identities
         run: |
           set -euo pipefail
-          python3 helper_scripts/bseed_ota_identity.py emit-make-vars --image-type 65025 --version-str 1.1.8-bseedcli7
+          python3 helper_scripts/bseed_ota_identity.py emit-make-vars --image-type 45577 --version-str 1.1.9-bseedrv6
+          python3 helper_scripts/bseed_ota_identity.py emit-make-vars --image-type 65025 --version-str 1.1.8-bseedcli8

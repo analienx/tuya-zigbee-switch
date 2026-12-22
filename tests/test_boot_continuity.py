@@ -114,6 +114,11 @@ def test_attached_mode_keeps_legacy_startup(device: Device) -> None:
         assert d.get_gpio(RELAY_PIN, refresh=True)
 
 
+def test_unsupported_startup_write_becomes_off(device: Device) -> None:
+    device.write_zigbee_attr(RELAY_ENDPOINT, ZCL_CLUSTER_ON_OFF, 0x4003, 7)
+    assert device.read_zigbee_attr(RELAY_ENDPOINT, ZCL_CLUSTER_ON_OFF, 0x4003) == str(STARTUP_OFF)
+
+
 def test_detached_on_first_enable_is_on(device: Device) -> None:
     seed_physical_mode(ZCL_ONOFF_PHYSICAL_RELAY_MODE_DETACHED_ON)
 

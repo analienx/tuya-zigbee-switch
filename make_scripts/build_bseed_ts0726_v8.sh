@@ -40,10 +40,10 @@ elif [[ "${BSEED_TS0726_RELEASE_CHANNEL:-}" == 'router-recovery-candidate' ]]; t
 elif [[ "${BSEED_TS0726_RELEASE_CHANNEL:-}" == 'link-policy-candidate' ]]; then
     # Router recovery plus parent/route link policy (src/hal/link_policy.h).
     # The rv2 tuple is retired; the shared recovery uses a fresh identity.
-    SW_BUILD='1.1.9-bseedrv5'
+    SW_BUILD='1.1.9-bseedrv6'
     LINK_POLICY=1
-    FILE_VERSION_HEX='0x11023016'
-    FILE_VERSION_DEC=285356054
+    FILE_VERSION_HEX='0x11023017'
+    FILE_VERSION_DEC=285356055
     RELEASE_DATE_OVERRIDE='20261107'
     OPT_LEVEL="-Os -fno-jump-tables"
 elif [[ -n "${BSEED_TS0726_RELEASE_CHANNEL:-}" ]]; then

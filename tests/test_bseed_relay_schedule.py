@@ -42,12 +42,21 @@ uint8_t relay_cluster_is_physically_on(const zigbee_relay_cluster *c) {
     return c->relay->on;
 }
 
+// As the real cluster: while tripped a command only sets what to restore.
 void relay_cluster_on(zigbee_relay_cluster *c) {
+    if (c->protection_tripped) {
+        c->protection_off_requested = 0;
+        return;
+    }
     actions++;
     c->relay->on = 1;
 }
 
 void relay_cluster_off(zigbee_relay_cluster *c) {
+    if (c->protection_tripped) {
+        c->protection_off_requested = 1;
+        return;
+    }
     actions++;
     c->relay->on = 0;
 }
@@ -144,10 +153,13 @@ int main(void) {
     relay_schedule_tick(19000000 + 90u * 60000u);
     assert(actions == 3 && !relay.on);
 
-    // A due action while tripped or detached is consumed, never replayed.
+    // A due action while tripped only selects the state to restore; while
+    // detached it is consumed. Neither is replayed.
     cluster.protection_tripped = 1;
+    cluster.protection_off_requested = 1;
     assert(sync_time(fold + 7u * 86400u + 1200u, 3600, start, end, 3600, 25000000));
     relay_schedule_tick(25000000 + 600000);
+    assert(!cluster.protection_off_requested);
     cluster.protection_tripped = 0;
     relay_schedule_tick(25000000 + 601000);
     assert(actions == 3);
@@ -155,6 +167,15 @@ int main(void) {
     assert(sync_time(fold + 14u * 86400u + 1200u, 3600, start, end, 3600, 27000000));
     relay_schedule_tick(27000000 + 600000);
     assert(actions == 3);
+    cluster.physical_relay_mode = ZCL_ONOFF_PHYSICAL_RELAY_MODE_ATTACHED;
+    const uint8_t sunday_off[] = {6, 1, 1, 64, 150, 0, 0};
+    config(sunday_off, sizeof(sunday_off));
+    cluster.protection_tripped = 1;
+    assert(sync_time(fold + 21u * 86400u + 1200u, 3600, start, end, 3600, 28000000));
+    relay_schedule_tick(28000000 + 600000);
+    assert(actions == 3 && cluster.protection_off_requested);
+    cluster.protection_tripped = cluster.protection_off_requested = 0;
+    cluster.physical_relay_mode = ZCL_ONOFF_PHYSICAL_RELAY_MODE_DETACHED_OFF;
 
     config(disabled, sizeof(disabled));
     assert(!relay_schedule_enabled() && stored[2] == 0);

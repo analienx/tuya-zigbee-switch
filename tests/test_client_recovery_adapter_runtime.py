@@ -364,6 +364,35 @@ int main(void) {
     return 0;
 }
 """
+    # Meter reports wait for a coordinator answer, so the first probe after
+    # boot and after each rejoin comes early (30 s plus at most 30 s stagger).
+    first_probe = r"""
+int main(void) {
+    telink_zigbee_hal_client_recovery_tick();
+    now+=CLIENT_FIRST_PROBE_MS-1000u;
+    telink_zigbee_hal_client_recovery_tick(); assert(probes==0u);
+    now+=32000u; synchronous=true;
+    telink_zigbee_hal_client_recovery_tick(); assert(probes==1u);
+    now+=60000u;
+    telink_zigbee_hal_client_recovery_tick(); assert(probes==1u);
+    joined=false; now+=1000u; telink_zigbee_hal_client_recovery_tick();
+    joined=true; now+=1000u; telink_zigbee_hal_client_recovery_tick();
+    assert(probes==1u);
+    now+=61000u;
+    telink_zigbee_hal_client_recovery_tick(); assert(probes==2u);
+    return 0;
+}
+"""
+    first_file=tmp_path/"client_first_probe.c"
+    first_bin=tmp_path/"client_first_probe"
+    first_file.write_text(prelude+section+first_probe,encoding="utf8")
+    build=subprocess.run(["cc","-std=c11","-Wall","-Wextra","-Werror",
+                          "-I",str(ROOT/"src"),str(first_file),"-o",str(first_bin)],
+                         capture_output=True,text=True,timeout=30)
+    assert build.returncode==0,build.stdout+build.stderr
+    run=subprocess.run([str(first_bin)],capture_output=True,text=True,timeout=15)
+    assert run.returncode==0,run.stdout+run.stderr
+
     completed_file=tmp_path/"client_zdo_completed.c"
     completed_bin=tmp_path/"client_zdo_completed"
     completed_file.write_text(prelude+section+completed,encoding="utf8")

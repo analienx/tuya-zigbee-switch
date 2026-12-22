@@ -327,7 +327,7 @@ void electrical_measurement_cluster_add_to_endpoint(
                ZCL_DATA_TYPE_UINT16, ATTR_WRITABLE,
                cluster->overload_reconnect_delay);
     SETUP_ATTR(23, ZCL_ATTR_ELEC_MEAS_CUST_OVERLOAD_ALARM,
-               ZCL_DATA_TYPE_ENUM8, ATTR_READONLY,
+               ZCL_DATA_TYPE_ENUM8, ATTR_WRITABLE,
                cluster->overload_alarm);
     SETUP_ATTR(24, ZCL_ATTR_ELEC_MEAS_APPARENT_POWER,
                ZCL_DATA_TYPE_UINT16, ATTR_READONLY,
@@ -370,6 +370,30 @@ void electrical_measurement_cluster_load_calibration(
     printf("ElecMeas: restored calibration V=%u A=%u W=%u\r\n",
            nv.voltage_multiplier, nv.current_multiplier,
            nv.power_multiplier);
+}
+
+/* Explicit owner reset of a trip or lockout. The relay state stays OFF until
+ * a separate ON command; only an always-on contact is energized again here. */
+static void elec_meas_protection_reset(
+    electrical_measurement_cluster_t *cluster) {
+    zigbee_relay_cluster *relay =
+        (zigbee_relay_cluster *)cluster->protected_relay;
+
+    if (!relay || !relay->protection_tripped)
+        return;
+
+    overload_protection_reset(&cluster->overload);
+    relay->protection_off_requested = 1;
+    relay_cluster_protection_rearm(relay);
+#ifdef BSEED_INCIDENT_JOURNAL
+    incident_journal_record(
+        hal_millis(), INCIDENT_TYPE_PROTECTION_REARM,
+        INCIDENT_ORIGIN_ZIGBEE_ATTR,
+        incident_pack_relay_state(relay->relay->on,
+                                  relay_cluster_is_physically_on(relay), 0u,
+                                  0u, relay->physical_relay_mode),
+        0u);
+#endif
 }
 
 void electrical_measurement_cluster_callback_attr_write_trampoline(
@@ -443,6 +467,16 @@ void electrical_measurement_cluster_callback_attr_write_trampoline(
                 (uint32_t)val);
         }
 #endif
+        return;
+
+    case ZCL_ATTR_ELEC_MEAS_CUST_OVERLOAD_ALARM:
+        if (cluster->overload_alarm == OVERLOAD_ALARM_NONE)
+            elec_meas_protection_reset(cluster);
+        /* Any other value is not a command: show the real alarm again. */
+        cluster->overload_alarm = (uint8_t)cluster->overload.alarm;
+        hal_zigbee_notify_attribute_changed(
+            cluster->endpoint, ZCL_CLUSTER_ELECTRICAL_MEASUREMENT,
+            ZCL_ATTR_ELEC_MEAS_CUST_OVERLOAD_ALARM);
         return;
 
     default:
@@ -642,7 +676,8 @@ static void elec_meas_run_overload_protection(
         {
             uint8_t rs = incident_pack_relay_state(
                 relay->relay->on, relay_cluster_is_physically_on(relay),
-                relay->protection_tripped, 1u, relay->physical_relay_mode);
+                relay->protection_tripped, relay->relay->on,
+                relay->physical_relay_mode);
             uint32_t rearm_aux =
                 (uint32_t)cluster->overload.retry_count |
                 ((uint32_t)cluster->overload.cfg.reconnect_delay_s << 8);

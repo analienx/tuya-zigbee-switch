@@ -412,6 +412,10 @@ static void client_health_recovery_tick(void) {
  * Inbound application ZCL from another Router is positive local mesh
  * evidence but MUST NOT falsely prove that 0x0000 is reachable. */
 #define ROUTER_PROBE_INTERVAL_MS            (6u * 60u * 1000u)
+
+/* First probe after boot, a rejoin or an OTA, plus the same stagger. Meter
+ * reports are held until the coordinator answers one. */
+#define ROUTER_FIRST_PROBE_MS               (30u * 1000u)
 #define ROUTER_PROBE_DEADLINE_MS            (30u * 1000u)
 #define ROUTER_PROBE_FAILURE_THRESHOLD      4u
 #define ROUTER_PROBE_REJECT_THRESHOLD       8u
@@ -831,7 +835,8 @@ void telink_zigbee_hal_router_recovery_tick(void) {
 
     if (!router_probe_initialized) {
         router_probe_initialized = true;
-        router_last_probe_ms     = now;
+        router_last_probe_ms     =
+            now - (ROUTER_PROBE_INTERVAL_MS - ROUTER_FIRST_PROBE_MS);
         return;
     }
 
@@ -1010,6 +1015,10 @@ zdo_appIndCb_t zdo_callbacks = {
 /* A parent poll ACK is local evidence only. Probe the coordinator directly
  * and supervise an SDK-owned backoff without releasing its radio ownership. */
 #define CLIENT_COORD_PROBE_MS            (10u * 60u * 1000u)
+
+/* First probe after boot or a rejoin, plus the same stagger. Meter reports
+ * are held until the coordinator answers one. */
+#define CLIENT_FIRST_PROBE_MS            (30u * 1000u)
 #define CLIENT_COORD_TIMEOUT_MS          (30u * 1000u)
 #define CLIENT_BACKOFF_WEDGE_MS          (45u * 60u * 1000u)
 
@@ -1081,8 +1090,9 @@ void telink_zigbee_hal_client_recovery_tick(void) {
 
     if (!client_coord_started) {
         bseed_recovery_init(&client_coord_core, g_zbMacPib.extAddress, now, false);
-        client_coord_started   = true;
-        client_last_probe_ms   = now;
+        client_coord_started = true;
+        client_last_probe_ms =
+            now - (CLIENT_COORD_PROBE_MS - CLIENT_FIRST_PROBE_MS);
         client_outage_since_ms = now;
     }
 
@@ -1091,6 +1101,10 @@ void telink_zigbee_hal_client_recovery_tick(void) {
      * independent of the last successful coordinator proof (which may be
      * days old while the device was healthy). */
     if (zb_isDeviceJoinedNwk()) {
+        if (client_not_joined_started && !client_coord_core.probe_pending &&
+            !client_zdo_rejoin_deferred)
+            client_last_probe_ms =
+                now - (CLIENT_COORD_PROBE_MS - CLIENT_FIRST_PROBE_MS);
         client_not_joined_started = false;
     } else if (!client_not_joined_started) {
         client_not_joined_started  = true;
