@@ -64,6 +64,8 @@ static void af_powerDescriptorCopy(power_descriptor_t *p) {p->current_power_mode
     (tmp_path/'zb_api.h').write_text('#include "tl_common.h"\n')
     (tmp_path/'watchdog.h').write_text('#include "tl_common.h"\n')
     (tmp_path/'telink_size_t_hack.h').write_text('')
+    (tmp_path/'zigbee').mkdir()
+    (tmp_path/'zigbee/relay_cluster.h').write_text('void relay_clusters_cut_output(void);\n')
     code = '#include "' + (ROOT/'src/telink/hal/router_health.c').as_posix() + '"\n' + r'''
 uint32_t hal_millis(void) {return now;}
 static unsigned relay_cut;
