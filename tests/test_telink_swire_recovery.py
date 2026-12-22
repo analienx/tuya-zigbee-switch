@@ -2068,11 +2068,12 @@ def test_pause_retries_through_a_power_cycle_then_gives_up():
     record = tool.await_cpu_halted('COM5', Path('r.py'), retry_seconds=60, out=messages.append,
                                    halt_check=scripted_pause('SWIRE_RESPONSE_TIMEOUT', 'TARGET_NOT_HALTED', 'paused'),
                                    **timing)
-    assert record['attempts'] == 3 and sleeps == [10, 10]
-    assert any('off and on' in message for message in messages)
+    assert record['attempts'] == 3 and sleeps == [1, 1]
+    assert any('Wait for CAPTURE ACTIVE' in message for message in messages)
+    assert not any('off and on now' in message.lower() for message in messages)
     clock[0] = 0.0
     with pytest.raises(RecoveryError) as error:
-        tool.await_cpu_halted('COM5', Path('r.py'), retry_seconds=15,
+        tool.await_cpu_halted('COM5', Path('r.py'), retry_seconds=1.5,
                               halt_check=scripted_pause('TARGET_NOT_HALTED'), **timing)
     assert error.value.code == 'TARGET_NOT_HALTED' and len(error.value.details['attempts']) == 2
     with pytest.raises(RecoveryError) as error:
@@ -2108,6 +2109,44 @@ def test_pause_retries_every_real_no_reply_code_and_a_failed_activation():
     record = tool.await_cpu_halted('COM5', Path('r.py'), retry_seconds=120, halt_check=scripted_pause(*codes, 'paused'),
                                    clock=lambda: clock[0], sleep=sleep)
     assert record['attempts'] == len(codes) + 1 and len(sleeps) == len(codes)
+
+
+def test_extended_capture_prompt_is_inside_open_port_before_activation(monkeypatch):
+    import contextlib
+    events = []
+    port = DiagnosticPort()
+    @contextlib.contextmanager
+    def open_mock(*_args, **_kwargs):
+        events.append('port-open')
+        yield port
+    class Pinned:
+        @staticmethod
+        def activate(serial, duration):
+            assert serial is port
+            assert duration == 12000
+            assert 'CAPTURE ACTIVE' in events[-1]
+            events.append('activation')
+    monkeypatch.setattr(tool, 'open_port', open_mock)
+    monkeypatch.setattr(tool, 'load_pinned_reader', lambda _: Pinned)
+    diagnostic = tool.SwireDiagnostic
+    monkeypatch.setattr(tool, 'SwireDiagnostic', lambda port, baud: diagnostic(
+        port, baud, sleep=lambda _: None, response_timeout=0.01))
+    result = tool.verify_cpu_halted('COM5', Path('reader.py'), events.append, capture_ms=12000)
+    assert result['haltVerified'] and result['cpuControls'] == [5, 5]
+    assert events[0] == 'port-open'
+    assert events.index('activation') < next(i for i, e in enumerate(events) if 'Capture ended' in e)
+    assert not port.flash_reads
+
+
+def test_echo_timeout_is_distinct_from_target_response(monkeypatch):
+    probe = quick_probe(DiagnosticPort(), 921600)
+    monkeypatch.setattr(probe, 'read_exact', lambda _: (_ for _ in ()).throw(
+        RecoveryError('missing or short serial response', code='SWIRE_RESPONSE_TIMEOUT',
+                      details={'expectedBytes': 10, 'receivedBytes': 0})))
+    with pytest.raises(RecoveryError, match='UART echo missing') as error:
+        probe.echo(b'\\xfe')
+    assert error.value.details['stage'] == 'uart_echo'
+    assert error.value.details['receivedBytes'] == 0
 
 
 def test_upstream_activation_faults_become_a_retryable_structured_error(tmp_path, monkeypatch):
