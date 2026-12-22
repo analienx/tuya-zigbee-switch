@@ -22,11 +22,10 @@ jobs:
           print('Canonical socket allocation and retired-tuple reservations verified')
           PY
       # PM r22/cli25 and non-PM r19/c17 were sealed on 2026-11-13, TS0726 rv5 on
-      # 2026-12-15; their allocation is
+      # 2026-12-15 and rv6 on 2026-12-22; their allocation is
       # preserved by the canonical replay test above. Only still-unsealed identities
       # must be free here.
       - name: Allocate next recovery identities
         run: |
           set -euo pipefail
-          python3 helper_scripts/bseed_ota_identity.py emit-make-vars --image-type 45577 --version-str 1.1.9-bseedrv6
           python3 helper_scripts/bseed_ota_identity.py emit-make-vars --image-type 65025 --version-str 1.1.8-bseedcli8

@@ -55,9 +55,12 @@ def test_candidates_follow_canonical_board_allocator():
     for role, build in ((45577, '1.1.9-bseedrv5'), (65025, '1.1.8-bseedcli7')):
         allocation = emit_make_vars(local, role, build)
         assert int(allocation['FILE_VERSION'], 0) == 0x11023016
-    # Their successors are still unsealed and allocate from the live registry.
+    # Their successors: replay without that tuple, so this holds before and after sealing.
+    local = copy.deepcopy(registry)
+    for line in (local[45577], local[65025]):
+        line['versions'] = [v for v in line['versions'] if v['file_version'] != 0x11023017]
     for role, build in ((45577, '1.1.9-bseedrv6'), (65025, '1.1.8-bseedcli8')):
-        assert int(emit_make_vars(registry, role, build)['FILE_VERSION'], 0) == 0x11023017
+        assert int(emit_make_vars(local, role, build)['FILE_VERSION'], 0) == 0x11023017
 
 
 def test_retired_pm_return_tuple_stays_reserved_without_being_a_candidate():
