@@ -116,6 +116,7 @@ def collect_devices(db):
                 "power_monitoring": bool(device.get("power_monitoring", False)),
                 "bseed_unsuffixed_meter": db_key.startswith("OUTLET_BSEED_PM_TS011F") and bool(device.get("power_monitoring", False)),
                 "bseed_socket_relay_read": db_key in {"OUTLET_BSEED_PM_TS011F", "OUTLET_BSEED_TS011F"},
+                "avatto_relay_read": {"MODULE_AVATTO_A_TS0001": {"relay": 2}, "MODULE_AVATTO_A_TS0002": {"relay_left": 3, "relay_right": 4}}.get(db_key),
                 # device_db `led_dimming`: boards built with LED_DIMMING. The
                 # converter still exposes the setting only for firmware builds
                 # that have Basic 0xFF03 (see romasku.ledBrightness).
