@@ -1,5 +1,6 @@
 """Network-wide OTA ownership is independent of campaign workdirs."""
 
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sys
@@ -14,12 +15,18 @@ from bseed_network_campaign_lock import (
     authority_path,
     read_lock,
     ownership_diagnosis,
+    POSTFLASH_LEASE_SECONDS,
+    POSTFLASH_WATCH_FIELD,
     release_accepted,
     release_software_verified,
     release_preflight_abort,
     release_reconciled,
     release_source_unchanged,
     require_profile_authority,
+    resolve_retired_postflash,
+    retire_idle_postflash,
+    retired_postflash_path,
+    role_recovery_window,
     update,
 )
 
@@ -52,6 +59,79 @@ def test_two_workdirs_and_targets_share_one_atomic_network_owner(tmp_path):
     record = read_lock(path_a)
     assert record['token'] == 'one'
     assert record['device'] == 'SocketA'
+
+
+@pytest.fixture
+def pending_postflash(tmp_path):
+    p = profile(tmp_path, 'work-a')
+    p.update(device='SocketA', ieee='0x00124b0000000001', sha256='a' * 64)
+    path = require_profile_authority(p)
+    acquire(path, network_id=p['network_id'], token='one', device=p['device'],
+            ieee=p['ieee'], image_sha256=p['sha256'])
+    now = datetime.now(timezone.utc)
+    completed = (now - timedelta(minutes=5)).isoformat()
+    phase = 'ota_transfer_ok_postflash_unverified'
+    update(path, 'one', phase, completed=completed)
+    work = Path(p['workdir']) / 'ACTIVE_LOCK.json'
+    work.parent.mkdir()
+    record = {**p, 'phase': phase, 'token': 'one', 'completed': completed, 'network_lock': str(path),
+              'response': {'status': 'ok', 'transaction': 'one', 'data': {'id': p['ieee']}}}
+    work.write_text(json.dumps(record), encoding='utf-8')
+    proof = {'observed_at': now.isoformat(), 'network_id': p['network_id'],
+             'ieee': p['ieee'], 'ota_state': 'idle', 'permit_join': False,
+             'network_ota_active': False, 'live_role': 'EndDevice'}
+    return path, p, work, proof, now
+
+
+@pytest.mark.parametrize('observed', [{'live_role': 'EndDevice'}, {'live_role': None, 'target_availability': 'offline'}])
+def test_five_minute_retirement_releases_network_and_keeps_exact_device_hold(pending_postflash, observed):
+    path, p, work, proof, now = pending_postflash
+    kwargs = {'profile': p, 'work_path': work, 'token': 'one', 'proof': {**proof, **observed}}
+    assert not retire_idle_postflash(path, now=now - timedelta(seconds=1), **kwargs)
+    before = work.read_bytes()
+    assert retire_idle_postflash(path, now=now, **kwargs)
+    assert work.read_bytes() == before
+    assert not path.exists()
+    retired = retired_postflash_path(path, p['ieee'])
+    assert read_lock(retired)['token'] == 'one'
+    assert not retire_idle_postflash(path, now=now, **kwargs)
+    with pytest.raises(RuntimeError, match='unverified retired'):
+        acquire(path, network_id=p['network_id'], token='two', device=p['device'],
+                ieee=p['ieee'], image_sha256=p['sha256'])
+    acquire(path, network_id=p['network_id'], token='other', device='SocketB',
+            ieee='0x00124b0000000002', image_sha256='b' * 64)
+    resolve_retired_postflash(path, p['ieee'], 'one')
+    assert not retired.exists()
+    assert read_lock(path)['token'] == 'other'
+
+
+@pytest.mark.parametrize('change', [{'ota_state': 'updating'}, {'permit_join': True},
+                                    {'network_ota_active': True}, {'live_role': None}])
+def test_retirement_requires_live_idle_network(pending_postflash, change):
+    path, p, work, proof, now = pending_postflash
+    with pytest.raises(ValueError, match='fresh, idle network'):
+        retire_idle_postflash(path, profile=p, work_path=work, token='one',
+                             proof={**proof, **change}, now=now)
+    assert path.exists()
+
+
+def test_never_retires_failed_or_unconfirmed_transport(pending_postflash):
+    path, p, work, proof, now = pending_postflash
+    update(path, 'one', 'update_timeout_or_unconfirmed')
+    assert not retire_idle_postflash(path, profile=p, work_path=work,
+                                     token='one', proof=proof, now=now)
+    assert path.exists()
+
+
+def test_watched_single_owner_recovery_blocks_retirement(pending_postflash):
+    path, p, work, proof, now = pending_postflash
+    update(path, 'one', 'ota_transfer_ok_postflash_unverified',
+           **{POSTFLASH_WATCH_FIELD: POSTFLASH_LEASE_SECONDS})
+    with role_recovery_window(p):
+        assert not retire_idle_postflash(path, profile=p, work_path=work,
+                                         token='one', proof=proof, now=now)
+    assert retire_idle_postflash(path, profile=p, work_path=work,
+                                 token='one', proof=proof, now=now)
 
 
 def test_failed_or_unverified_campaign_retains_network_ownership(tmp_path):
