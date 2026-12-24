@@ -2,6 +2,9 @@
 
 # Updating OTA
 
+> [!IMPORTANT]
+> **BSEED TS011F or TS0726?** Follow the [BSEED quick start](bseed_quick_start.md) for the exact manufacturer, model, Router image and converter. The generic role changes, FORCE indexes and speed settings below do not apply to the dedicated BSEED update path.
+
 This page describes **converting** and **updating** supported devices **wirelessly.**
 
 - ***Zigbee2MQTT is heavily recommended***
@@ -107,7 +110,7 @@ zha:
 
 ### BSEED unified V8 index
 
-For the exact BSEED TS011F-PM and TS0726 identities documented in [bseed_unified_v8.md](./bseed_unified_v8.md), prefer the dedicated BSEED index:
+For the metering and non-metering TS011F sockets and the TS0726 three-gang switch, [match the exact identity](bseed_quick_start.md#match-your-device) before using the dedicated BSEED index.
 
 ```text
 https://raw.githubusercontent.com/analienx/tuya-zigbee-switch/main/zigbee2mqtt/ota/index_bseed.json

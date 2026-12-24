@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Please verify the exact hardware/Zigbee identity before reporting. Do not flash a conversion image onto a merely similar-looking device.
+        For BSEED, [match the manufacturer and model](https://github.com/analienx/tuya-zigbee-switch/blob/main/docs/bseed_quick_start.md) before reporting. Keep network keys, private addresses and device identifiers out of public logs.
 
   - type: dropdown
     id: target
@@ -14,7 +14,9 @@ body:
       label: Target
       options:
         - BSEED TS011F PM socket
+        - BSEED TS011F socket without metering
         - BSEED TS0726 3-gang
+        - ZG-204ZL motion sensor
         - Other supported target
         - Unknown / not yet identified
     validations:
@@ -24,7 +26,7 @@ body:
     id: identity
     attributes:
       label: Zigbee manufacturer and model identity
-      description: Example: _TZ3000_b28wrpvx / TS011F
+      description: "For example, _TZ3000_b28wrpvx / TS011F. Use the Zigbee identity, not the friendly name."
       placeholder: manufacturer / model
     validations:
       required: true
@@ -33,7 +35,7 @@ body:
     id: firmware
     attributes:
       label: Firmware build ID and file version
-      placeholder: 1.2.5-bseedv8u3 / 0x12053006
+      placeholder: 1.2.5-bseedv8u4 / 0x12053007
     validations:
       required: true
 
@@ -42,6 +44,15 @@ body:
     attributes:
       label: Device configuration string
       description: If available, provide the exact device_config value.
+
+  - type: dropdown
+    id: role
+    attributes:
+      label: Reported Zigbee role
+      options:
+        - Router
+        - EndDevice (Client)
+        - Unknown
 
   - type: dropdown
     id: origin

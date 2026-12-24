@@ -2,7 +2,7 @@
 
 **Build, install and verify BSEED and ZG-204ZL firmware.**
 
-[Project overview](../README.md) · [Firmware availability](bseed_socket_release_status.md) · [Latest candidate notes](releases/2026-11-02-link-policy-candidates.md) · [Release history](changelog_fw.md)
+[Project overview](../README.md) · [BSEED quick start](bseed_quick_start.md) · [Firmware availability](bseed_socket_release_status.md) · [Current candidates](bseed_socket_release_status.md#current-socket-candidates) · [Release history](changelog_fw.md)
 
 > [!IMPORTANT]
 > **Published**, **sealed**, **installed** and **hardware-accepted** are different states. A successful build, OTA transfer, or Zigbee2MQTT update announcement does not prove that a device has booted or passed its hardware tests. [Read the status definitions](bseed_socket_release_status.md#what-the-states-mean).
@@ -12,9 +12,9 @@
 | Your task | Start here | Then read |
 | --- | --- | --- |
 | Configure motion-triggered lights on ZG-204ZL | [Native lighting setup](../firmware/zg204zl_native/README.md) | [Wired flash guide](flashing/zg204zl_launcher.md) |
-| Identify a socket or dimmer | [Exact BSEED device identities](bseed_unified_v8.md) | [Firmware availability](bseed_socket_release_status.md) |
-| Install an offered public image | [Installation and OTA precautions](updating.md) | [Known issues](known_issues.md) |
-| Evaluate the newest firmware | [Candidate release notes](releases/2026-11-02-link-policy-candidates.md) | [Acceptance and rollout gates](bseed_socket_release_status.md#promotion-gates-in-order) |
+| Identify a socket or dimmer | [Match manufacturer and model](bseed_quick_start.md#match-your-device) | [Board details](bseed_unified_v8.md) |
+| Install an offered public BSEED image | [Zigbee2MQTT setup](bseed_quick_start.md#zigbee2mqtt-setup) | [Troubleshooting](bseed_quick_start.md#troubleshooting) |
+| Evaluate the newest firmware | [Current socket candidates](bseed_socket_release_status.md#current-socket-candidates) | [Acceptance and rollout gates](bseed_socket_release_status.md#promotion-gates-in-order) |
 | Run an authorized single-device canary | [Targeted OTA operator guide](bseed_targeted_ota_runner.md) | [PM hardware acceptance](bseed_pm_e2e_acceptance.md) |
 | Investigate parent loss or route instability | [Parent and route link policy](bseed_link_policy.md) | [Client recovery review](bseed_client_parent_recovery_20261013.md) |
 | Contribute a fix or publish firmware | [Contributing](../CONTRIBUTING.md) | [Safe release process](contribute/release.md) |
