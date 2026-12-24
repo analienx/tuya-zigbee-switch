@@ -1,6 +1,6 @@
 # BSEED firmware availability
 
-**Status reviewed: 2026-11-14** · [Project README](../README.md) · [Candidate release notes](releases/2026-11-02-link-policy-candidates.md) · [Release process](contribute/release.md)
+[Find your device](bseed_quick_start.md) · [Published Routers](#published-bseed-router-images) · [Current socket candidates](#current-socket-candidates) · [Release process](contribute/release.md)
 
 > [!IMPORTANT]
 > **Only firmware explicitly listed in the [public BSEED OTA index](../zigbee2mqtt/ota/index_bseed.json) is published for normal Zigbee2MQTT discovery.** A newer candidate may be sealed and independently reproducible without being hardware-accepted or offered as a public update. Do not infer a fleet release from one successful canary.
@@ -9,7 +9,7 @@
 
 | State | Evidence required | Suitable for |
 | --- | --- | --- |
-| **Published Router** | Accepted identity, reviewed OTA index and hardware release history | Exact supported board/role following the [update guide](updating.md) |
+| **Published Router** | Accepted identity, reviewed OTA index and hardware release history | Exact supported board/role following the [BSEED guide](bseed_quick_start.md) |
 | **Sealed candidate** | Immutable native bytes and identity, exact-source GitHub-hosted CI | Separate authorized **one-device** canary only |
 | **OTA transferred** | Transaction-matched Zigbee2MQTT outcome | Not yet sufficient to claim the firmware is running |
 | **Postflash verified** | Fresh Zigbee build/role/interview and targeted functionality | Single-device evidence, not automatically a release |
@@ -40,6 +40,10 @@ Send the complete schedule to `zigbee2mqtt/<device>/set`. This example turns the
 ```
 
 Send `{"relay_schedule":[]}` to disable scheduling. Each entry must have a unique time for every weekday it covers. The socket skips a scheduled time in the spring clock gap and uses the first occurrence of a repeated autumn time.
+
+## Current socket candidates
+
+These builds are available for controlled evaluation only. For a normal Zigbee2MQTT update, use the [published Router table](#published-bseed-router-images).
 
 <!-- current-candidate-matrix:start -->
 | Board | Role | Current candidate | Native FILEVER | OTA image type | Publication / acceptance |
