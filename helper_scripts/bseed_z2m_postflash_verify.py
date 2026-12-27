@@ -15,7 +15,7 @@ import yaml
 from bseed_zdo_live import read_node_descriptor
 from bseed_z2m_postota_reinterview import validate_campaign
 from bseed_z2m_state_refresh import (
-    PM_KEYS, PM_STAMP, add_refresh_arguments, collect as collect_state_refresh, fresh_pm_sample,
+    DIMMER_RELAY_KEYS, PM_KEYS, PM_STAMP, RELAY_KEYS, add_refresh_arguments, refresh_keys, collect as collect_state_refresh, fresh_pm_sample,
 )
 
 
@@ -54,10 +54,6 @@ def pm_readiness(device, fresh_state):
             except (KeyError,TypeError,ValueError):valid=False
             if not valid:issues.append('Missing/unscaled/implausible PM '+name)
     return issues
-
-
-# The 3-gang dimmer has no single relay property; every channel must survive the OTA.
-DIMMER_RELAY_KEYS = ('state_relay_left', 'state_relay_middle', 'state_relay_right')
 
 
 def assess_retained_state(before,after,relay_key,require_pm,preflash_relay_key=None):
@@ -100,7 +96,7 @@ def arguments():
     p.add_argument('--require-pm', action='store_true', help='Gate PM periodic reporting and plausible fresh standard MQTT values')
     p.add_argument('--preflash-lock', help='Same-role OTA lock with captured relay/energy baseline')
     p.add_argument('--expected-image-sha256', help='Required with --preflash-lock')
-    p.add_argument('--relay-get-key',choices=['state','state_relay',*DIMMER_RELAY_KEYS],default='state')
+    p.add_argument('--relay-get-key',choices=RELAY_KEYS,default='state')
     p.add_argument('--preflash-relay-get-key', choices=['state', 'state_relay'],
                    help='Stock-to-custom relay property before OTA; checked against lock')
     p.add_argument('--skip-state-refresh', action='store_true',
@@ -235,10 +231,9 @@ def main():
         # retention gate must not depend on unsolicited telemetry: request the
         # pinned read-only relay/policy state after subscriptions are active.
         if args.preflash_lock and not args.require_pm:
-            keys = DIMMER_RELAY_KEYS if args.relay_get_key in DIMMER_RELAY_KEYS else (args.relay_get_key,)
-            client.publish(device_topic + '/get', json.dumps({
-                **dict.fromkeys(keys, ''), 'relay_physical_mode': ''
-            }), qos=1, retain=False).wait_for_publish(5)
+            client.publish(device_topic + '/get', json.dumps(
+                dict.fromkeys(refresh_keys(args.relay_get_key, False), '')
+            ), qos=1, retain=False).wait_for_publish(5)
         time.sleep(max(0, deadline - time.monotonic()))
     finally:
         client.loop_stop()
@@ -308,7 +303,7 @@ def main():
                 'inventory': ({k: target.get(k) for k in ('ieee_address', 'friendly_name',
                     'type', 'manufacturer', 'model_id', 'software_build_id', 'interview_completed')}
                     if target else None),
-                'state': ({k: snapshot['state'].get(k) for k in ('state', 'state_relay',
+                'state': ({k: snapshot['state'].get(k) for k in (*RELAY_KEYS,
                     'power', 'current', 'voltage', 'energy', 'linkquality', 'device')}
                     if snapshot['state'] else None), 'errors': snapshot['errors']}
     outfile = Path(args.output)

@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'helper_scripts'))
 from bseed_z2m_postflash_verify import assess_retained_state
+from bseed_z2m_state_refresh import refresh_keys
 
 
 def test_router_reports_divergent_logical_and_physical_relay_state():
@@ -33,3 +34,9 @@ def test_every_dimmer_channel_is_retained():
     after = dict(before, state_relay_middle='ON')
     assert assess_retained_state(before, after, 'state_relay_right', False) == [
         'Relay state changed across same-role OTA: state_relay_middle']
+
+
+def test_dimmer_refresh_reads_only_its_channels():
+    assert refresh_keys('state_relay_right', False) == [
+        'state_relay_left', 'state_relay_middle', 'state_relay_right']
+    assert refresh_keys('state_relay', False) == ['state_relay', 'relay_physical_mode']

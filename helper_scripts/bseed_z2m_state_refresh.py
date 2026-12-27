@@ -29,7 +29,9 @@ import threading
 import time
 import uuid
 
-RELAY_KEYS = ('state', 'state_relay')
+# The 3-gang dimmer has no single relay property and no relay_physical_mode.
+DIMMER_RELAY_KEYS = ('state_relay_left', 'state_relay_middle', 'state_relay_right')
+RELAY_KEYS = ('state', 'state_relay', *DIMMER_RELAY_KEYS)
 PM_KEYS = ('power', 'current', 'voltage', 'energy')
 PM_STAMP = 'bseed_pm_sample_time_ms'
 # The stamp comes from the Zigbee2MQTT host's clock, the request time from this host's.
@@ -40,7 +42,9 @@ PM_STAMP_POWER = 'bseed_pm_sample_power_w'
 
 def refresh_keys(relay_key, require_pm):
     if relay_key not in RELAY_KEYS:
-        raise ValueError('relay key must be state or state_relay')
+        raise ValueError('unknown relay key ' + str(relay_key))
+    if relay_key in DIMMER_RELAY_KEYS:
+        return list(DIMMER_RELAY_KEYS)
     return [relay_key, 'relay_physical_mode'] + (list(PM_KEYS) if require_pm else [])
 
 
