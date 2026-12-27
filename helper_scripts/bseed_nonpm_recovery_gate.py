@@ -103,7 +103,6 @@ def sealed_same_role_image(profile, roles, transition):
     """Return the sealed registry entry this exact image is, else None."""
     if (transition or roles[0] != roles[1] or profile.get('require_pm') is not False
             or profile.get('force_test_transition') is not False
-            or profile.get('parallel_ota_max') or profile.get('concurrent_ota_ieees')
             or profile.get('relay_get_key') != 'state_relay'
             or profile.get('expect_relay') not in ('ON', 'OFF')):
         return None
