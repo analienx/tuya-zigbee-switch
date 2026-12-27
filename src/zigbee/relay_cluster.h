@@ -11,7 +11,7 @@
 /* Fixes carried over from the dimmer's boot1 release; TS0726 Router only, so
  * other images keep their sealed bytes. */
 #if defined(DEVICE_CONFIG_GUARD_BSEED_TS0726_3GANG) && !defined(END_DEVICE)
-#define BSEED_TS0726_BOOT_FIXES 1
+#define BSEED_TS0726_BOOT_FIXES    1
 #endif
 
 typedef struct {

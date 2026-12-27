@@ -654,7 +654,7 @@ void relay_cluster_store_attrs_to_nv(zigbee_relay_cluster *cluster) {
     }
     zigbee_relay_cluster_config check = { 0 };
     if (hal_nvm_read(item, sizeof(check), (uint8_t *)&check) !=
-            HAL_NVM_SUCCESS ||
+        HAL_NVM_SUCCESS ||
         memcmp(&check, &cfg, sizeof(cfg)) != 0) {
         printf("Relay %d: NVM config readback failed\r\n", cluster->relay_idx);
     }
@@ -662,7 +662,8 @@ void relay_cluster_store_attrs_to_nv(zigbee_relay_cluster *cluster) {
 
 void relay_cluster_load_attrs_from_nv(zigbee_relay_cluster *cluster) {
     zigbee_relay_cluster_config cfg = { 0 };
-    cluster->relay_nv_loaded = false;
+
+    cluster->relay_nv_loaded     = false;
     cluster->relay_nv_read_error = false;
     hal_nvm_status_t st = hal_nvm_read(
         NV_ITEM_RELAY_CLUSTER_DATA(cluster->relay_idx),
@@ -685,6 +686,7 @@ void relay_cluster_load_attrs_from_nv(zigbee_relay_cluster *cluster) {
     }
     cluster->indicator_state = cfg.indicator_led_on ? 1 : 0;
 }
+
 #else
 static zigbee_relay_cluster_config nv_config_buffer;
 
@@ -717,6 +719,7 @@ void relay_cluster_load_attrs_from_nv(zigbee_relay_cluster *cluster) {
     }
     cluster->indicator_state = nv_config_buffer.indicator_led_on ? 1 : 0;
 }
+
 #endif
 
 void relay_cluster_store_physical_mode_to_nv(
