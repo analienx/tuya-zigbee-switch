@@ -25,3 +25,11 @@ def test_absent_baseline_meter_and_policy_drift_fail_closed():
     assert any('Missing/invalid' in x for x in issues)
     assert any('Preflash relay state missing' in x for x in
                assess_retained_state({},dict(before),'state_relay',False))
+
+
+def test_every_dimmer_channel_is_retained():
+    before = {'state_relay_left': 'OFF', 'state_relay_middle': 'OFF', 'state_relay_right': 'ON'}
+    assert assess_retained_state(before, dict(before), 'state_relay_right', False) == []
+    after = dict(before, state_relay_middle='ON')
+    assert assess_retained_state(before, after, 'state_relay_right', False) == [
+        'Relay state changed across same-role OTA: state_relay_middle']

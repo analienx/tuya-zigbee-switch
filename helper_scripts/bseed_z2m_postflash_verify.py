@@ -56,6 +56,10 @@ def pm_readiness(device, fresh_state):
     return issues
 
 
+# The 3-gang dimmer has no single relay property; every channel must survive the OTA.
+DIMMER_RELAY_KEYS = ('state_relay_left', 'state_relay_middle', 'state_relay_right')
+
+
 def assess_retained_state(before,after,relay_key,require_pm,preflash_relay_key=None):
     """Same-role OTA state gate; not proof of physical relay or metrology accuracy."""
     import math
@@ -67,6 +71,9 @@ def assess_retained_state(before,after,relay_key,require_pm,preflash_relay_key=N
         issues.append('Preflash relay state missing')
     elif after.get(relay_key)!=before[preflash_relay_key]:
         issues.append('Relay state changed across same-role OTA')
+    for key in DIMMER_RELAY_KEYS:
+        if key in before and after.get(key) != before[key]:
+            issues.append('Relay state changed across same-role OTA: ' + key)
     if before.get('relay_physical_mode') is not None and (
             after.get('relay_physical_mode')!=before['relay_physical_mode']):
         issues.append('Physical relay policy changed across same-role OTA')
@@ -93,7 +100,7 @@ def arguments():
     p.add_argument('--require-pm', action='store_true', help='Gate PM periodic reporting and plausible fresh standard MQTT values')
     p.add_argument('--preflash-lock', help='Same-role OTA lock with captured relay/energy baseline')
     p.add_argument('--expected-image-sha256', help='Required with --preflash-lock')
-    p.add_argument('--relay-get-key',choices=['state','state_relay'],default='state')
+    p.add_argument('--relay-get-key',choices=['state','state_relay',*DIMMER_RELAY_KEYS],default='state')
     p.add_argument('--preflash-relay-get-key', choices=['state', 'state_relay'],
                    help='Stock-to-custom relay property before OTA; checked against lock')
     p.add_argument('--skip-state-refresh', action='store_true',
@@ -228,8 +235,9 @@ def main():
         # retention gate must not depend on unsolicited telemetry: request the
         # pinned read-only relay/policy state after subscriptions are active.
         if args.preflash_lock and not args.require_pm:
+            keys = DIMMER_RELAY_KEYS if args.relay_get_key in DIMMER_RELAY_KEYS else (args.relay_get_key,)
             client.publish(device_topic + '/get', json.dumps({
-                args.relay_get_key: '', 'relay_physical_mode': ''
+                **dict.fromkeys(keys, ''), 'relay_physical_mode': ''
             }), qos=1, retain=False).wait_for_publish(5)
         time.sleep(max(0, deadline - time.monotonic()))
     finally:
