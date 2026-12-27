@@ -111,12 +111,15 @@ def restore_preserved_on(profile, stage, client=None, identity_checker=None):
     own = client is None
     client = client or RelayClient(profile)
     try:
-        before = client.read("state_relay")
+        # A multi-channel dimmer is restored on its own channel; sockets use state_relay.
+        key = profile.get("relay_get_key") or ""
+        key = key if key.startswith("state_relay_") else "state_relay"
+        before = client.read(key)
         if before not in ("ON", "OFF"):
             raise ValueError("Exact-device relay GET unverified")
         if before == "OFF":
-            client.set("state_relay", "ON")  # ONLY permitted mutation
-        after = client.read("state_relay")
+            client.set(key, "ON")  # ONLY permitted mutation
+        after = client.read(key)
         if after != "ON":
             raise ValueError("ON relay restoration not confirmed")
     finally:

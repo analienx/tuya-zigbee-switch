@@ -18,7 +18,8 @@ def validate(profile):
         raise ValueError('Preserve policy forbids auto_relay_off')
     if profile.get('expect_relay') not in ('ON', 'OFF'):
         raise ValueError('Preserve policy requires the pinned preflash relay state')
-    if profile.get('relay_get_key') not in ('state', 'state_relay'):
+    from bseed_operator_load_policy import RELAY_KEYS
+    if profile.get('relay_get_key') not in RELAY_KEYS:
         raise ValueError('Preserve policy requires an explicit relay read key')
     from bseed_operator_load_policy import connected_load_authorized
     if not connected_load_authorized(profile):

@@ -9,6 +9,10 @@ Legacy profiles with automatic relay-OFF are intentionally refused for new OTA.
 """
 
 
+# Exact relay properties: single-relay sockets and the TS0726 dimmer's three channels.
+RELAY_KEYS = ("state", "state_relay", "state_relay_left", "state_relay_middle", "state_relay_right")
+
+
 def connected_load_authorized(profile):
     return bool(
         isinstance(profile, dict)
@@ -30,6 +34,6 @@ def require_preserve_state_for_flash(profile):
         )
     if profile.get("expect_relay") not in ("ON", "OFF"):
         raise ValueError("OTA flash requires a pinned preflash ON/OFF relay baseline")
-    if profile.get("relay_get_key") not in ("state", "state_relay"):
+    if profile.get("relay_get_key") not in RELAY_KEYS:
         raise ValueError("OTA flash requires exact relay read endpoint")
     return True
