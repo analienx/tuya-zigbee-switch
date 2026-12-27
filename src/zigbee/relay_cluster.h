@@ -8,6 +8,12 @@
 
 #include "hal/zigbee.h"
 
+/* Fixes carried over from the dimmer's boot1 release; TS0726 Router only, so
+ * other images keep their sealed bytes. */
+#if defined(DEVICE_CONFIG_GUARD_BSEED_TS0726_3GANG) && !defined(END_DEVICE)
+#define BSEED_TS0726_BOOT_FIXES 1
+#endif
+
 typedef struct {
     uint8_t              relay_idx;
     uint8_t              endpoint;
@@ -16,11 +22,13 @@ typedef struct {
     uint8_t              physical_relay_mode;
     uint8_t              binding_intent_state;
     uint8_t              current_level;
+#ifdef BSEED_TS0726_BOOT_FIXES
     // Runtime-only guards; the legacy four-byte NVM record is unchanged.
     bool                 restoring_from_nv;
     bool                 relay_nv_read_error;
     bool                 relay_nv_loaded;
     uint8_t              stored_on_off;
+#endif
     hal_zigbee_attribute level_attr_infos[1];
 #ifdef BSEED_RELAY_SCHEDULE
     hal_zigbee_attribute attr_infos[8];

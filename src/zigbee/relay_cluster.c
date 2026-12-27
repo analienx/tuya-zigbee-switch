@@ -82,7 +82,9 @@ void relay_cluster_add_to_endpoint(zigbee_relay_cluster *cluster,
      * re-trips once metering-driven monitoring resumes. */
     cluster->protection_tripped       = 0;
     cluster->protection_off_requested = 0;
+#ifdef BSEED_TS0726_BOOT_FIXES
     cluster->restoring_from_nv = true;
+#endif
     relay_cluster_load_attrs_from_nv(cluster);
     relay_cluster_load_physical_mode_from_nv(cluster);
     bool binding_intent_loaded =
@@ -98,7 +100,7 @@ void relay_cluster_add_to_endpoint(zigbee_relay_cluster *cluster,
         ZCL_ONOFF_PHYSICAL_RELAY_MODE_DETACHED_ON) {
         initial_physical_state = 1;
     }
-#ifdef DEVICE_CONFIG_GUARD_BSEED_TS0726_3GANG
+#ifdef BSEED_TS0726_BOOT_FIXES
     // Target-specific RIGHT channel (index 2) only: when the persisted
     // physical policy is ATTACHED and the validated startup policy will
     // restore ON, initialize the ordinary non-latching output HIGH at its
@@ -196,7 +198,9 @@ void relay_cluster_add_to_endpoint(zigbee_relay_cluster *cluster,
         time_client->cluster_id = RELAY_SCHEDULE_TIME_CLUSTER;
     }
 #endif
+#ifdef BSEED_TS0726_BOOT_FIXES
     cluster->restoring_from_nv = false;
+#endif
 }
 
 hal_zigbee_cmd_result_t relay_cluster_callback_trampoline(uint8_t endpoint,
@@ -497,9 +501,13 @@ void relay_cluster_on_relay_change(zigbee_relay_cluster *cluster,
     hal_zigbee_notify_attribute_changed(cluster->endpoint,
                                         ZCL_CLUSTER_LEVEL_CONTROL,
                                         ZCL_ATTR_LEVEL_CURRENT_LEVEL);
-    if (!cluster->restoring_from_nv &&
-        (cluster->startup_mode == ZCL_START_UP_ONOFF_SET_ONOFF_TOGGLE ||
-         cluster->startup_mode == ZCL_START_UP_ONOFF_SET_ONOFF_TO_PREVIOUS)) {
+#ifdef BSEED_TS0726_BOOT_FIXES
+    if (cluster->restoring_from_nv) {
+        return;
+    }
+#endif
+    if (cluster->startup_mode == ZCL_START_UP_ONOFF_SET_ONOFF_TOGGLE ||
+        cluster->startup_mode == ZCL_START_UP_ONOFF_SET_ONOFF_TO_PREVIOUS) {
         relay_cluster_store_attrs_to_nv(cluster);
     }
 }
@@ -620,6 +628,7 @@ typedef struct {
     uint8_t indicator_led_on;
 } zigbee_relay_cluster_config;
 
+#ifdef BSEED_TS0726_BOOT_FIXES
 void relay_cluster_store_attrs_to_nv(zigbee_relay_cluster *cluster) {
     // If startup could not read a pre-existing record, NEVER replace it with
     // default indicator/startup fields on an unrelated attribute update.
@@ -676,6 +685,39 @@ void relay_cluster_load_attrs_from_nv(zigbee_relay_cluster *cluster) {
     }
     cluster->indicator_state = cfg.indicator_led_on ? 1 : 0;
 }
+#else
+static zigbee_relay_cluster_config nv_config_buffer;
+
+void relay_cluster_store_attrs_to_nv(zigbee_relay_cluster *cluster) {
+    nv_config_buffer.on_off             = cluster->relay->on;
+    nv_config_buffer.startup_mode       = cluster->startup_mode;
+    nv_config_buffer.indicator_led_mode = cluster->indicator_led_mode;
+    if (cluster->indicator_led != NULL) {
+        nv_config_buffer.indicator_led_on = cluster->indicator_state;
+    }
+
+    hal_nvm_write(NV_ITEM_RELAY_CLUSTER_DATA(cluster->relay_idx),
+                  sizeof(zigbee_relay_cluster_config),
+                  (uint8_t *)&nv_config_buffer);
+}
+
+void relay_cluster_load_attrs_from_nv(zigbee_relay_cluster *cluster) {
+    hal_nvm_status_t st = hal_nvm_read(
+        NV_ITEM_RELAY_CLUSTER_DATA(cluster->relay_idx),
+        sizeof(zigbee_relay_cluster_config), (uint8_t *)&nv_config_buffer);
+
+    if (st != HAL_NVM_SUCCESS)
+        return;
+
+    cluster->startup_mode = nv_config_buffer.startup_mode;
+    relay_cluster_sanitize_startup_mode(cluster);
+    cluster->indicator_led_mode = nv_config_buffer.indicator_led_mode;
+    if (cluster->indicator_led_mode > ZCL_ONOFF_INDICATOR_MODE_MAX) {
+        cluster->indicator_led_mode = ZCL_ONOFF_INDICATOR_MODE_MANUAL;
+    }
+    cluster->indicator_state = nv_config_buffer.indicator_led_on ? 1 : 0;
+}
+#endif
 
 void relay_cluster_store_physical_mode_to_nv(
     zigbee_relay_cluster *cluster) {
@@ -846,6 +888,7 @@ bool relay_cluster_nv_delete_physical_mode(uint8_t relay_idx) {
 }
 
 void relay_cluster_handle_startup_mode(zigbee_relay_cluster *cluster) {
+#ifdef BSEED_TS0726_BOOT_FIXES
     // Reuse the already validated snapshot. A second read used to let a
     // transient first-read failure restore the relay but overwrite the LED
     // mode with an in-memory default during the relay-change callback.
@@ -853,6 +896,16 @@ void relay_cluster_handle_startup_mode(zigbee_relay_cluster *cluster) {
         return;
     }
     uint8_t prev_on = cluster->stored_on_off;
+#else
+    hal_nvm_status_t st = hal_nvm_read(
+        NV_ITEM_RELAY_CLUSTER_DATA(cluster->relay_idx),
+        sizeof(zigbee_relay_cluster_config), (uint8_t *)&nv_config_buffer);
+
+    if (st != HAL_NVM_SUCCESS)
+        return;
+
+    uint8_t prev_on = nv_config_buffer.on_off;
+#endif
 
     switch (cluster->startup_mode) {
     case ZCL_START_UP_ONOFF_SET_ONOFF_TO_OFF:

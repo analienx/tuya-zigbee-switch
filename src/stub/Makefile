@@ -89,11 +89,6 @@ CFLAGS := -Wall -Wno-unused-parameter -Wno-unused-variable -g -O0 \
 MIGRATION_FROM_CONFIG ?=
 MIGRATION_TO_CONFIG   ?=
 MIGRATION_REVERT      ?=
-# Exercise the exact guarded BSEED TS0726 firmware path on the host stub.
-BSEED_TS0726_BOOT_TEST ?=
-ifeq ($(strip $(BSEED_TS0726_BOOT_TEST)),1)
-CFLAGS += -DDEVICE_CONFIG_GUARD_BSEED_TS0726_3GANG
-endif
 
 ifneq ($(strip $(MIGRATION_FROM_CONFIG)),)
 CFLAGS += \

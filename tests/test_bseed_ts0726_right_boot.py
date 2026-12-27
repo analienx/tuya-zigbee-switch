@@ -15,7 +15,7 @@ POLICY = Path('stub_nvm_data/item_25.bin')
 
 @pytest.fixture(scope='module')
 def guarded_stub() -> Iterator[None]:
-    subprocess.run(['make', '-C', 'src/stub', 'build', 'BSEED_TS0726_BOOT_TEST=1'], check=True)
+    subprocess.run(['make', '-C', 'src/stub', 'build', 'DEVICE_CONFIG_GUARD=BSEED_TS0726_3GANG'], check=True)
     yield
     subprocess.run(['make', '-C', 'src/stub', 'build'], check=True)
 

@@ -22,8 +22,8 @@ jobs:
             image_type: 45577
           - variant: recovery
             channel: link-policy-candidate
-            build: 1.1.9-bseedrv6
-            version: '0x11023017'
+            build: 1.1.9-bseedrv7
+            version: '0x11023018'
             image_type: 45577
           - variant: client
             channel: ''
