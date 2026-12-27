@@ -39,13 +39,20 @@ def settings_snapshot(record):
     return output
 
 
+def _changed(before, after):
+    # An attribute first cached after the update has no earlier value to differ from.
+    if isinstance(before, dict) and isinstance(after, dict):
+        return any(after.get(k, 'MISSING') != v for k, v in before.items())
+    return after != before
+
+
 def settings_drift(baseline, current):
     """Changed settings; snapshots saved before a runtime value was excluded still compare."""
     if not isinstance(baseline, dict):raise ValueError('Baseline must be a settings dictionary')
     old,new=({k:_settings(k,v) if isinstance(v,dict) else v for k,v in s.items()}
              for s in (baseline,current))
     return {k:{'previous':value,'current':new.get(k,'MISSING')}
-            for k,value in old.items() if value!={} and new.get(k)!=value}
+            for k,value in old.items() if value!={} and _changed(value,new.get(k,'MISSING'))}
 
 
 def check_persisted(record, ieee, build, role, coordinator):
