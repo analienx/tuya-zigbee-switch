@@ -280,8 +280,9 @@ Read `docs/bseed_nonpm_cli5_preflash_review_20260921.md` before resuming Bedroom
 (Router→Router or Client→Client) needs no per-device grant and no SWire
 readback when the served image is exactly a sealed `bseed_identity.json` entry
 on the `o1jzcxou` line for that role and target build. The owner accepts the
-socket's loss. It still needs the load gate, no PM, no FORCE, one socket at a
-time and 32/48-byte blocks. Role changes keep the readback route below.
+socket's loss. It still needs the load gate, no PM, no FORCE and 32/48-byte
+blocks. Since 2026-12-27 (owner: "remove the rule") it may run in parallel under
+the usual coordinator-slot rules. Role changes keep the readback route below.
 
 For non-PM Client flashing, read `docs/bseed_nonpm_cli5_hardening_20260921.md` and `docs/bseed_nonpm_recovery_evidence.example.json`. The general recovery route requires an external, exact-IEEE record, two matching independently captured complete flash readbacks, the expected Telink boot/config/build markers, 32-byte transfer limit and current explicit `--confirm-load-unplugged`. The narrowly pinned Bedroom candidate route below is an alternative to the readbacks; it keeps the other gates. Offline package checks and read-only `qualify` are allowed without hardware evidence. Never copy a PM board's dump or accept a generic clip as evidence for this non-PM board. Never run flash mode to test the gate against a live device; test it with mocked subprocesses instead.
 

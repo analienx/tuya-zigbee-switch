@@ -71,11 +71,18 @@ def test_any_socket_with_a_sealed_image_passes_with_the_load_gate(sealed, role):
 
 
 @pytest.mark.parametrize('role', ['Router', 'EndDevice'])
+def test_parallel_transfer_is_allowed(sealed, role):
+    # Owner 2026-12-27 removed the one-socket-at-a-time condition.
+    profile, _ = sealed
+    verify_recovery(profile(role, parallel_ota_max=3, concurrent_ota_ieees=['0xa4c1380000000002']),
+                    confirm_unloaded=True)
+
+
+@pytest.mark.parametrize('role', ['Router', 'EndDevice'])
 @pytest.mark.parametrize('field, value', [
     ('postflash_build', '1.1.3-bseedr24'), ('sha256', '0' * 64),
     ('expect_relay', None), ('relay_get_key', 'state'), ('require_pm', True),
-    ('force_test_transition', True), ('parallel_ota_max', 2),
-    ('concurrent_ota_ieees', ['0xa4c1380000000002']), ('block_bytes', 64),
+    ('force_test_transition', True), ('block_bytes', 64),
     ('manufacturer', 'b28wrpvx'),
 ])
 def test_any_other_shape_is_not_authorized(sealed, role, field, value):
