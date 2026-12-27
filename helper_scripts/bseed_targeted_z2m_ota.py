@@ -552,9 +552,17 @@ def main():
         historical_stale_basic = False
         if campaign and campaign.get('preflash_build') and d.get('software_build_id') != campaign['preflash_build']:
             from bseed_pm_historical_workroom_source import is_expected_stale_inventory
-            if not is_expected_stale_inventory(campaign, d):
+            if getattr(args, 'ts0726', False) and args.manufacturer == 'iedhxgyi':
+                # The cached name can predate the installed image; the device's own answer decides.
+                from bseed_z2m_device_state import read_wire_build
+                if read_wire_build(args.mqtt_config, args.broker, d) != campaign['preflash_build']:
+                    raise ValueError('Device reports a different source build than the profile')
+                log('cached_build_stale_wire_verified', {'cached': d.get('software_build_id'),
+                                                         'wire': campaign['preflash_build']})
+            elif is_expected_stale_inventory(campaign, d):
+                historical_stale_basic = True  # Still must pass fresh ZDO and OTA source checks.
+            else:
                 raise ValueError('Live source build differs from version-policy baseline')
-            historical_stale_basic = True  # Still must pass fresh ZDO and OTA source checks.
         if not (state['info'].get('permit_join') is False):
             raise AssertionError('Permit join unexpectedly open')
         log('inventory_ok', {k: d.get(k) for k in ('friendly_name', 'ieee_address', 'manufacturer', 'model_id', 'type', 'software_build_id')})
