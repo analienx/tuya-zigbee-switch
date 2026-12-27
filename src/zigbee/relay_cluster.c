@@ -82,6 +82,9 @@ void relay_cluster_add_to_endpoint(zigbee_relay_cluster *cluster,
      * re-trips once metering-driven monitoring resumes. */
     cluster->protection_tripped       = 0;
     cluster->protection_off_requested = 0;
+#ifdef BSEED_TS0726_BOOT_FIXES
+    cluster->restoring_from_nv = true;
+#endif
     relay_cluster_load_attrs_from_nv(cluster);
     relay_cluster_load_physical_mode_from_nv(cluster);
     bool binding_intent_loaded =
@@ -97,6 +100,23 @@ void relay_cluster_add_to_endpoint(zigbee_relay_cluster *cluster,
         ZCL_ONOFF_PHYSICAL_RELAY_MODE_DETACHED_ON) {
         initial_physical_state = 1;
     }
+#ifdef BSEED_TS0726_BOOT_FIXES
+    // Target-specific RIGHT channel (index 2) only: when the persisted
+    // physical policy is ATTACHED and the validated startup policy will
+    // restore ON, initialize the ordinary non-latching output HIGH at its
+    // FIRST enable. Do not pre-energize on unreadable/missing NVM, OFF,
+    // TOGGLE, latching relays or electrically detached operation.
+    // The MCU reset interval may still interrupt power; this only prevents
+    // the avoidable software-driven OFF->ON transition at GPIO enable.
+    if (cluster->relay_idx == 2 && !cluster->relay->is_latching &&
+        cluster->physical_relay_mode == ZCL_ONOFF_PHYSICAL_RELAY_MODE_ATTACHED &&
+        cluster->relay_nv_loaded &&
+        (cluster->startup_mode == ZCL_START_UP_ONOFF_SET_ONOFF_TO_ON ||
+         (cluster->startup_mode == ZCL_START_UP_ONOFF_SET_ONOFF_TO_PREVIOUS &&
+          cluster->stored_on_off == 1))) {
+        initial_physical_state = 1;
+    }
+#endif
     relay_init(cluster->relay, initial_physical_state);
 
     cluster->relay->callback_param = cluster;
@@ -177,6 +197,9 @@ void relay_cluster_add_to_endpoint(zigbee_relay_cluster *cluster,
         memset(time_client, 0, sizeof(*time_client));
         time_client->cluster_id = RELAY_SCHEDULE_TIME_CLUSTER;
     }
+#endif
+#ifdef BSEED_TS0726_BOOT_FIXES
+    cluster->restoring_from_nv = false;
 #endif
 }
 
@@ -478,6 +501,11 @@ void relay_cluster_on_relay_change(zigbee_relay_cluster *cluster,
     hal_zigbee_notify_attribute_changed(cluster->endpoint,
                                         ZCL_CLUSTER_LEVEL_CONTROL,
                                         ZCL_ATTR_LEVEL_CURRENT_LEVEL);
+#ifdef BSEED_TS0726_BOOT_FIXES
+    if (cluster->restoring_from_nv) {
+        return;
+    }
+#endif
     if (cluster->startup_mode == ZCL_START_UP_ONOFF_SET_ONOFF_TOGGLE ||
         cluster->startup_mode == ZCL_START_UP_ONOFF_SET_ONOFF_TO_PREVIOUS) {
         relay_cluster_store_attrs_to_nv(cluster);
@@ -600,6 +628,66 @@ typedef struct {
     uint8_t indicator_led_on;
 } zigbee_relay_cluster_config;
 
+#ifdef BSEED_TS0726_BOOT_FIXES
+void relay_cluster_store_attrs_to_nv(zigbee_relay_cluster *cluster) {
+    // If startup could not read a pre-existing record, NEVER replace it with
+    // default indicator/startup fields on an unrelated attribute update.
+    if (cluster->relay_nv_read_error) {
+        printf("Relay %d: NVM load failed; refusing config overwrite\r\n",
+               cluster->relay_idx);
+        return;
+    }
+
+    zigbee_relay_cluster_config cfg = { 0 };
+    cfg.on_off             = cluster->relay->on;
+    cfg.startup_mode       = cluster->startup_mode;
+    cfg.indicator_led_mode = cluster->indicator_led_mode;
+    if (cluster->indicator_led != NULL) {
+        cfg.indicator_led_on = cluster->indicator_state;
+    }
+
+    uint8_t item = NV_ITEM_RELAY_CLUSTER_DATA(cluster->relay_idx);
+    if (hal_nvm_write(item, sizeof(cfg), (uint8_t *)&cfg) !=
+        HAL_NVM_SUCCESS) {
+        printf("Relay %d: NVM config write failed\r\n", cluster->relay_idx);
+        return;
+    }
+    zigbee_relay_cluster_config check = { 0 };
+    if (hal_nvm_read(item, sizeof(check), (uint8_t *)&check) !=
+        HAL_NVM_SUCCESS ||
+        memcmp(&check, &cfg, sizeof(cfg)) != 0) {
+        printf("Relay %d: NVM config readback failed\r\n", cluster->relay_idx);
+    }
+}
+
+void relay_cluster_load_attrs_from_nv(zigbee_relay_cluster *cluster) {
+    zigbee_relay_cluster_config cfg = { 0 };
+
+    cluster->relay_nv_loaded     = false;
+    cluster->relay_nv_read_error = false;
+    hal_nvm_status_t st = hal_nvm_read(
+        NV_ITEM_RELAY_CLUSTER_DATA(cluster->relay_idx),
+        sizeof(cfg), (uint8_t *)&cfg);
+    if (st != HAL_NVM_SUCCESS) {
+        if (st != HAL_NVM_NOT_FOUND) {
+            cluster->relay_nv_read_error = true;
+            printf("Relay %d: NVM config unreadable, preserving stored bytes\r\n",
+                   cluster->relay_idx);
+        }
+        return;
+    }
+    cluster->relay_nv_loaded = true;
+    cluster->stored_on_off   = cfg.on_off;
+    cluster->startup_mode    = cfg.startup_mode;
+    relay_cluster_sanitize_startup_mode(cluster);
+    cluster->indicator_led_mode = cfg.indicator_led_mode;
+    if (cluster->indicator_led_mode > ZCL_ONOFF_INDICATOR_MODE_MAX) {
+        cluster->indicator_led_mode = ZCL_ONOFF_INDICATOR_MODE_MANUAL;
+    }
+    cluster->indicator_state = cfg.indicator_led_on ? 1 : 0;
+}
+
+#else
 static zigbee_relay_cluster_config nv_config_buffer;
 
 void relay_cluster_store_attrs_to_nv(zigbee_relay_cluster *cluster) {
@@ -631,6 +719,8 @@ void relay_cluster_load_attrs_from_nv(zigbee_relay_cluster *cluster) {
     }
     cluster->indicator_state = nv_config_buffer.indicator_led_on ? 1 : 0;
 }
+
+#endif
 
 void relay_cluster_store_physical_mode_to_nv(
     zigbee_relay_cluster *cluster) {
@@ -801,6 +891,15 @@ bool relay_cluster_nv_delete_physical_mode(uint8_t relay_idx) {
 }
 
 void relay_cluster_handle_startup_mode(zigbee_relay_cluster *cluster) {
+#ifdef BSEED_TS0726_BOOT_FIXES
+    // Reuse the already validated snapshot. A second read used to let a
+    // transient first-read failure restore the relay but overwrite the LED
+    // mode with an in-memory default during the relay-change callback.
+    if (!cluster->relay_nv_loaded) {
+        return;
+    }
+    uint8_t prev_on = cluster->stored_on_off;
+#else
     hal_nvm_status_t st = hal_nvm_read(
         NV_ITEM_RELAY_CLUSTER_DATA(cluster->relay_idx),
         sizeof(zigbee_relay_cluster_config), (uint8_t *)&nv_config_buffer);
@@ -809,6 +908,7 @@ void relay_cluster_handle_startup_mode(zigbee_relay_cluster *cluster) {
         return;
 
     uint8_t prev_on = nv_config_buffer.on_off;
+#endif
 
     switch (cluster->startup_mode) {
     case ZCL_START_UP_ONOFF_SET_ONOFF_TO_OFF:

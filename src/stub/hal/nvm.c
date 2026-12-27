@@ -15,6 +15,7 @@
 // ---- test-only fault injection --------------------------------------------
 // Environment variables (used by tests to simulate NVM failures at precise
 // durable-write boundaries):
+//   STUB_NVM_FAIL_READ=ITEM@N[,...]    fail the Nth read of ITEM (1-based)
 //   STUB_NVM_FAIL_WRITE=ITEM@N[,...]   fail the Nth write to ITEM (1-based)
 //   STUB_NVM_FAIL_DELETE=ITEM@N[,...]  fail the Nth delete of ITEM (1-based)
 #define MAX_FAIL_RULES    16
@@ -26,6 +27,8 @@ typedef struct {
     bool    used;       // failure already injected
 } nvm_fail_rule_t;
 
+static nvm_fail_rule_t read_fail_rules[MAX_FAIL_RULES];
+static int             read_fail_rule_cnt = -1;
 static nvm_fail_rule_t write_fail_rules[MAX_FAIL_RULES];
 static int             write_fail_rule_cnt = -1;
 static nvm_fail_rule_t delete_fail_rules[MAX_FAIL_RULES];
@@ -75,6 +78,8 @@ static void init_fail_rules(void) {
         return;
     }
 
+    read_fail_rule_cnt = parse_fail_rules(getenv("STUB_NVM_FAIL_READ"),
+                                          read_fail_rules);
     write_fail_rule_cnt = parse_fail_rules(getenv("STUB_NVM_FAIL_WRITE"),
                                            write_fail_rules);
     delete_fail_rule_cnt = parse_fail_rules(getenv("STUB_NVM_FAIL_DELETE"),
@@ -161,6 +166,12 @@ hal_nvm_status_t hal_nvm_write(uint8_t item_id, uint16_t size, uint8_t *data) {
 hal_nvm_status_t hal_nvm_read(uint8_t item_id, uint16_t size, uint8_t *data) {
     if (!data)
         return HAL_NVM_ERROR;
+
+    init_fail_rules();
+    if (should_inject_failure(read_fail_rules, read_fail_rule_cnt,
+                              item_id)) {
+        return HAL_NVM_ERROR;
+    }
 
     char *filename = get_item_filename(item_id);
     FILE *file     = fopen(filename, "rb");
