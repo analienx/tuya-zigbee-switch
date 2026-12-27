@@ -196,6 +196,36 @@ class Bridge:
         return parse_membership(reply, endpoint)
 
 
+def parse_basic_build(reply, network_address, endpoint=1):
+    """swBuildId from a raw genBasic read; refuses anything but this device's own successful answer."""
+    data = reply.get('data') or {}
+    if reply.get('status') != 'ok' or (data.get('address'), data.get('endpoint'), data.get('clusterID')) != (
+            network_address, endpoint, 0):
+        raise ValueError('No Basic read response from the target: ' + str(reply.get('error', ''))[:160])
+    frame = bytes(data['data']['data'])
+    # profile-wide read response, attribute 0x4000, status success, type character string
+    if (len(frame) < 8 or frame[0] & 7 or frame[2] != 1 or frame[3:7] != b'\x00\x40\x00\x42'
+            or frame[7] != len(frame) - 8):
+        raise ValueError('Unexpected Basic build response')
+    return frame[8:].decode('ascii')
+
+
+def read_wire_build(mqtt_config, broker, target, endpoint=1):
+    """Ask the device itself: Zigbee2MQTT keeps a cached swBuildId until the next OTA."""
+    bridge = Bridge(mqtt_config, broker)
+    bridge.start()
+    try:
+        reply = bridge.request('action', {'action': 'raw', 'params': {
+            'ieee_address': target['ieee_address'], 'network_address': target['network_address'],
+            'dst_endpoint': endpoint, 'profile_id': 0x0104, 'cluster_key': 'genBasic',
+            'zcl': {'frame_type': 0, 'direction': 0, 'command_key': 'read',
+                    'payload': [{'attrId': 0x4000}]},
+            'disable_response': False, 'timeout': 8000}}, 15)
+    finally:
+        bridge.stop()
+    return parse_basic_build(reply, target['network_address'], endpoint)
+
+
 def membership_with_retry(bridge, target, endpoint):
     error = None
     for attempt in range(MEMBERSHIP_ATTEMPTS):
