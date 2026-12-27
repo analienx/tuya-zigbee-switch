@@ -45,6 +45,14 @@ def test_settings_snapshot_ignores_live_relay_but_preserves_restart_setting():
     assert settings_drift(s,s)=={}
 
 
+def test_attribute_first_read_after_the_update_is_not_drift():
+    before={'2/genOnOff':{'65283':0}}
+    assert settings_drift(before,{'2/genOnOff':{'65283':0,'65281':0,'startUpOnOff':0}})=={}
+    assert settings_drift(before,{'2/genOnOff':{'65283':1}})
+    assert settings_drift(before,{'2/genOnOff':{'startUpOnOff':0}})
+    assert settings_drift(before,{})
+
+
 def test_relay_runtime_counters_are_not_settings_drift():
     # 0xff02 indicator state and 0xff06 schedule clock holdover move at runtime.
     d=router_db();attrs=d['endpoints']['2']['clusters']['genOnOff']['attributes']
