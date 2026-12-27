@@ -131,7 +131,9 @@ def require_increasing(profile, registry=None):
                 raise IdentityError('stock wrapper may change only the OTA image type and file version')
         return {'board': board, 'source': 'stock', 'target_version': native['file_version']}
 
-    source = [e for e in source_line['versions'] if e.get('version_str') == profile.get('preflash_build')]
+    # field_builds: installed under a reserved file version with another name; a source, never a target.
+    source = [e for e in source_line['versions'] if profile.get('preflash_build') in
+              [e.get('version_str')] + [b['version_str'] for b in e.get('field_builds', [])]]
     if 'preflash_file_version' in profile:
         source = [e for e in source if e['file_version'] == number(profile['preflash_file_version'])]
     if len(source) != 1:

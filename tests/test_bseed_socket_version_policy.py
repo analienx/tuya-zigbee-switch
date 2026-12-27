@@ -222,6 +222,15 @@ def test_ts0726_rejects_client_wrong_model_or_nonincreasing(tmp_path, mutation):
     with pytest.raises(IdentityError): require_increasing(p, registry)
 
 
+def test_field_build_is_a_valid_source_but_never_a_target(tmp_path):
+    p, registry = fixture(tmp_path, 'iedhxgyi', 'Router', 'Router')
+    registry[45577]['versions'][0]['field_builds'] = [dict(version_str='1.1.11-bseedboot1', sha512='b'*128)]
+    p['preflash_build'] = '1.1.11-bseedboot1'
+    assert require_increasing(p, registry)['source_version'] == 100
+    p['postflash_build'] = '1.1.11-bseedboot1'
+    with pytest.raises(IdentityError): require_increasing(p, registry)
+
+
 def test_ts0726_stock_wrapper_can_only_convert_into_native_router(tmp_path):
     p, registry = fixture(tmp_path, 'iedhxgyi', 'Router', 'Router')
     p.update(manufacturer='_TZ3002_iedhxgyi', model='TS0726')
