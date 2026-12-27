@@ -118,7 +118,8 @@ class RelayClient:
 
     def set(self, key, value, attempts=3):
         """Only target-specific ON restoration is allowed; OFF is never sent."""
-        if value != 'ON' or key not in ('state', 'state_relay'):
+        from bseed_operator_load_policy import RELAY_KEYS
+        if value != 'ON' or key not in RELAY_KEYS:
             raise ValueError('Relay-OFF command is forbidden during BSEED OTA')
         observed = None
         for _ in range(attempts):

@@ -78,3 +78,32 @@ def test_state_check_never_sends_relay_command():
 def test_historical_profile_still_readable():
     assert p.validate({"device": "legacy"}) is False
     assert p.verify_after_flash({"device": "legacy"}) is None
+
+
+@pytest.mark.parametrize("key", ["state_relay_left", "state_relay_middle", "state_relay_right"])
+def test_dimmer_channel_passes_both_gates_and_is_restored_on_that_channel(key, tmp_path):
+    import json
+    import bseed_operator_load_policy as load
+    import bseed_relay_postflash_restore as restore
+
+    dimmer = profile(relay_get_key=key, require_pm=False, sha256="0" * 64, workdir=str(tmp_path))
+    assert p.validate(dimmer) is True
+    assert load.require_preserve_state_for_flash(dimmer) is True
+    (tmp_path / "ACTIVE_LOCK.json").write_text(json.dumps(
+        {"device": dimmer["device"], "ieee": dimmer["ieee"], "sha256": dimmer["sha256"],
+         "phase": "postflash_candidate"}), encoding="utf8")
+
+    class Relay:
+        state, calls = "OFF", []
+
+        def read(self, name):
+            self.calls.append(("read", name))
+            return self.state
+
+        def set(self, name, value):
+            self.calls.append(("set", name))
+            self.state = value
+
+    restore.restore_preserved_on(dimmer, "before_acceptance", client=Relay(),
+                                 identity_checker=lambda _: {})
+    assert Relay.calls == [("read", key), ("set", key), ("read", key)]
