@@ -50,10 +50,11 @@ def test_right_first_enable_matches_guarded_startup(
         )
 
 
-def test_right_unreadable_config_still_defaults_electrically_off(guarded_stub):
+def test_right_unreadable_config_still_defaults_electrically_off(guarded_stub, monkeypatch):
     RECORD.parent.mkdir(exist_ok=True)
-    RECORD.write_bytes(bytes([1, 255, 255, 1]))  # invalid LED enum => guard rejects
+    RECORD.write_bytes(bytes([1, 255, 3, 1]))
     POLICY.write_bytes(bytes([0]))
+    monkeypatch.setenv('STUB_NVM_FAIL_READ', '11@1')
     with StubProc(device_config=CONFIG) as proc:
         device = Device(proc)
         assert first_enable(device, 'D2') == 0
