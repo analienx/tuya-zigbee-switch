@@ -213,3 +213,20 @@ def test_stock_rule_never_applies_to_custom_or_unpinned_profiles():
     with pytest.raises(ValueError, match="Fresh source identity"):
         sr.fresh_source_identity({"state": "OFF", "device": {
             "ieeeAddr": IEEE, "softwareBuildID": "1.2.5-bseedcli26", "type": "Router"}}, STOCK)
+
+
+def test_dimmer_source_is_read_from_the_device_when_the_cache_is_stale(monkeypatch):
+    import bseed_z2m_device_state as state
+    profile = {"ieee": IEEE, "device": "Dimmer", "manufacturer": "iedhxgyi", "model": "TS0726-3-BS",
+               "preflash_role": "Router", "preflash_build": "new-boot", "mqtt_config": "m", "broker": "b"}
+    rows = [{"ieee_address": IEEE, "friendly_name": "Dimmer", "manufacturer": "iedhxgyi",
+             "model_id": "TS0726-3-BS", "type": "Router", "software_build_id": "old-cache",
+             "interview_state": "SUCCESSFUL"}]
+    wire = ["new-boot"]
+    monkeypatch.setattr(state, "read_wire_build", lambda *args, **kwargs: wire[0])
+    assert sr.inventory_match(rows, profile)["software_build_id"] == "new-boot"
+    target = {"state": "OFF", "device": {"ieeeAddr": IEEE, "softwareBuildID": "old-cache", "type": "Router"}}
+    sr.fresh_source_identity(target, profile, "new-boot")
+    wire[0] = "something-else"
+    with pytest.raises(ValueError, match="no longer matches"):
+        sr.inventory_match(rows, profile)

@@ -550,6 +550,7 @@ def main():
         if not (d.get('interview_state') == 'SUCCESSFUL'):
             raise AssertionError('Device interview incomplete')
         historical_stale_basic = False
+        wire_build = None
         if campaign and campaign.get('preflash_build') and d.get('software_build_id') != campaign['preflash_build']:
             from bseed_pm_historical_workroom_source import is_expected_stale_inventory
             if getattr(args, 'ts0726', False) and args.manufacturer == 'iedhxgyi':
@@ -557,6 +558,7 @@ def main():
                 from bseed_z2m_device_state import read_wire_build
                 if read_wire_build(args.mqtt_config, args.broker, d) != campaign['preflash_build']:
                     raise ValueError('Device reports a different source build than the profile')
+                wire_build = campaign['preflash_build']
                 log('cached_build_stale_wire_verified', {'cached': d.get('software_build_id'),
                                                          'wire': campaign['preflash_build']})
             elif is_expected_stale_inventory(campaign, d):
@@ -615,7 +617,7 @@ def main():
             fresh_id = relay.get('device') or {}
             from bseed_source_build import source_build_matches
             if campaign and (fresh_id.get('type') != campaign['preflash_role'] or
-                             not source_build_matches(campaign, fresh_id.get('softwareBuildID'))):
+                             not source_build_matches(campaign, wire_build or fresh_id.get('softwareBuildID'))):
                 raise AssertionError('Fresh target source firmware/role changed since source reconciliation')
 
         meter_input = relay

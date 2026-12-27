@@ -34,11 +34,19 @@ def now():
     return dt.datetime.now(dt.timezone.utc).isoformat()
 
 
+def with_wire_build(profile, device):
+    """The TS0726's cached build can predate the installed image; the device's own answer decides."""
+    if profile.get('manufacturer') != 'iedhxgyi' or source_build_matches(profile, device.get('software_build_id')):
+        return device
+    from bseed_z2m_device_state import read_wire_build
+    return dict(device, software_build_id=read_wire_build(profile['mqtt_config'], profile['broker'], device))
+
+
 def inventory_match(devices, profile):
     matches = [d for d in (devices or []) if d.get('ieee_address') == profile['ieee']]
     if len(matches) != 1:
         raise ValueError('Target IEEE absent or ambiguous')
-    d = matches[0]
+    d = with_wire_build(profile, matches[0])
     interview_ok = d.get('interview_state') == 'SUCCESSFUL' or d.get('interview_completed') is True
     if ((d.get('friendly_name'), d.get('manufacturer'), d.get('model_id'), d.get('type')) != (
             profile['device'], profile['manufacturer'], profile['model'], profile['preflash_role'])
@@ -49,10 +57,10 @@ def inventory_match(devices, profile):
     return d
 
 
-def fresh_source_identity(target, profile):
+def fresh_source_identity(target, profile, wire_build=None):
     """Inventory is corroborating only; identity MUST come from a new target message."""
     device = (target or {}).get('device') or {}
-    found = (device.get('ieeeAddr'), device.get('softwareBuildID'), device.get('type'))
+    found = (device.get('ieeeAddr'), wire_build or device.get('softwareBuildID'), device.get('type'))
     if (found[0], found[2]) != (profile['ieee'], profile['preflash_role']) or not source_build_matches(profile, found[1]):
         raise ValueError('Fresh source identity build/role/IEEE absent or mismatched: ' + repr(found))
     if profile.get('relay_get_key', 'state') not in (target or {}):
@@ -163,7 +171,9 @@ def reconcile(profile_path, confirmation, observe_seconds=45, verify_candidate=T
         coordinator = (state['info'].get('coordinator') or {}).get('ieee_address')
         if coordinator != profile.get('network_id'):
             raise ValueError('Live coordinator differs from campaign network_id')
-        inventory_match(state['devices'], profile)
+        live = inventory_match(state['devices'], profile)
+        # The message's device block carries the same cache as the inventory.
+        wire_build = live.get('software_build_id') if profile.get('manufacturer') == 'iedhxgyi' else None
 
         state['target'] = None
         fresh.clear()
@@ -172,7 +182,7 @@ def reconcile(profile_path, confirmation, observe_seconds=45, verify_candidate=T
                        qos=1).wait_for_publish(5)
         if not fresh.wait(14):
             raise TimeoutError('Fresh target GET response missing')
-        fresh_source_identity(state['target'], profile)
+        fresh_source_identity(state['target'], profile, wire_build)
 
         quiet_until = time.monotonic() + observe_seconds
         while time.monotonic() < quiet_until:
