@@ -290,7 +290,8 @@ def arguments():
     p.add_argument('--campaign-profile', help='Canonical private profile required for check/flash')
     p.add_argument('--index-url', help='Single-entry OTA JSON index URL; required for read-only --mode check')
     p.add_argument('--expect-relay', choices=['ON', 'OFF'], required=True)
-    p.add_argument('--relay-get-key', choices=['state','state_relay'], default='state')
+    p.add_argument('--relay-get-key', default='state',
+                   choices=['state','state_relay','state_relay_left','state_relay_middle','state_relay_right'])
     p.add_argument('--max-reported-watts', type=float, default=1.0)
     p.add_argument('--waive-preflash-pm', action='store_true', help='Exact approved PM socket: do not require fresh meter sample; keep relay read, image, and lock gates')
     p.add_argument('--pm-preflash-physical-unloaded', action='store_true', help='Exact custom PM board only: defer live metering to postflash; require physically unloaded attestation for flash')
@@ -566,21 +567,26 @@ def main():
         # weak route can drop one GET, so re-send it (at most 3, within 20 s).
         state['relay'] = None
         fresh_relay.clear()
+        from bseed_z2m_postflash_verify import DIMMER_RELAY_KEYS
+        dimmer = getattr(args, 'ts0726', False) and args.manufacturer == 'iedhxgyi'  # stock names its channels differently
+        keys = DIMMER_RELAY_KEYS if dimmer else (args.relay_get_key,)
         for _ in range(RELAY_GET_ATTEMPTS):
-            client.publish(base + '/' + args.device + '/get', json.dumps({args.relay_get_key: ''}), qos=1).wait_for_publish(5)
+            client.publish(base + '/' + args.device + '/get', json.dumps(dict.fromkeys(keys, '')), qos=1).wait_for_publish(5)
             until = time.monotonic() + RELAY_GET_WAIT_SECONDS
             while time.monotonic() < until and not (fresh_relay.is_set() and
-                                                    args.relay_get_key in (state['relay'] or {})):
+                                                    set(keys) <= set(state['relay'] or {})):
                 changed.wait(0.5); changed.clear()
-            if args.relay_get_key in (state['relay'] or {}):
+            if set(keys) <= set(state['relay'] or {}):
                 break
             log('relay_get_retry', {'key': args.relay_get_key})
         relay = state['relay'] or {}
         # Stock Router conversion needs this sample for its postflash
         # comparison across the converter change from state to state_relay.
         if not validate_relay_preflight(relay, args.relay_get_key, args.expect_relay,
-                                        require_read=stock_router):
+                                        require_read=stock_router or dimmer):
             log('relay_get_unverified', {'key': args.relay_get_key, 'expected': args.expect_relay})
+        if dimmer and any(relay.get(key) not in ('ON', 'OFF') for key in keys):
+            raise AssertionError('Dimmer channel states not verified; refusing OTA')
         if args.non_pm:
             from bseed_nonpm_relay_policy import BALCONY_LEGACY_POLICY, relay_policy_matches
             if args.preflash_relay_physical_mode == BALCONY_LEGACY_POLICY:
@@ -747,7 +753,8 @@ def main():
             begin(source_profile, token)  # Acknowledged before any OTA request; failures leave telemetry suppressed.
         campaign = {'device': args.device, 'ieee': args.ieee, 'sha256': args.sha256, 'phase': 'preflight', 'token': token, 'started': timestamp(),
                     'network_lock': str(network_lock_path),
-                    'preflash_state': {k:relay.get(k) for k in ('state','state_relay','energy','relay_physical_mode')},
+                    'preflash_state': {k:relay.get(k) for k in ('state','state_relay','energy','relay_physical_mode',
+                                                               *(keys if dimmer else ()))},
                     'relay_get_key':args.relay_get_key}
         if old:
             (work / ('LOCK_ARCHIVE_' + token + '.json')).write_text(json.dumps(old, indent=2), encoding='utf-8')
