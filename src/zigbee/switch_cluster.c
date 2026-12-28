@@ -546,8 +546,10 @@ void switch_cluster_on_write_attr(zigbee_switch_cluster *cluster,
     }
     if (attribute_id == ZCL_ATTR_ONOFF_CONFIGURATION_SWITCH_MODE) {
         button_t *button            = cluster->button;
-        uint8_t   pressed_when_high =
-            cluster->mode == ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY_NC;
+        uint8_t   pressed_when_high = button->active_high;
+        if (cluster->mode == ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY_NC) {
+            pressed_when_high = !button->active_high;
+        }
         if (button->pressed_when_high != pressed_when_high) {
             // Re-read the settled level under the new polarity, as btn_init
             // does; as at boot, a contact closed now is not a press.
@@ -647,9 +649,11 @@ void switch_cluster_load_attrs_from_nv(zigbee_switch_cluster *cluster) {
     // A written NC mode sets this polarity. btn_init() already latched the
     // contact under the config polarity, so re-latch it as btn_init() does.
     if (cluster->mode == ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY_NC) {
-        cluster->button->pressed_when_high = 1;
-        cluster->button->pressed           = cluster->button->debounce_last_state == 1;
-        cluster->button->long_pressed      = cluster->button->pressed;
+        button_t *button = cluster->button;
+
+        button->pressed_when_high = !button->active_high;
+        button->pressed           = button->debounce_last_state == button->pressed_when_high;
+        button->long_pressed      = button->pressed;
     }
     // Validate relay_index to prevent out-of-bounds access.
     if (relay_clusters_cnt == 0) {
