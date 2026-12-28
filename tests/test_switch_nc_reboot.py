@@ -93,8 +93,8 @@ def test_mode_rewrite_keeps_a_press_in_progress() -> None:
 
 
 def test_nc_contact_closed_at_boot_takes_the_first_press() -> None:
-    # A pull-down pin boots low: an NC switch resting closed to ground.
-    config = DEVICE_CONFIG.replace("SA0u", "SA0d")
+    # The stub boots a floating pin low: an NC switch resting closed to ground.
+    config = DEVICE_CONFIG.replace("SA0u", "SA0f")
     with StubProc(device_config=config) as proc:
         Device(proc).zcl_switch_mode_set(
             SWITCH_EP, ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY_NC)
@@ -110,3 +110,25 @@ def test_nc_contact_closed_at_boot_takes_the_first_press() -> None:
 
         d.press_button(PIN)  # low: released
         assert d.zcl_switch_get_multistate_value(SWITCH_EP) == "0"
+
+
+def test_pull_down_input_keeps_its_polarity() -> None:
+    # Pull-down: a normally open contact is pressed high, a closed one low.
+    config = DEVICE_CONFIG.replace("SA0u", "SA0d")
+    with StubProc(device_config=config) as proc:
+        d = Device(proc)
+        d.zcl_switch_mode_set(
+            SWITCH_EP, ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY)
+        d.release_button(PIN)  # high: pressed
+        assert d.zcl_switch_get_multistate_value(SWITCH_EP) == "1"
+        d.press_button(PIN)
+        assert d.zcl_switch_get_multistate_value(SWITCH_EP) == "0"
+        d.zcl_switch_mode_set(
+            SWITCH_EP, ZCL_ONOFF_CONFIGURATION_SWITCH_TYPE_MOMENTARY_NC)
+
+    with StubProc(device_config=config) as proc:
+        d = Device(proc)
+        d.release_button(PIN)  # high: NC contact at rest
+        assert d.zcl_switch_get_multistate_value(SWITCH_EP) == "0"
+        d.press_button(PIN)  # low: NC contact opened
+        assert d.zcl_switch_get_multistate_value(SWITCH_EP) == "1"
